@@ -14,7 +14,10 @@ from .geom import (
     wrap_angle,
 )
 from .rng import SeedStreams
-from .paths import ASSETS_DIR, PKG_DIR, ROOT, relocate_paths, resolve_path, to_portable_path
+from .paths import (
+    ASSETS_DIR, PKG_DIR, ROOT, clip_root_dir, current_assets_dir,
+    portabilize_scene, relocate_paths, resolve_path, resolve_scene_paths, to_portable_path,
+)
 
 __all__ = [
     "ASSETS_DIR",
@@ -23,12 +26,16 @@ __all__ = [
     "ROOT",
     "SeedStreams",
     "ang",
+    "clip_root_dir",
+    "current_assets_dir",
     "kelvin_rgb",
     "orthonormal_frame",
     "perp2",
+    "portabilize_scene",
     "quat_mul",
     "relocate_paths",
     "resolve_path",
+    "resolve_scene_paths",
     "rot_axis",
     "rot_to_quat",
     "rot_z",

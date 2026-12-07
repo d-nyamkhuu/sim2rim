@@ -43,26 +43,32 @@ def _gpu_env(gpu_id: str | None) -> dict[str, str]:
             "SIM2RIM_DEVICE": "gpu"}
 
 
-def _init_worker(gpu_queue) -> None:
+def _init_worker(gpu_queue, threads_per_worker: int | None = None) -> None:
     """Bind this worker (process or thread) to one GPU for its whole lifetime."""
     gpu_id = gpu_queue.get() if gpu_queue is not None else None
-    _WORKER.env = {"SIM2RIM_BLENDER_DAEMON": os.environ.get("SIM2RIM_BLENDER_DAEMON", "1"), **_gpu_env(gpu_id)}
+    env = {"SIM2RIM_BLENDER_DAEMON": os.environ.get("SIM2RIM_BLENDER_DAEMON", "1"), **_gpu_env(gpu_id)}
+    if threads_per_worker is not None and not os.environ.get("SIM2RIM_THREADS"):
+        env["SIM2RIM_THREADS"] = str(threads_per_worker)
+        if not isinstance(gpu_queue, queue.Queue):  # ProcessPoolExecutor worker: cap in-process thread pools too
+            os.environ["SIM2RIM_THREADS"] = str(threads_per_worker)
+    _WORKER.env = env
     _WORKER.gpu = gpu_id
 
 
 def _run_one_worker(args: tuple) -> tuple[str, str | None, str | None]:
-    cfg, out_dir, retries = args
+    cfg, out_dir, retries, phase = args
     from ..pipeline import generate_clip
     from ..sim.events import EventNotFound
 
     env, gpu_id = getattr(_WORKER, "env", {}), getattr(_WORKER, "gpu", None)
+    call_kw = {"phase": phase} if phase != "all" else {}
     for attempt in range(retries + 1):
         try:
-            generate_clip(cfg, out_dir, progress=lambda *_a, **_k: None, env=env)
+            generate_clip(cfg, out_dir, progress=lambda *_a, **_k: None, env=env, **call_kw)
             return out_dir, None, gpu_id
         except EventNotFound as exc:
             return out_dir, f"EventNotFound: {exc}", gpu_id
-        except ValueError as exc:
+        except (FileNotFoundError, ValueError) as exc:
             return out_dir, str(exc), gpu_id
         except Exception as exc:  # noqa: BLE001
             if attempt >= retries:
@@ -81,9 +87,10 @@ class LocalBackend:
         self.retries = max(0, int(retries))
         self.use_threads = use_threads
 
-    def run_clips(self, jobs: list[tuple], *, progress=print) -> list[tuple[str, str | None]]:
+    def run_clips(self, jobs: list[tuple], *, phase: str = "all", progress=print) -> list[tuple[str, str | None]]:
         if not jobs:
             return []
+        call_kw = {"phase": phase} if phase != "all" else {}
         if self.workers == 1 and not self.gpu_ids:
             from ..pipeline import close_blender_daemons, generate_clip
             from ..sim.events import EventNotFound
@@ -96,13 +103,13 @@ class LocalBackend:
                     err = None
                     for attempt in range(self.retries + 1):
                         try:
-                            generate_clip(cfg, out_dir, progress=progress)
+                            generate_clip(cfg, out_dir, progress=progress, **call_kw)
                             err = None
                             break
                         except EventNotFound as exc:
                             err = f"EventNotFound: {exc}"
                             break
-                        except ValueError as exc:
+                        except (FileNotFoundError, ValueError) as exc:
                             err = str(exc)
                             break
                         except Exception as exc:  # noqa: BLE001
@@ -121,9 +128,9 @@ class LocalBackend:
             return results
 
         if self.gpu_ids:
-            progress(f"[sim2rim/local] launching {self.workers} worker(s) across GPUs {','.join(self.gpu_ids)} for {len(jobs)} clip(s)")
+            progress(f"[sim2rim/local] launching {self.workers} worker(s) across GPUs {','.join(self.gpu_ids)} for {len(jobs)} clip(s) (phase={phase})")
         else:
-            progress(f"[sim2rim/local] launching {self.workers} parallel worker(s) for {len(jobs)} clip(s)")
+            progress(f"[sim2rim/local] launching {self.workers} parallel worker(s) for {len(jobs)} clip(s) (phase={phase})")
 
         # Each worker binds to one GPU for life (worker w -> gpu w % n), so jobs never double up on a GPU while
         # another idles, and each worker keeps at most one warm Blender daemon.
@@ -132,11 +139,12 @@ class LocalBackend:
             gpu_queue = queue.Queue() if self.use_threads else multiprocessing.get_context().Queue()
             for w in range(self.workers):
                 gpu_queue.put(self.gpu_ids[w % len(self.gpu_ids)])
+        threads_per_worker = max(1, (os.cpu_count() or 1) // self.workers) if self.workers > 1 else None
         pool = (ThreadPoolExecutor if self.use_threads else ProcessPoolExecutor)(
-            max_workers=self.workers, initializer=_init_worker, initargs=(gpu_queue,))
+            max_workers=self.workers, initializer=_init_worker, initargs=(gpu_queue, threads_per_worker))
         by_dir: dict[str, str | None] = {}
         with pool:
-            futs = {pool.submit(_run_one_worker, (cfg, out_dir, self.retries)): (cfg.seed, out_dir) for cfg, out_dir in jobs}
+            futs = {pool.submit(_run_one_worker, (cfg, out_dir, self.retries, phase)): (cfg.seed, out_dir) for cfg, out_dir in jobs}
             done = 0
             for fut in as_completed(futs):
                 seed, out_dir = futs[fut]

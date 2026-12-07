@@ -16,7 +16,8 @@ from .core.paths import relocate_paths
 _CLIP_OUTPUTS = {
     "scene.json", "gt.npz", "assets", "labels", "frames", "frames_id", "render_labels.json",
     "scene.blend", "scene.blend1", "video.mp4", "overlay.mp4", "blender.log", "blender_rgb.log",
-    "blender_cpu.log", "_overlay", "_meter.png",
+    "blender_cpu.log", "blender_build.log", "_overlay", "_meter.png",
+    "_PREPARED.json", "_CPU_READY.json", "_RENDERED.json", "_DONE.json",
 }
 _CLIP_OUTPUT_PREFIXES = ("_meter_", "render_labels.json.")  # per-process temp files (`_meter_<pid>.png`, `*.<pid>.tmp`)
 _PER_FRAME_SCENE_KEYS = (

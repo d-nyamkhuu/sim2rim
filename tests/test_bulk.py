@@ -145,12 +145,12 @@ class BulkGenerationTests(unittest.TestCase):
             self.assertEqual(loaded.env_mix, spec.env_mix)
             self.assertEqual(loaded.tasks, ["detect"])
 
-    def test_resumable_bulk_run_pruning_retries_and_sharded_webdataset_export(self):
+    def test_resumable_bulk_run_pruning_retries_and_sharded_hf_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             calls = []
             flaky_once = {"done": False}
 
-            def mock_gen(cfg, out_dir, progress=print, env=None):
+            def mock_gen(cfg, out_dir, progress=print, env=None, **_kw):
                 calls.append(cfg.seed)
                 if cfg.seed == 1 and not flaky_once["done"]:
                     flaky_once["done"] = True
@@ -163,7 +163,7 @@ class BulkGenerationTests(unittest.TestCase):
                 env_mix=dict(arena=0.5, gym=0.5),
                 tasks=["detect", "track"],
                 shard_size=2,
-                webdataset=True,
+                hf_export=True,
                 retries=2,
                 base=ClipConfig(duration=4.0, fps=24.0, overlay=False, prune_intermediates=True),
             )
@@ -180,20 +180,23 @@ class BulkGenerationTests(unittest.TestCase):
             self.assertFalse((c0 / "assets").exists())
             self.assertTrue((c0 / "video.mp4").is_file())
 
-            # Sharded COCO, YOLO, MOT, and WebDataset tarballs exist per split
+            # Sharded COCO, YOLO, MOT, and Hugging Face Hybrid dataset exist per split
             coco_shards = json.loads((Path(tmp) / "splits" / "train" / "coco" / "shards.json").read_text())
             self.assertEqual(len(coco_shards["instances_keypoints.json"]), 2)  # 3 train clips with shard_size=2 -> 2 shards
             yolo_yaml = (Path(tmp) / "splits" / "train" / "yolo" / "detect" / "data.yaml").read_text()
             self.assertIn("shard_0000/images", yolo_yaml)
             self.assertIn("shard_0001/images", yolo_yaml)
             self.assertTrue((Path(tmp) / "splits" / "train" / "mot" / "splits_txt" / "train.txt").is_file())
-            tar_p = Path(tmp) / "splits" / "train" / "webdataset" / "shard-000000.tar"
-            self.assertTrue(tar_p.is_file())
-            with tarfile.open(tar_p, "r") as tf:
+            hf_root = Path(tmp) / "hf"
+            self.assertTrue((hf_root / "README.md").is_file())
+            self.assertTrue((hf_root / "videos" / "train" / "shard_0000" / "train_clip_0000000.mp4").is_file())
+            ann_tar = hf_root / "annotations" / "train" / "shard_0000.tar.gz"
+            self.assertTrue(ann_tar.is_file())
+            with tarfile.open(ann_tar, "r:gz") as tf:
                 names = set(tf.getnames())
-            self.assertIn("train_clip_0000000.mp4", names)
-            self.assertIn("train_clip_0000000.master.jsonl", names)
-            self.assertIn("train_clip_0000000.clip.json", names)
+            self.assertIn("train_clip_0000000/labels/master.jsonl", names)
+            self.assertIn("train_clip_0000000/labels/clip.json", names)
+            self.assertIn("train_clip_0000000/scene.json", names)
 
             # Second run with resume=True skips all 5 completed clips
             calls.clear()

@@ -15,7 +15,19 @@ from PIL import Image, ImageDraw
 from ..assets.textures import font
 from ..broadcast import display_key, team_display_colors
 
-_FRAME_WORKERS = ThreadPoolExecutor(max_workers=min(12, os.cpu_count() or 1))
+_FRAME_WORKERS: ThreadPoolExecutor | None = None
+_FRAME_WORKERS_CAP: int | None = None
+
+
+def _frame_pool() -> ThreadPoolExecutor:
+    """Lazy thread pool honouring `SIM2RIM_THREADS` so multi-worker runs avoid CPU oversubscription."""
+    global _FRAME_WORKERS, _FRAME_WORKERS_CAP
+    raw = os.environ.get("SIM2RIM_THREADS", "").strip()
+    cap = max(1, int(raw)) if raw.isdigit() and int(raw) > 0 else min(12, os.cpu_count() or 1)
+    if _FRAME_WORKERS is None or _FRAME_WORKERS_CAP != cap:
+        _FRAME_WORKERS = ThreadPoolExecutor(max_workers=cap)
+        _FRAME_WORKERS_CAP = cap
+    return _FRAME_WORKERS
 
 
 def look_params(seed: int, camera: str = "") -> dict:
@@ -236,7 +248,8 @@ def postprocess_frames(clip_dir: str, force: bool = False) -> bool:
             res.save(os.path.join(tmp, name), quality=q, subsampling=1)
             return idx - 1, frame_rect, fields
 
-        futures = [_FRAME_WORKERS.submit(process, f) for f in files]
+        pool = _frame_pool()
+        futures = [pool.submit(process, f) for f in files]
         wait(futures)
         for fut in futures:
             fi, frame_rect, fields = fut.result()

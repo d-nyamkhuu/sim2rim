@@ -29,7 +29,9 @@ from sim2rim.render.context import RenderContext, smooth_within_shots
 from sim2rim.render.garments import _shoe_material
 from sim2rim.render.hoop_mesh import keyframe_buzzer, led_perimeter, net_cords, net_shape_offsets, square_bars
 from sim2rim.render.human_rig import _CAP_UNDER, build_human
-from sim2rim.render.passes import auto_exposure, id_alpha_cuts, id_colors, label_frame_range, label_pass, render_id_pass
+from sim2rim.render.passes import (
+    auto_exposure, id_alpha_cuts, id_colors, label_frame_range, label_pass_views, render_id_pass,
+)
 
 
 def _overscan(ctx: RenderContext) -> tuple[int, int]:
@@ -90,19 +92,35 @@ def setup_render(ctx: RenderContext) -> None:
     if rc.get("engine", "cycles") == "eevee":
         r.engine, s.eevee.taa_render_samples = "BLENDER_EEVEE", rc.get("samples", 16)
         if hasattr(s.eevee, "shadow_resolution_scale") and q in ("preview", "draft", "default"):
-            s.eevee.shadow_resolution_scale = 0.5 if q in ("preview", "draft") else 0.75
+            s.eevee.shadow_resolution_scale = 0.35 if q in ("preview", "draft") else 0.5
         if hasattr(s.eevee, "shadow_ray_count"):
             s.eevee.shadow_ray_count = 1
         if hasattr(s.eevee, "shadow_step_count"):
-            s.eevee.shadow_step_count = 4 if q != "high" else 6
+            s.eevee.shadow_step_count = 2 if q != "high" else 6
+        if q != "high":
+            if hasattr(s.eevee, "shadow_pool_size"):
+                try:
+                    s.eevee.shadow_pool_size = "256"
+                except (TypeError, ValueError):
+                    pass
+            if hasattr(s.eevee, "gi_diffuse_bounces"):
+                s.eevee.gi_diffuse_bounces = 1
+            if hasattr(s.eevee, "volumetric_samples"):
+                s.eevee.volumetric_samples = 16
         if hasattr(s.eevee, "use_raytracing"):
             s.eevee.use_raytracing = rc.get("eevee_raytracing", q in ("default", "high"))
             if s.eevee.use_raytracing and hasattr(s.eevee, "ray_tracing_options"):
+                rto = s.eevee.ray_tracing_options
                 try:
-                    s.eevee.ray_tracing_options.resolution_scale = "2" if q != "high" else "1"
+                    rto.resolution_scale = "4" if q != "high" else "1"
                 except TypeError as exc:
                     ctx.log(f"EEVEE ray tracing resolution_scale not set ({exc})")
-        if ctx.stage in ("rgb", "rgb_id", "all"):
+                if q != "high":
+                    if hasattr(rto, "trace_max_roughness"):
+                        rto.trace_max_roughness = 0.25
+                    if hasattr(rto, "use_backface_hit"):
+                        rto.use_backface_hit = False
+        if ctx.stage in ("rgb", "rgb_id", "rgb_labels", "all"):
             import gpu
             gpu.init()
             device = gpu.platform.renderer_get()
@@ -122,7 +140,7 @@ def setup_render(ctx: RenderContext) -> None:
         if hasattr(cy, "auto_scrambling_distance"):
             cy.auto_scrambling_distance = True
         if hasattr(cy, "use_light_tree"):
-            cy.use_light_tree = True
+            cy.use_light_tree = (q == "high")
         cy.use_denoising = rc.get("denoise", True)
         if hasattr(cy, "denoising_input_passes"):
             cy.denoising_input_passes = "RGB_ALBEDO_NORMAL"
@@ -419,6 +437,19 @@ def _add_light(name, ltype, col, *, energy, color=None, loc=(0, 0, 0), rot=None,
     return ob
 
 
+def _shadow_light_indices(nx: int, ny: int, max_shadows: int = 4) -> set[tuple[int, int]]:
+    """Choose up to `max_shadows` symmetric grid cells to cast shadows (keeps overhead EEVEE shadow maps fast)."""
+    if nx * ny <= max_shadows:
+        return {(i, j) for i in range(nx) for j in range(ny)}
+    if ny >= 2 and max_shadows >= 4:
+        off = nx // 4
+        i_set = {off, nx - 1 - off}
+        j_set = {0, ny - 1}
+        return {(i, j) for i in i_set for j in j_set}
+    i_pick = np.linspace(0, nx - 1, min(nx, max_shadows)).round().astype(int)
+    return {(int(i), 0) for i in i_pick}
+
+
 def build_lights(ctx: RenderContext, col) -> None:
     env, c = ctx.cfg["env"], ctx.court
     lc_a = np.asarray(env.get("light_color", (1.0, 0.97, 0.92)), float)
@@ -443,12 +474,15 @@ def build_lights(ctx: RenderContext, col) -> None:
             ctx.room_height() - (2.6 if kind == "arena" else 0.9))
     nx = max(2, int(round(math.sqrt(n * 2))))
     ny = max(1, n // nx)
+    shadow_cells = ({(i, j) for i in range(nx) for j in range(ny)} if ctx.quality == "high"
+                    else _shadow_light_indices(nx, ny, max_shadows=4))
     fix_pos = []
     extra = dict(spread=math.radians(env.get("light_spread", 105.0))) if kind == "arena" else {}
     for i in range(nx):
         for j in range(ny):
             x, y = (i / (nx - 1) - 0.5) * c.length * 1.05, (((j + 0.5) / ny - 0.5) * c.width * 1.1 if ny > 1 else 0)
             _add_light(f"L{i}_{j}", "AREA", col, energy=power, color=lc, loc=(x, y, h),
+                       shadow=((i, j) in shadow_cells),
                        shape="RECTANGLE", size=sz, size_y=sz * (2.5 if kind == "gym" else 1.0), **extra)
             fix_pos.append((x, y, h + 0.12))
     if fix_pos:
@@ -709,22 +743,101 @@ def build_camera(ctx: RenderContext, cam=None):
     return cam
 
 
+def _save_scene_blend(ctx: RenderContext, people: list[dict], table: dict, *, out_dir: str | None = None) -> str:
+    """Save a portable, compressed `scene.blend` with sim2rim metadata for fast GPU `--load-blend`."""
+    base_dir = os.path.abspath(out_dir or ctx.clip_root)
+    scene = bpy.context.scene
+    scene["sim2rim_id_table"] = json.dumps({k: list(v) for k, v in table.items()})
+    scene["sim2rim_glass"] = json.dumps(sorted(ctx.glass))
+    scene["sim2rim_person_objs"] = json.dumps({str(pe["pid"]): [ob.name for ob in pe["objs"]] for pe in people})
+    for image in bpy.data.images:
+        if image.source in ("FILE", "SEQUENCE") and image.filepath and not image.packed_file:
+            path = os.path.abspath(bpy.path.abspath(image.filepath))
+            try:
+                in_base = os.path.commonpath((path, base_dir)) == base_dir
+            except ValueError:
+                in_base = False
+            if in_base:
+                image.filepath = "//" + os.path.relpath(path, base_dir).replace(os.sep, "/")
+            elif image.source == "FILE":
+                image.pack()
+    target = os.path.join(base_dir, "scene.blend")
+    tmp = os.path.join(base_dir, f".scene.{os.getpid()}.blend")
+    try:
+        bpy.ops.wm.save_as_mainfile(filepath=tmp, compress=True, relative_remap=False)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    ctx.log("saved compressed blend", target)
+    return target
+
+
+def _load_scene_blend(ctx: RenderContext):
+    """Open a prebuilt `scene.blend`, reconfigure render device for this host, and restore scene handles."""
+    bpy.ops.wm.open_mainfile(filepath=ctx.load_blend)
+    setup_render(ctx)
+    scene = bpy.context.scene
+    ctx.glass = set(json.loads(scene.get("sim2rim_glass", "[]")))
+    raw_table = json.loads(scene.get("sim2rim_id_table", "{}"))
+    table = {k: tuple(v) for k, v in raw_table.items()}
+    raw_people = json.loads(scene.get("sim2rim_person_objs", "{}"))
+    people = [
+        dict(pid=int(pid), objs=[bpy.data.objects[n] for n in names if n in bpy.data.objects])
+        for pid, names in raw_people.items()
+    ]
+    ball = bpy.data.objects.get("ball")
+    hoops = {k: bpy.data.objects[k] for k in ("rim_L", "rim_R", "backboard_L", "backboard_R", "net_L", "net_R")
+             if k in bpy.data.objects}
+    cam = build_camera(ctx, scene.camera)
+    ctx.log("scene loaded from blend", ctx.load_blend)
+    return people, ball, hoops, cam, table
+
+
 def run(ctx: RenderContext) -> None:
     ctx.log("clip", ctx.clip_dir, "frames", ctx.n_frames, "stage", ctx.stage, "views", len(ctx.view_dirs))
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    setup_render(ctx)
-    sc = bpy.context.scene.collection
-    col_people, col_env = bpy.data.collections.new("people"), bpy.data.collections.new("env")
-    sc.children.link(col_people)
-    people = build_people(ctx, col_people)
-    build_world(ctx)
-    floor, hoops = build_floor(ctx, col_env), build_hoops(ctx, col_env)
-    build_arena(ctx, col_env)
-    build_lights(ctx, col_env)
-    sc.children.link(col_env)
-    ball, cam = build_ball(ctx, sc), build_camera(ctx)
-    table = id_colors(people, ball, hoops, floor)
-    ctx.log("scene built")
+    if ctx.load_blend:
+        people, ball, hoops, cam, table = _load_scene_blend(ctx)
+    else:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        setup_render(ctx)
+        sc = bpy.context.scene.collection
+        col_people, col_env = bpy.data.collections.new("people"), bpy.data.collections.new("env")
+        sc.children.link(col_people)
+        people = build_people(ctx, col_people)
+        build_world(ctx)
+        floor, hoops = build_floor(ctx, col_env), build_hoops(ctx, col_env)
+        build_arena(ctx, col_env)
+        build_lights(ctx, col_env)
+        sc.children.link(col_env)
+        ball, cam = build_ball(ctx, sc), build_camera(ctx)
+        table = id_colors(people, ball, hoops, floor)
+        ctx.log("scene built")
+        if ctx.stage in ("build", "build_labels") or (ctx.cfg.get("save_blend") and ctx.stage in ("all", "rgb", "rgb_id", "rgb_labels")):
+            _save_scene_blend(ctx, people, table, out_dir=ctx.clip_root)
+
+    if ctx.stage == "build":
+        return
+
+    if ctx.stage in ("all", "labels", "cpu", "build_labels", "rgb_labels"):
+        all_frames = label_pass_views(ctx, people, ball, hoops, ctx.view_dirs)
+        f0, f1 = label_frame_range(ctx)
+        id_colors_json = {k: list(v) for k, v in table.items()}
+        for view_dir, frames in zip(ctx.view_dirs, all_frames):
+            out_path = os.path.join(view_dir, "render_labels.json")
+            tmp_path = f"{out_path}.{os.getpid()}.tmp"
+            try:
+                with open(tmp_path, "w") as out_f:
+                    # frame_start/frame_end: 0-based half-open range; each record carries its absolute "frame".
+                    json.dump(dict(frames=frames, frame_start=f0, frame_end=f1, id_colors=id_colors_json), out_f)
+                os.replace(tmp_path, out_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        ctx.log(f"labels done ({len(ctx.view_dirs)} view(s))")
+    if ctx.stage in ("build_labels", "labels"):
+        return
+
     id_hide = [o for o in bpy.data.objects if is_occluder_excluded(o, ctx.glass)]
     card_hide, card_cuts = id_alpha_cuts([ob for pe in people for ob in pe["objs"]]) if ctx.stage in ("all", "id", "cpu", "rgb_id") else ([], [])
 
@@ -736,36 +849,12 @@ def run(ctx: RenderContext) -> None:
             ctx.log(f"switched to view {vi + 1}/{len(ctx.view_dirs)}: {os.path.basename(view_dir)}")
         frames_dir = os.path.join(ctx.clip_dir, "frames")
         os.makedirs(frames_dir, exist_ok=True)
-        if ctx.cfg.get("save_blend") and ctx.stage in ("all", "rgb", "rgb_id"):
-            for image in bpy.data.images:
-                if image.source in ("FILE", "SEQUENCE") and image.filepath and not image.packed_file:
-                    path = os.path.abspath(bpy.path.abspath(image.filepath))
-                    if os.path.commonpath((path, ctx.clip_dir)) == ctx.clip_dir:
-                        image.filepath = "//" + os.path.relpath(path, ctx.clip_dir)
-                    else:
-                        image.pack()
-            bpy.ops.wm.save_as_mainfile(filepath=os.path.join(ctx.clip_dir, "scene.blend"), relative_remap=False)
-        if ctx.stage in ("all", "labels", "cpu"):
-            frames = label_pass(ctx, people, ball, hoops)
-            f0, f1 = label_frame_range(ctx)
-            out_path = os.path.join(ctx.clip_dir, "render_labels.json")
-            tmp_path = f"{out_path}.{os.getpid()}.tmp"
-            try:
-                with open(tmp_path, "w") as out_f:
-                    # frame_start/frame_end: 0-based half-open range; each record carries its absolute "frame".
-                    json.dump(dict(frames=frames, frame_start=f0, frame_end=f1,
-                                   id_colors={k: list(v) for k, v in table.items()}), out_f)
-                os.replace(tmp_path, out_path)
-            finally:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            ctx.log("labels done")
         if ctx.stage in ("all", "id", "cpu", "rgb_id"):
             id_dir = os.path.join(ctx.clip_dir, "frames_id")
             os.makedirs(id_dir, exist_ok=True)
             render_id_pass(id_dir, id_hide + card_hide, card_cuts)
             ctx.log("id pass done")
-        if ctx.stage in ("all", "rgb", "rgb_id"):
+        if ctx.stage in ("all", "rgb", "rgb_id", "rgb_labels"):
             s = bpy.context.scene
             s.render.filepath = os.path.join(frames_dir, "rgb_")
             s.render.image_settings.file_format, s.render.image_settings.color_mode = "JPEG", "RGB"
@@ -811,6 +900,7 @@ def _run_daemon() -> None:
                 view_dirs=req.get("views") or None,
                 frame_start=req.get("frame_start"),
                 frame_end=req.get("frame_end"),
+                load_blend=req.get("load_blend"),
             )
             run(ctx)
             print(_DAEMON_SENTINEL + json.dumps({"ok": True}), flush=True)

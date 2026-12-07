@@ -10,6 +10,29 @@ ROOT = os.path.dirname(PKG_DIR)
 ASSETS_DIR = os.path.abspath(os.environ["SIM2RIM_ASSETS_DIR"]) if os.environ.get("SIM2RIM_ASSETS_DIR") else os.path.join(ROOT, "assets")
 
 _ASSETS_PREFIX = "@assets/"
+_SCENE_DICT_PATHS = {
+    "env": ("board_texture", "scoreboard_texture", "banner_texture", "hdri"),
+    "floor": ("texture", "roughness_texture", "logo"),
+    "hoop": ("shot_clock_texture",),
+    "ball": ("texture",),
+}
+_SCENE_LIST_PATHS = {
+    "people": ("human_npz", "skin_texture", "eye_texture", "kit_front_texture", "kit_back_texture", "kit_shorts_texture"),
+    "teams": ("logo",),
+}
+
+
+def current_assets_dir() -> str:
+    """Resolve the active shared assets directory (honouring runtime `SIM2RIM_ASSETS_DIR` overrides)."""
+    return os.path.abspath(os.environ["SIM2RIM_ASSETS_DIR"]) if os.environ.get("SIM2RIM_ASSETS_DIR") else ASSETS_DIR
+
+
+def clip_root_dir(clip_or_view_dir: str | os.PathLike) -> Path:
+    """Return the clip root for either a single-view clip dir or a multiview `views/<cam>` subdir."""
+    p = Path(clip_or_view_dir).resolve()
+    if p.parent.name == "views" and (p.parent.parent / "multiview.json").is_file():
+        return p.parent.parent
+    return p
 
 
 def resolve_asset_tex(tex: str | os.PathLike | None) -> str:
@@ -60,6 +83,47 @@ def resolve_path(path: str | os.PathLike | None, clip_dir: str | os.PathLike,
     if os.path.isabs(s):
         return s
     return os.path.join(str(clip_dir), s)
+
+
+def _transform_scene_paths(meta: dict, fn) -> dict:
+    out = dict(meta)
+    for sec, keys in _SCENE_DICT_PATHS.items():
+        if isinstance(out.get(sec), dict):
+            sub = dict(out[sec])
+            for k in keys:
+                if sub.get(k):
+                    sub[k] = fn(sub[k])
+            out[sec] = sub
+    for sec, keys in _SCENE_LIST_PATHS.items():
+        if isinstance(out.get(sec), list):
+            items = []
+            for item in out[sec]:
+                if isinstance(item, dict):
+                    sub = dict(item)
+                    for k in keys:
+                        if sub.get(k):
+                            sub[k] = fn(sub[k])
+                    items.append(sub)
+                else:
+                    items.append(item)
+            out[sec] = items
+    return out
+
+
+def portabilize_scene(meta: dict, clip_dir: str | os.PathLike,
+                      assets_dir: str | os.PathLike | None = None) -> dict:
+    """Return a copy of `scene.json` dict with clip-local and `@assets/` paths made machine-portable."""
+    root = clip_root_dir(clip_dir)
+    adir = current_assets_dir() if assets_dir is None else assets_dir
+    return _transform_scene_paths(meta, lambda p: to_portable_path(p, root, adir))
+
+
+def resolve_scene_paths(meta: dict, clip_dir: str | os.PathLike,
+                        assets_dir: str | os.PathLike | None = None) -> dict:
+    """Return a copy of `scene.json` dict with portable tokens resolved to absolute paths on this host."""
+    root = clip_root_dir(clip_dir)
+    adir = current_assets_dir() if assets_dir is None else assets_dir
+    return _transform_scene_paths(meta, lambda p: resolve_path(p, root, adir))
 
 
 def relocate_paths(json_path: str | os.PathLike, source: str | os.PathLike,

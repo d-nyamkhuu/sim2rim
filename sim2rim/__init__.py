@@ -20,7 +20,9 @@ _EXPORTS = {
     "Clip": (".clip", "Clip"),
     "ClipConfig": (".pipeline", "ClipConfig"),
     "LocalBackend": (".backends.local", "LocalBackend"),
+    "PHASES": (".pipeline", "PHASES"),
     "TASKS": (".export.bulk", "TASKS"),
+    "export_hf_dataset": (".export.hf", "export_hf_dataset"),
     "export_shards": (".export.bulk", "export_shards"),
     "generate_clip": (".pipeline", "generate_clip"),
     "generate_dataset": (".export.dataset", "generate_dataset"),
@@ -34,7 +36,7 @@ _EXPORTS = {
 }
 
 __all__ = [  # static list (not computed) so linters and IDEs can read it; must match _EXPORTS
-    "BulkSpec", "Clip", "ClipConfig", "LocalBackend", "TASKS", "export_shards", "generate_clip", "generate_dataset", "get_backend", "plan_bulk", "relabel_clip", "run_bulk", "simulate", "slice_clip", "verify_clip",
+    "BulkSpec", "Clip", "ClipConfig", "LocalBackend", "PHASES", "TASKS", "export_hf_dataset", "export_shards", "generate_clip", "generate_dataset", "get_backend", "plan_bulk", "relabel_clip", "run_bulk", "simulate", "slice_clip", "verify_clip",
 ]
 
 

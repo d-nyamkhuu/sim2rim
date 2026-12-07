@@ -9,11 +9,11 @@ import time
 import numpy as np
 
 from sim2rim.core.court import CourtSpec, get_court
-from sim2rim.core.paths import ROOT
+from sim2rim.core.paths import ROOT, clip_root_dir, resolve_scene_paths
 
 
 # Stages understood by `blender_main.run`; anything else would build the scene, render nothing and exit 0.
-STAGES = ("all", "rgb", "id", "labels", "cpu", "rgb_id")
+STAGES = ("all", "rgb", "id", "labels", "cpu", "rgb_id", "rgb_labels", "build", "build_labels")
 
 
 def validate_stage(stage: str) -> str:
@@ -54,6 +54,7 @@ class RenderContext:
     view_dirs: list[str] = field(default_factory=list)
     frame_start: int | None = None
     frame_end: int | None = None
+    load_blend: str | None = None
     glass: set[str] = field(default_factory=set)
     overscan: tuple[int, int] = (0, 0)  # lens-distortion render border (px each side), set per view by blender_main
     root: str = ROOT
@@ -64,17 +65,19 @@ class RenderContext:
 
     @classmethod
     def from_dir(cls, clip_dir: str, *, stage: str = "all", view_dirs: list[str] | None = None,
-                 frame_start: int | None = None, frame_end: int | None = None, root: str = ROOT) -> "RenderContext":
+                 frame_start: int | None = None, frame_end: int | None = None,
+                 load_blend: str | None = None, root: str = ROOT) -> "RenderContext":
         validate_stage(stage)
         views = [os.path.abspath(v) for v in view_dirs] if view_dirs else [os.path.abspath(clip_dir)]
         clip = views[0]
         with open(os.path.join(clip, "scene.json")) as fh:
-            cfg = json.load(fh)
+            cfg = resolve_scene_paths(json.load(fh), clip)
         gt = np.load(os.path.join(clip, "gt.npz"))
         court = get_court(cfg["court"], cfg.get("hoop", {}).get("board_shape", "rect"))
         gc, cc, cuts = _compute_cuts(gt)
         return cls(clip, cfg, gt, court, int(cfg["n_frames"]), gt["rig_positions"] if "rig_positions" in gt else gt["cam_pos"],
-                   gc, cc, cuts, stage=stage, view_dirs=views, frame_start=frame_start, frame_end=frame_end, root=root)
+                   gc, cc, cuts, stage=stage, view_dirs=views, frame_start=frame_start, frame_end=frame_end,
+                   load_blend=os.path.abspath(load_blend) if load_blend else None, root=root)
 
     @classmethod
     def from_argv(cls, argv: list[str]) -> "RenderContext":
@@ -82,9 +85,13 @@ class RenderContext:
         opt = lambda flag, default=None: args[args.index(flag) + 1] if flag in args else default
         raw_v = opt("--views")
         views = [os.path.abspath(v) for v in raw_v.split(",") if v.strip()] if raw_v else None
-        fs, fe = opt("--frame-start"), opt("--frame-end")
+        fs, fe, lb = opt("--frame-start"), opt("--frame-end"), opt("--load-blend")
         return cls.from_dir(os.path.abspath(args[0]), stage=opt("--stage", "all"), view_dirs=views or None,
-                            frame_start=int(fs) if fs else None, frame_end=int(fe) if fe else None)
+                            frame_start=int(fs) if fs else None, frame_end=int(fe) if fe else None, load_blend=lb)
+
+    @property
+    def clip_root(self) -> str:
+        return str(clip_root_dir(self.clip_dir))
 
     @property
     def quality(self) -> str:
@@ -108,7 +115,7 @@ class RenderContext:
         self.close()
         self.clip_dir = os.path.abspath(view_dir)
         with open(os.path.join(self.clip_dir, "scene.json")) as fh:
-            self.cfg = json.load(fh)
+            self.cfg = resolve_scene_paths(json.load(fh), self.clip_dir)
         self.gt = np.load(os.path.join(self.clip_dir, "gt.npz"))
         self.n_frames = int(self.cfg["n_frames"])
         self.game_cuts, self.camera_cuts, self.cuts = _compute_cuts(self.gt)

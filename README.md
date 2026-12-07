@@ -51,7 +51,7 @@ Click any preview below to open the corresponding **`1280×720` @ `24 fps` H.264
 * **Dual Render Engines (`Cycles` & `EEVEE`)**: Render physically path-traced **Cycles** footage (with OptiX GPU OpenImageDenoise) or high-throughput **EEVEE** footage (with custom blended tempered-glass backboards and Vulkan GPU acceleration at up to **6.8–8.3 fps**).
 * **Synchronized Multi-Camera Capture**: Render the exact same simulation simultaneously from multiple calibrated rigs (`--cameras broadcast_main,tactical_wide,baseline_low`) with shared 3D world coordinates and track IDs.
 * **100% Procedural, Copyright-Clean Assets**: Fictional team names, 11 vector logo families, home/away jersey kits, sponsor LED boards, scorebugs, hardwood/parquet/synthetic/asphalt courts, CC0 MakeHuman skinned bodies, and CC0 Poly Haven HDRIs.
-* **Local Multi-GPU & Bulk Dataset Scaling**: Built-in multi-GPU worker scheduling (`--gpus auto --workers N`) and stratified bulk generation (`sim2rim bulk`) with automatic resume, intermediate pruning, and sharded COCO / YOLO / MOT / WebDataset `.tar` exports.
+* **Local Multi-GPU & Bulk Dataset Scaling**: Built-in multi-GPU worker scheduling (`--gpus auto --workers N`), decoupled CPU→GPU→CPU execution phases (`--phase prepare|cpu-build|render|finish` with compressed `scene.blend` handoff and `--worker-slice k/N`), and stratified bulk generation (`sim2rim bulk`) with automatic resume, intermediate pruning, sharded COCO / YOLO / MOT exports, and **Hugging Face Hub Hybrid** (`--hf-export`) packaging.
 
 ---
 
@@ -69,10 +69,10 @@ Click any preview below to open the corresponding **`1280×720` @ `24 fps` H.264
 | [`sim2rim/pipeline.py`](sim2rim/pipeline.py) | `ClipConfig`, scene randomization orchestration, atomic staging, Blender invocation, and video encoding. |
 | [`sim2rim/core/`](sim2rim/core/) | Blender-safe pure-NumPy primitives: 3D math/rotations/color (`geom.py`), `SeedStreams` (`rng.py`), portable paths (`paths.py`), rulebook courts & Roboflow-33 landmarks (`court.py`), 29-joint skeleton (`skeleton.py`), and ball relief (`ball_surface.py`). |
 | [`sim2rim/sim/`](sim2rim/sim/) | Pure-NumPy basketball simulation: `runner.py` (`simulate` + `--require-event`), `game.py`, `tactics.py`, `steering.py`, `plays.py`, `scenarios.py`, `physics.py`, `motion.py`, `mocap.py`, `action_capture.py`, and `events.py`. |
-| [`sim2rim/camera.py`](sim2rim/camera.py) & [`broadcast.py`](sim2rim/broadcast.py) | 10 virtual camera operators with critically damped `Spring` pan/zoom/dolly, radial lens distortion, OpenCV extrinsics, floor homography, and game/shot-clock display timelines. |
+| [`sim2rim/camera.py`](sim2rim/camera.py) & [`broadcast.py`](sim2rim/broadcast.py) | 13 virtual camera operators (including NBA slash/wing and reverse-angle broadcast rigs) with critically damped `Spring` pan/zoom/dolly, radial lens distortion, OpenCV extrinsics, floor homography, and game/shot-clock display timelines. |
 | [`sim2rim/assets/`](sim2rim/assets/) | Procedural 2D/3D assets: fictional naming (`naming.py`), shared typography/warps (`gfx.py`), court canvas (`court_canvas.py`), surfaces (`floors.py`), 11 vector logo families (`logos.py`), club kits (`kits.py`), ball/venue textures (`textures.py`), and MakeHuman body baker (`humans.py`). |
 | [`sim2rim/render/`](sim2rim/render/) | Headless Blender 5.3 renderer: `bl_dsl.py` (`ShaderGraph`, vectorized meshes, keyframes), `context.py` (`RenderContext`), `blender_main.py`, `passes.py` (RGB/ID/BVH labels/auto-exposure), `arena.py`, `hoop_mesh.py`, `faces.py`, pure-NumPy `garment_geom.py` & `rig_pose.py`, `garments.py`, and `human_rig.py`. |
-| [`sim2rim/export/`](sim2rim/export/) | Canonical `master.jsonl` & `InstanceMaskStore` (`master.py`), format writers (`formats.py`), play-by-play narration/QA (`narration.py`), broadcast post-processing & scorebug (`post.py`), `overlay.mp4` renderer (`viz.py`), dataset merger (`dataset.py`), stratified bulk planner & sharded/WebDataset exporter (`bulk.py`), and `verify_clip` (`verify.py`). |
+| [`sim2rim/export/`](sim2rim/export/) | Canonical `master.jsonl` & `InstanceMaskStore` (`master.py`), format writers (`formats.py`), play-by-play narration/QA (`narration.py`), broadcast post-processing & scorebug (`post.py`), `overlay.mp4` renderer (`viz.py`), dataset merger (`dataset.py`), stratified bulk planner & sharded exporter (`bulk.py`), Hugging Face Hub Hybrid exporter (`hf.py`), and `verify_clip` (`verify.py`). |
 | [`sim2rim/backends/`](sim2rim/backends/) | Pluggable `RenderBackend` protocol (`base.py`) and local / multi-GPU workstation execution backend (`local.py`). |
 
 ---
@@ -146,7 +146,7 @@ Every seed samples a coherent, self-consistent basketball world without external
 ![Procedural Court Surfaces and Fictional Team Branding](docs/media/randomization_grid.jpg)
 
 * **Skinned Human Bodies & Motion Capture**: Cached MakeHuman CC0 meshes spanning male/female, ethnicity, height, muscle, and weight distributions (`WNBA` automatically selects female rosters), fitted with 9 CC0 hairstyles, eyebrows, eyelashes, blinking eyelids, gaze-tracking eyes, and subsurface-scattered skin textures.
-* **10 Camera Rigs + Broadcast Director (`--camera`)**: `broadcast_main`, `broadcast_high`, `tactical_wide`, `baseline_low`, `baseline_high`, `corner_high`, `courtside_handheld`, `skycam`, `bleacher_phone`, `tripod_static`, or `director` (automated multi-camera cuts).
+* **13 Camera Rigs + Broadcast Director (`--camera`)**: `broadcast_main`, `broadcast_left`, `broadcast_right`, `broadcast_opposite`, `broadcast_high`, `tactical_wide`, `baseline_low`, `baseline_high`, `corner_high`, `courtside_handheld`, `skycam`, `bleacher_phone`, `tripod_static`, or `director` (automated multi-camera cuts; `broadcast_opposite` is excluded from live `director` cuts to obey the 180° broadcast axis rule).
 * **Render Engines (`--renderer`)**: Choose path-traced `cycles` for maximum global illumination fidelity or `eevee` for rapid 720p/1080p generation with custom blended tempered-glass backboards:
 
 ![EEVEE Vulkan vs Cycles OptiX Comparison](docs/media/eevee_vs_cycles.jpg)
@@ -251,55 +251,94 @@ python -m sim2rim dataset --out datasets/run1 --n 20 --duration 6 --quality prev
 ```
 
 ### 5. Bulk Multi-Hour Training Dataset Generation (`bulk`)
-For large training runs (e.g., **10+ hours / ~1M frames**), use `sim2rim bulk` for deterministic stratification (venues, cameras, rare events, courts, defenses), explicit `train`/`val`/`test` seed ranges, task-based label selection, automatic resume & retries, intermediate pruning, and memory-safe **sharded COCO / YOLO / MOT / WebDataset `.tar`** exports:
+For large training runs (e.g., **10+ hours / ~1M frames**), use `sim2rim bulk` for deterministic stratification (venues, cameras, rare events, courts, defenses), explicit `train`/`val`/`test` seed ranges, task-based label selection, automatic resume & retries, intermediate pruning, sharded COCO / YOLO / MOT exports, and **Hugging Face Hub Hybrid (`--hf-export`)** packaging:
 
 ```bash
-# 10-hour stratified dataset across all detected local GPUs
+# 10-hour stratified dataset across all detected local GPUs (ready for Hugging Face Hub)
 python -m sim2rim bulk \
   --out datasets/hoops_10h \
-  --hours 10 --duration 20 --fps 24 --renderer eevee --quality draft \
+  --hours 10 --duration 30 --fps 24 --pace 1.0 --scenario-share 0.05 \
+  --renderer eevee --quality draft \
   --tasks detect,pose,track,events \
-  --env-mix arena=0.5,gym=0.3,outdoor=0.2 \
-  --camera-mix broadcast_main=0.45,tactical_wide=0.2,baseline_low=0.2,corner_high=0.15 \
+  --env-mix arena=0.75,gym=0.20,outdoor=0.05 \
+  --camera-mix broadcast_main=0.45,broadcast_left=0.15,broadcast_right=0.15,broadcast_opposite=0.05,baseline_low=0.10,corner_high=0.10 \
   --event-mix block=0.08,tov_charge=0.05,dunk=0.10,steal_pass=0.06 \
   --split-ratios train=0.8,val=0.1,test=0.1 \
-  --gpus auto --shard-size 100 --webdataset --drop-frames
+  --gpus auto --shard-size 100 --hf-export --drop-frames
 
-# 10-hour dataset on a 4-GPU server with explicit disjoint seed ranges & 3 synced views
+# 10-hour dataset with 3 synchronized multi-view cameras & explicit disjoint seed ranges
 python -m sim2rim bulk \
   --out datasets/hoops_10h_multiview \
-  --duration 20 --fps 24 --renderer eevee --quality draft \
-  --cameras broadcast_main,tactical_wide,baseline_low \
-  --splits train=0:480,val=100000:60,test=200000:60 \
-  --env-mix arena=0.5,gym=0.3,outdoor=0.2 \
+  --duration 30 --fps 24 --pace 1.0 --scenario-share 0.05 \
+  --renderer eevee --quality draft \
+  --cameras broadcast_main,broadcast_opposite,corner_high \
+  --splits train=0:320,val=100000:40,test=200000:40 \
+  --env-mix arena=0.6,gym=0.25,outdoor=0.15 \
   --event-mix block=0.08,tov_charge=0.05,dunk=0.10 \
   --tasks detect,pose,action --formats crops \
   --gpus 0,1,2,3 --workers 4 \
-  --shard-size 100 --webdataset
+  --shard-size 100 --hf-export --drop-frames
 
 # Dry-run first to inspect manifest.jsonl and exact split/mix counts without rendering
-python -m sim2rim bulk --out datasets/hoops_10h --hours 10 --env-mix arena=0.5,gym=0.3,outdoor=0.2 --dry-run
+python -m sim2rim bulk --out datasets/hoops_10h --hours 10 --duration 30 --env-mix arena=0.5,gym=0.3,outdoor=0.2 --dry-run
 
 # Or drive from a version-controlled JSON recipe (re-run safely anytime—resume is ON by default).
 # Flags typed next to --spec override the recipe; everything else comes from the recipe.
 python -m sim2rim bulk --out datasets/hoops_10h --spec recipe.json --gpus auto
 ```
 
-> [!NOTE]
-> **Resume is config-aware**: each clip's `_DONE.json` stores a fingerprint of every setting that changes its pixels or labels, so changing duration, fps, renderer, resolution, mixes, or adding formats re-renders the affected clips instead of silently reusing stale ones. Shards are rebuilt from scratch on every run, and `splits/yolo_<task>.yaml` wires the train/val/test shards into one Ultralytics dataset. A hung Blender job is killed after `SIM2RIM_BLENDER_TIMEOUT` seconds (default: 10 min + 2 min per frame per view; `0` disables) and retried.
-
-> [!TIP]
-> **Bulk Task Presets (`--tasks`)**: `detect` (`coco,yolo`), `pose` (`coco,yolo`), `seg` (`coco,court`), `track` (`mot,tracknet`), `ball` (`tracknet`), `court` (`coco,yolo,court`), `events` (`events`), `action` (`ava,events`), `reid` (`crops`), `video` (`video_only`), `all`. Outputs are written per split under `splits/{train,val,test}/{clips.jsonl,coco/,yolo/,mot/,webdataset/}` so COCO JSON and YOLO directories stay bounded at million-frame scale.
-
-### 6. Synchronized Multi-Camera Capture
-Simulate once and render multiple calibrated viewpoints simultaneously:
+#### Decoupled CPU → GPU → CPU Pipeline (Lowest Cloud Cost)
+Because simulation, Blender rig/hand-pose construction, BVH ray-cast labels, post-processing, `ffmpeg`, and label export are CPU-bound, you can run them on cheap Spot CPU VMs (or locally) and reserve GPU VMs (`g2-standard-4` L4, etc.) strictly for pixel rendering via portable paths and compressed `scene.blend` handoff:
 
 ```bash
-python -m sim2rim generate \
-  --out out/buzzer_multiview \
-  --start buzzer_beater --fps 24 --duration 4 \
-  --cameras broadcast_main,tactical_wide,baseline_low
+# 0. (Once on CPU) Pre-bake all MakeHuman variants into assets/humans/ so GPU workers never run MPFB
+python -m sim2rim prebake-humans
+
+# 1. (CPU machine) Simulate + track cameras + write portable scene.json, gt.npz & textures
+python -m sim2rim bulk --out datasets/hoops_10h --spec recipe.json --phase prepare --workers 16
+
+# 2. (CPU machine with Blender) Build compressed scene.blend + compute BVH render_labels.json once
+python -m sim2rim bulk --out datasets/hoops_10h --spec recipe.json --phase cpu-build --workers 8
+
+# 3. (GPU VM(s) — sync datasets/hoops_10h + assets/, fan out with --worker-slice k/N)
+#    Loads scene.blend directly (~1-2s) and renders only RGB (+ optional ID pass; pass --no-id-pass to skip pixel masks)
+#    On a 24 GB L4 GPU, use --workers 4 for EEVEE (~4.1 fps @ 720p) or --workers 5 for Cycles (~3.0 fps @ 720p)
+python -m sim2rim bulk --out datasets/hoops_10h --spec recipe.json --phase render --gpus 0 --workers 4 --worker-slice 0/4
+
+# 4. (CPU machine) Post-process frames, encode H.264 video.mp4, export labels, prune scene.blend, and pack Hugging Face Hybrid output
+python -m sim2rim bulk --out datasets/hoops_10h --spec recipe.json --phase finish --workers 16 --hf-export --drop-frames
 ```
+
+> See **[docs/DATASET_10H_PLAN.md](docs/DATASET_10H_PLAN.md)** for a full 10-hour 720p @ 30 fps Spot CPU + GCS + Colab L4 production runbook and cost breakdown.
+
+> [!NOTE]
+> **Resume is phase- and config-aware**: each clip writes atomic markers (`_PREPARED.json`, `_CPU_READY.json`, `_RENDERED.json`, `_DONE.json`) storing a fingerprint of every setting that changes pixels or labels. Re-running a phase skips completed clips and retries failed ones. A hung Blender job is killed after `SIM2RIM_BLENDER_TIMEOUT` seconds (default: 10 min + 2 min per frame per view; `0` disables) and retried.
+
+> [!TIP]
+> **Bulk Task Presets (`--tasks`) & Hugging Face Hybrid (`--hf-export`)**: `detect` (`coco,yolo`), `pose` (`coco,yolo`), `seg` (`coco,court`), `track` (`mot,tracknet`), `ball` (`tracknet`), `court` (`coco,yolo,court`), `events` (`events`), `action` (`ava,events`), `reid` (`crops`), `video` (`video_only`), `all`. Passing `--no-id-pass` skips the Workbench ID pass and pixel masks (~30% less GPU time) while retaining full 2D/3D pose with ray-cast visibility, amodal/clipped boxes, tracking, ball, court keypoints, events, and AVA. `--hf-export` writes a Hub-ready directory under `<out>/hf/` (`README.md` Dataset Card, `data/{split}.parquet` when `sim2rim[hf]` / `pyarrow` is installed, sharded `videos/{split}/shard_XXXX/*.mp4`, `annotations/{split}/shard_XXXX.tar.gz`, and optional separate `masks/{split}/shard_XXXX.tar`).
+
+### 6. Synchronized Multi-Camera Capture & NBA Broadcast Camera Recommendations
+Simulate once and render multiple calibrated viewpoints simultaneously—sharing one Blender scene build across all views:
+
+```bash
+# Overlapping NBA broadcast wing + main rig (high overlap, full far-sideline crowd)
+python -m sim2rim generate \
+  --out out/nba_overlap \
+  --start halfcourt --fps 24 --duration 8 \
+  --cameras broadcast_left,broadcast_main,broadcast_right
+
+# Surround 3-camera ring for 3D MOT / multi-view detection / 3D pose triangulation
+python -m sim2rim generate \
+  --out out/surround_ring \
+  --start pnr --fps 24 --duration 8 \
+  --cameras broadcast_main,broadcast_opposite,corner_high
+```
+
+| Downstream Goal | Recommended Camera Setup | Why |
+| :--- | :--- | :--- |
+| **NBA TV Broadcast Generalization & Same-Side Re-ID** | `--cameras broadcast_left,broadcast_main,broadcast_right` *(or broadcast-heavy `--camera-mix` with `--env-mix arena=0.75,gym=0.20,outdoor=0.05 --court nba --pace 1.0`)* | Mirrors real NBA Camera 1 (midcourt) + Camera 5 ("slash"/wing cams ~30–45° off center); gives ~80–90% overlap, same-side appearance consistency, and full far-sideline crowd/benches. |
+| **3D MOT, Multi-View Detection (MVDet/BEV), 3D Pose & Occlusion Resolution** | `--cameras broadcast_main,broadcast_opposite,corner_high` *(3 cams)* or `broadcast_left,broadcast_right,broadcast_opposite,baseline_high` *(4 cams)* | Combines ~90° orthogonal pairs (optimal isotropic 3D triangulation and occlusion clearing, as in Hawk-Eye / APIDIS / Wildtrack) with an opposite-sideline reverse view that eliminates front/back blind spots and hardens cross-view Re-ID. |
+| **Why not `broadcast_main` + `broadcast_opposite` *alone* for 3D tracking?** | Add an oblique/baseline 3rd view (`corner_high` or `baseline_high`) | Directly opposing 180° cameras have nearly collinear sightlines along the sideline-to-sideline (`y`) axis, weakening `y`-depth triangulation and allowing players stacked along `y` to occlude each other in both views. Live `director` cuts also exclude `broadcast_opposite` to obey the 180° TV broadcast axis rule. |
 
 ### 7. Engine-Only Simulation (No Blender, ~6 Seconds)
 Export 3D trajectories (`gt.npz`), `scene.json`, and event timelines without rendering pixels:
@@ -365,14 +404,16 @@ with open(f"{clip_dir}/labels/master.jsonl") as f:
 | `--court` | `nba` \| `wnba` \| `ncaa` \| `fiba` | Rulebook court geometry & shot clock (random if omitted). |
 | `--env` | `arena` \| `gym` \| `practice` \| `outdoor` | Surrounding 3D venue architecture, lighting, and crowd density. |
 | `--defense` | `man` \| `zone_23` (`zone`) \| `zone_32` \| `press` | Defensive alignment, PnR coverage (`drop`/`switch`/`hedge`), or full-court pressure. |
-| `--camera` / `--cameras` | `broadcast_main`, `tactical_wide`, `baseline_low`, `skycam`, …, `director` | Single camera rig, automated `director` cuts, or comma-separated multi-view list. |
-| `--pace` | `float` (*default* `1.5`) | Event density (`1.0` matches real NBA possession cadence; `1.5` increases action frequency for short clips). |
+| `--camera` / `--cameras` | `broadcast_main`, `broadcast_left`, `broadcast_right`, `broadcast_opposite`, `tactical_wide`, `baseline_low`, `corner_high`, …, `director` | Single camera rig, automated `director` cuts, or comma-separated multi-view list. |
+| `--pace` / `--scenario-share` | `1.5` / `0.2` (*defaults*) | Event density (`1.0` ≈ real NBA pace) and share of random-start clips routed to game-phase scenarios (`0.0`–`0.05` recommended for 30s live-play clips). |
 | `--formats` | `coco,yolo,mot,tracknet,events,ava,court,crops,play_by_play` | Subset of annotation exporters to write into `labels/`. |
 | `--tasks` | `detect,pose,seg,track,ball,court,events,action,reid,video,all` | *(bulk)* High-level ML task presets that resolve automatically to required `--formats`. |
 | `--env-mix` / `--camera-mix` / `--event-mix` | `key=weight,...` | *(bulk)* Deterministic stratified quotas for venues, cameras, guaranteed rare events, courts (`--court-mix`), and defenses (`--defense-mix`). |
 | `--splits` / `--split-ratios` | `train=0:3600,val=100000:450,...` \| `train=0.8,val=0.1,test=0.1` | *(bulk)* Explicit disjoint `seed0:count` split ranges or automatic ratio-based disjoint seed blocks. |
-| `--shard-size` / `--webdataset` | `int` (*default* `100`) / flag | *(bulk)* Clips per COCO/YOLO/WebDataset shard and optional streaming `.tar` shard packaging. |
-| `--prune-intermediates` / `--drop-frames` | flags | Delete `frames_id/`, `assets/`, logs (default ON in `bulk`) and optionally `frames/rgb_*.jpg` after `video.mp4` + labels are written. |
+| `--shard-size` / `--hf-export` | `int` (*default* `100`) / flag | *(bulk)* Clips per COCO/YOLO/HF shard and Hugging Face Hub Hybrid export (`<out>/hf/`: Parquet/JSONL index, sharded MP4s, tarred annotation & optional mask shards). |
+| `--phase` / `--worker-slice` | `all\|prepare\|cpu-build\|render\|finish` / `k/N` | Decoupled CPU/GPU execution stage and multi-machine deterministic slice assignment (`i % N == k`). |
+| `--no-id-pass` | flag | Skip Blender Workbench ID pass and pixel masks (~30% lower GPU cost; retains ray-cast pose, boxes, tracks, ball, court KPs, events, and AVA). |
+| `--prune-intermediates` / `--drop-frames` | flags | Delete `frames_id/`, `assets/`, `scene.blend`, logs (default ON in `bulk`) and optionally `frames/rgb_*.jpg` after `video.mp4` + labels are written. |
 | `--video-only` | flag | Render RGB + MP4 + `gt.npz` + `scene.json` only (skips ID pass, ray casts, and `labels/`). |
 | `--lens-distortion` | flag | Apply seeded radial lens distortion (`k1, k2`) to RGB and masks with exported `dist_coeffs`. |
 | `--gpus` / `--workers` | `auto` \| `0,1,2,3`, `int` | Distribute batch/bulk clips across local multi-GPU worker processes (defaults to GPU count or `1`). |

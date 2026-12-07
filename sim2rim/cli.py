@@ -14,8 +14,8 @@ import json
 import sys
 
 from .camera import CAMERA_TYPES
-from .export.bulk import ALL_FORMATS, TASKS, BulkSpec, parse_mix, parse_splits, run_bulk
-from .pipeline import ClipConfig, ENVIRONMENTS, QUALITY, generate_clip
+from .export.bulk import ALL_FORMATS, TASKS, BulkSpec, parse_mix, parse_splits, parse_worker_slice, run_bulk
+from .pipeline import PHASES, ClipConfig, ENVIRONMENTS, QUALITY, generate_clip
 from .sim.events import EVENT_LABELS, EventNotFound, event_selector
 from .sim.game import OUTCOMES
 from .sim.plays import PLAY_STARTS
@@ -45,6 +45,8 @@ _COMMON_ARGS = [
     ("--blender", dict(help="blender command (default: $SIM2RIM_BLENDER or `blender` on PATH)")),
     ("--formats", dict(default=None, help=f"comma list of export formats ({','.join(ALL_FORMATS)})")),
     ("--pace", dict(type=float, default=1.5, help="event density (1.0 ≈ real pace)")),
+    ("--scenario-share", dict(type=float, default=0.2, help="share of random-start clips routed to game-phase scenarios (0..1)")),
+    ("--no-id-pass", dict(action="store_true", help="skip Workbench ID pass and pixel masks (keeps ray-cast pose/boxes/tracks/events)")),
     ("--gpus", dict(default=None, help="local GPU IDs (`auto` or comma list like `0,1,2,3`)")),
     ("--workers", dict(type=int, default=None, help="local parallel worker processes (default: GPU count or 1)")),
     ("--no-mpfb", dict(action="store_true", help="build bodies without the MPFB extension")),
@@ -57,20 +59,22 @@ _BULK_ARGS = [
     ("--split-ratios", dict(default=None, help="split ratios when using --hours/--n (default train=0.8,val=0.1,test=0.1)")),
     ("--split-seed-stride", dict(type=int, default=1_000_000, help="seed offset between splits")),
     ("--env-mix", dict(help="stratified venue mix, e.g. arena=0.5,gym=0.3,outdoor=0.2")),
-    ("--camera-mix", dict(help="stratified camera mix, e.g. broadcast_main=0.45,tactical_wide=0.2,baseline_low=0.2")),
+    ("--camera-mix", dict(help="stratified camera mix, e.g. broadcast_main=0.45,broadcast_left=0.15,broadcast_right=0.15")),
     ("--event-mix", dict(help="guaranteed rare-event shares (sum <= 1), e.g. block=0.08,charge=0.05,dunk=0.10")),
     ("--court-mix", dict(help="stratified court mix, e.g. nba=0.6,fiba=0.25,ncaa=0.15")),
     ("--defense-mix", dict(help="stratified defense mix, e.g. man=0.7,zone=0.2,press=0.1")),
     ("--tasks", dict(help=f"comma-separated ML tasks ({','.join(TASKS)})")),
-    ("--shard-size", dict(type=int, default=100, help="clips per COCO/YOLO/WebDataset shard")),
-    ("--webdataset", dict(action="store_true", help="pack streaming WebDataset .tar shards per split")),
+    ("--shard-size", dict(type=int, default=100, help="clips per COCO/YOLO/HF shard")),
+    ("--hf-export", dict(action="store_true", help="export Hugging Face Hub Hybrid dataset under <out>/hf/")),
+    ("--phase", dict(choices=list(PHASES), default="all", help="decoupled execution phase (prepare, cpu-build, render, finish, or all)")),
+    ("--worker-slice", dict(default=None, help="multi-machine slice `k/N` (e.g. 0/4) processing manifest rows i %% N == k")),
     ("--no-merge", dict(action="store_true", help="skip sharded dataset export after rendering")),
-    ("--keep-intermediates", dict(action="store_true", help="keep frames_id, assets, and logs (pruned by default in bulk)")),
+    ("--keep-intermediates", dict(action="store_true", help="keep frames_id, assets, scene.blend, and logs (pruned by default in bulk)")),
     ("--overlay", dict(action="store_true", help="render overlay.mp4 per clip (disabled by default in bulk)")),
-    ("--no-resume", dict(action="store_true", help="re-render all clips even if _DONE.json already exists")),
+    ("--no-resume", dict(action="store_true", help="re-run clips even if phase completion marker already exists")),
     ("--retries", dict(type=int, default=2, help="retries per failed clip")),
     ("--dry-run", dict(action="store_true", help="write manifest.jsonl and print plan without rendering")),
-    ("--shards-only", dict(action="store_true", help="export shards from already-completed clips without rendering")),
+    ("--shards-only", dict(action="store_true", help="export shards / HF dataset from already-completed clips without rendering")),
     ("--no-render", dict(action="store_true", help="simulate + export 3D ground truth only (no Blender)")),
     ("--video-only", dict(action="store_true", help="skip label rendering, export, and overlay")),
 ]
@@ -87,9 +91,10 @@ def _cfg(a, **over):
         samples=a.samples, motion_blur=None if a.motion_blur is None else bool(a.motion_blur),
         save_blend=a.save_blend, keep_frames=not a.drop_frames, prune_intermediates=a.prune_intermediates,
         overlay=not a.no_overlay, blender_cmd=a.blender, formats=fmts, pace=a.pace,
+        scenario_share=a.scenario_share,
         mpfb=not a.no_mpfb and a.cmd != "simulate", renderer=a.renderer, lens_distortion=a.lens_distortion,
-        video_only=getattr(a, "video_only", False), required_event=a.require_event,
-        max_event_attempts=a.max_event_attempts,
+        video_only=getattr(a, "video_only", False), id_pass=not a.no_id_pass,
+        required_event=a.require_event, max_event_attempts=a.max_event_attempts,
     )
     kw.update(over)
     return ClipConfig(**kw)
@@ -107,7 +112,8 @@ _BASE_FIELDS = {
     "quality": "quality", "width": "width", "height": "height", "samples": "samples", "motion_blur": "motion_blur",
     "lens_distortion": "lens_distortion", "save_blend": "save_blend", "no_overlay": "overlay",
     "prune_intermediates": "prune_intermediates", "drop_frames": "keep_frames", "blender": "blender_cmd",
-    "pace": "pace", "no_mpfb": "mpfb", "no_render": "render", "video_only": "video_only",
+    "pace": "pace", "scenario_share": "scenario_share", "no_id_pass": "id_pass",
+    "no_mpfb": "mpfb", "no_render": "render", "video_only": "video_only",
     "keep_intermediates": "prune_intermediates", "overlay": "overlay",
 }
 
@@ -123,7 +129,10 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     subparsers = {}
     for name, hlp, extra in (
-        ("generate", "render one clip + labels", [("--video-only", dict(action="store_true", help="skip label rendering, export and overlay"))]),
+        ("generate", "render one clip + labels", [
+            ("--video-only", dict(action="store_true", help="skip label rendering, export and overlay")),
+            ("--phase", dict(choices=list(PHASES), default="all", help="decoupled execution phase (prepare, cpu-build, render, finish, or all)")),
+        ]),
         ("dataset", "render N randomized clips and merge labels", [
             ("--video-only", dict(action="store_true", help="write videos and dataset index, skip label passes")),
             ("--n", dict(type=int, default=10)),
@@ -145,6 +154,11 @@ def main(argv=None):
          [("clip_dir", {}), ("--formats", dict(default=None)), ("--no-overlay", dict(action="store_true")), ("--blender", dict(default=None))]),
         ("slice", "slice a prepared clip's gt.npz and scene.json to an inclusive frame window",
          [("clip_dir", {}), ("--start-frame", dict(type=int, required=True)), ("--end-frame", dict(type=int, required=True)), ("--out", dict(required=True))]),
+        ("prebake-humans", "pre-bake all quantized MakeHuman body variants into assets/humans/ on CPU",
+         [("--blender", dict(default=None, help="blender command (default: $SIM2RIM_BLENDER or `blender` on PATH)")),
+          ("--no-mpfb", dict(action="store_true", help="bake pure-NumPy bodies without MPFB extension")),
+          ("--male-only", dict(action="store_true", help="skip female (WNBA) variants")),
+          ("--out", dict(default=None, help="output directory (default: assets/humans/)"))]),
         ("list", "list outcomes, cameras, environments, starts, tasks, and formats", []),
     ):
         p = sub.add_parser(name, help=hlp)
@@ -196,11 +210,19 @@ def main(argv=None):
         from .clip import slice_clip
         print(slice_clip(a.clip_dir, a.out, a.start_frame, a.end_frame))
         return 0
+    if a.cmd == "prebake-humans":
+        from .assets import humans
+        from .pipeline import _mpfb_cmd
+        bcmd = None if a.no_mpfb else _mpfb_cmd(ClipConfig(blender_cmd=a.blender, mpfb=True, render=True))
+        kw = {"out_dir": a.out} if a.out else {}
+        humans.prebake_all_variants(blender_cmd=bcmd, include_female=not a.male_only, **kw)
+        return 0
     if a.cmd in ("generate", "simulate"):
         cfg = _cfg(a, render=a.cmd == "generate")
+        phase = getattr(a, "phase", "all") if a.cmd == "generate" else "all"
         try:
-            generate_clip(cfg, a.out)
-        except EventNotFound as exc:
+            generate_clip(cfg, a.out, phase=phase)
+        except (EventNotFound, FileNotFoundError, ValueError) as exc:
             print(f"[sim2rim] {exc}", file=sys.stderr)
             return 1
         return 0
@@ -233,7 +255,7 @@ def main(argv=None):
                             prune_intermediates=not a.keep_intermediates,
                             mpfb=not a.no_mpfb and not a.no_render)
                 spec, over = BulkSpec(out_dir=a.out, base=base), {}
-                explicit |= {"shard_size", "webdataset", "no_merge", "no_resume", "retries", "split_seed_stride"}
+                explicit |= {"shard_size", "hf_export", "phase", "worker_slice", "no_merge", "no_resume", "retries", "split_seed_stride"}
             for dest, field_name, value in (
                 ("hours", "hours", a.hours), ("n", "n_clips", a.n), ("seed", "seed0", a.seed),
                 ("splits", "splits", a.splits and parse_splits(a.splits)),
@@ -246,7 +268,9 @@ def main(argv=None):
                 ("defense_mix", "defense_mix", a.defense_mix and parse_mix(a.defense_mix)),
                 ("tasks", "tasks", a.tasks and [t.strip() for t in a.tasks.split(",") if t.strip()]),
                 ("formats", "formats", a.formats and [f.strip() for f in a.formats.split(",") if f.strip()]),
-                ("shard_size", "shard_size", a.shard_size), ("webdataset", "webdataset", a.webdataset),
+                ("shard_size", "shard_size", a.shard_size), ("hf_export", "hf_export", a.hf_export),
+                ("phase", "phase", a.phase),
+                ("worker_slice", "worker_slice", a.worker_slice and parse_worker_slice(a.worker_slice)),
                 ("no_merge", "merge", not a.no_merge), ("no_resume", "resume", not a.no_resume),
                 ("retries", "retries", a.retries),
             ):

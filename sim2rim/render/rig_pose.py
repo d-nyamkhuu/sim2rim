@@ -1,6 +1,8 @@
 """Rig pose solving, hand/finger ball fitting, sole seating, and bone keyframing (no `bpy`)."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter, uniform_filter1d
 from scipy.spatial.transform import Rotation
@@ -582,26 +584,47 @@ def _hand_transforms(R, rest, side, bones, curves, idx):
     return out
 
 
-def _skin(hand_mesh, transforms):
+def _prep_hand_skin(hand_mesh, bone_names):
+    """Precompute compact per-bone vertex slices and normalized weights for fast hand skinning."""
     verts, names, bone_ids, vertex_ids, weights = hand_mesh
-    known = [names.index(n) for n in transforms if n in names]
+    name_to_idx = {n: i for i, n in enumerate(names)}
+    known = [name_to_idx[n] for n in bone_names if n in name_to_idx]
+    if not known:
+        return 0, []
     sel = np.isin(bone_ids, known)
     total = np.bincount(vertex_ids[sel], weights=weights[sel], minlength=len(verts))
     use = total > 0.5
-    T = len(next(iter(transforms.values()))[0])
-    # Accumulate straight into the used-vertex layout (the full-mesh buffer was allocated and sliced 100s of times
-    # per clip), and use a plain indexed `+=` when a bone lists each vertex once: the same float additions in the same
-    # order as np.add.at (bit-identical), without its slow unbuffered scatter path.
-    skin, idx = np.zeros((T, int(use.sum()), 3)), np.cumsum(use) - 1
-    for n, (delta, head, rh) in transforms.items():
-        if n not in names:
+    n_used = int(use.sum())
+    if n_used == 0:
+        return 0, []
+    idx = np.cumsum(use) - 1
+    slices = []
+    for n in bone_names:
+        bi = name_to_idx.get(n)
+        if bi is None:
             continue
-        m = (bone_ids == names.index(n)) & use[vertex_ids]
+        m = (bone_ids == bi) & use[vertex_ids]
+        if not m.any():
+            continue
         ids = vertex_ids[m]
-        w = weights[m] / total[ids]
-        contrib = ((delta @ (verts[ids] - rh).T).transpose(0, 2, 1) + head[:, None]) * w[None, :, None]
-        cols = idx[ids]
-        if len(np.unique(cols)) == len(cols):
+        v_sub = np.ascontiguousarray(verts[ids])
+        w_sub = np.ascontiguousarray(weights[m] / total[ids])
+        cols = np.ascontiguousarray(idx[ids], np.intp)
+        unique = len(np.unique(cols)) == len(cols)
+        slices.append((n, v_sub, w_sub, cols, unique))
+    return n_used, slices
+
+
+def _skin(hand_mesh, transforms, _table=None):
+    n_used, slices = _prep_hand_skin(hand_mesh, list(transforms.keys())) if _table is None else _table
+    T = len(next(iter(transforms.values()))[0])
+    skin = np.zeros((T, n_used, 3))
+    for n, v_sub, w_sub, cols, unique in slices:
+        if n not in transforms:
+            continue
+        delta, head, rh = transforms[n]
+        contrib = ((delta @ (v_sub - rh).T).transpose(0, 2, 1) + head[:, None]) * w_sub[None, :, None]
+        if unique:
             skin[:, cols] += contrib
         else:
             np.add.at(skin, (slice(None), cols), contrib)
@@ -675,16 +698,19 @@ def _clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment
     T, rate = len(R), _CLEAR_TURN_RATE / fps
     F = sol[fore][0]
     frames = np.arange(T)
-    # Hand extent per frame (max vertex distance from the wrist). The corrections below only turn the hand about the
-    # wrist, which keeps this distance, so it bounds every round; +1 cm covers float noise.
-    extent = np.linalg.norm(_skin(hand_mesh, _hand_transforms(R, rest, side, bones, curves, frames)), axis=-1).max(axis=1) + 0.01
+    # Finger curves never change inside `_clear_ball` — only the wrist rotation `R[t]` rotates the hand.
+    # Skin ONCE in hand-local space (R = I); any rotated pose is then just `skin_local[idx] @ R[idx].T`!
+    eye_T = np.broadcast_to(np.eye(3), (T, 3, 3))
+    skin_local = _skin(hand_mesh, _hand_transforms(eye_T, rest, side, bones, curves, frames))
+    # Hand extent per frame (max vertex distance from the wrist; rotation-invariant; +1 cm covers float noise).
+    extent = np.linalg.norm(skin_local, axis=-1).max(axis=1) + 0.01
     for depth_fn, centre_fn, trigger, target, reach_fn in _obstacles(ball, radius, joints, J, height, side):
-        # Frames where no hand vertex can have positive depth are never `bad`: skip skinning them (same result).
+        # Frames where no hand vertex can have positive depth are never `bad`: skip rotating/testing them.
         near = frames[reach_fn(wrist, frames) < extent]
         if not len(near):
             continue
         for _ in range(rounds):
-            skin = _skin(hand_mesh, _hand_transforms(R, rest, side, bones, curves, near)) + wrist[near, None]
+            skin = (skin_local[near] @ R[near].swapaxes(-1, -2)) + wrist[near, None]
             d0 = depth_fn(skin, near).max(axis=1)
             bad = d0 > trigger
             if pinned is not None:
@@ -730,18 +756,28 @@ def _steady_rotation(R, parent, segment, fps):
     palm aim / ball fit could turn the rendered hand 60-100 deg in one frame while the engine hand moved < 10 deg."""
     if len(R) < 2:
         return R
-    rel = Rotation.from_matrix(np.einsum("tji,tjk->tik", parent, R))
-    q = rel.as_quat()
-    lim = _HAND_TURN_RATE / fps
+    q = Rotation.from_matrix(np.einsum("tji,tjk->tik", parent, R)).as_quat()
+    lim = float(_HAND_TURN_RATE / fps)
+    cos_half_lim = math.cos(0.5 * lim)
     out = q.copy()
     for t in range(1, len(q)):
         if segment[t] != segment[t - 1]:
             continue
-        prev = Rotation.from_quat(out[t - 1])
-        step = (prev.inv() * Rotation.from_quat(q[t])).as_rotvec()
-        ang = np.linalg.norm(step)
-        if ang > lim:
-            out[t] = (prev * Rotation.from_rotvec(step * (lim / ang))).as_quat()
+        p0, p1 = out[t - 1], q[t]
+        dot = float(p0[0] * p1[0] + p0[1] * p1[1] + p0[2] * p1[2] + p0[3] * p1[3])
+        if dot < 0.0:
+            p1, dot = -p1, -dot
+        if dot >= cos_half_lim:
+            out[t] = p1
+            continue
+        # SLERP from p0 toward p1 by exact fraction lim / ang (equivalent to prev * exp(step * lim / ang)).
+        half_ang = math.acos(min(1.0, dot))
+        frac = 0.5 * lim / half_ang
+        sin_ha = math.sin(half_ang)
+        w0 = math.sin((1.0 - frac) * half_ang) / sin_ha
+        w1 = math.sin(frac * half_ang) / sin_ha
+        qt = w0 * p0 + w1 * p1
+        out[t] = qt / math.sqrt(float(qt[0] * qt[0] + qt[1] * qt[1] + qt[2] * qt[2] + qt[3] * qt[3]))
     return parent @ Rotation.from_quat(out).as_matrix()
 
 

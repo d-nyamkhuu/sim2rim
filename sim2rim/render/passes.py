@@ -7,6 +7,12 @@ import os
 
 import bpy
 import numpy as np
+try:
+    from mathutils import Vector as _Vector
+    from mathutils.bvhtree import BVHTree as _BVHTree
+except ImportError:  # pragma: no cover - outside Blender
+    _Vector = None
+    _BVHTree = None
 
 from sim2rim.camera import distort_pixels, project
 from sim2rim.core.geom import srgb_to_linear
@@ -25,14 +31,18 @@ ALPHA_CARD_KINDS = ("hair", "eyebrows", "eyelashes")  # card_material(): texture
 _ID_CUT_ATTR, _ID_CUT_GROUP = "sim2rim_id_cut", "Sim2RimIdAlphaCut"
 
 
-def _cast_ray_to_point(scene, deps, origin: tuple[float, float, float], point, dist_bias: float = 0.0, cards=None):
+def _cast_ray_to_point(scene, deps, origin: tuple[float, float, float], point, dist_bias: float = 0.0, cards=None, *,
+                       raycaster=None):
     """First hit towards `point`; with `cards`, hits on transparent texels of alpha-cut cards are passed through."""
     cx, cy, cz = origin
     dx, dy, dz = float(point[0]) - cx, float(point[1]) - cy, float(point[2]) - cz
     dist = math.sqrt(dx * dx + dy * dy + dz * dz)
     inv = 1.0 / dist if dist > 1e-9 else 0.0
     d = (dx * inv, dy * inv, dz * inv)
-    hit, loc, _nrm, idx, hob, _mat = scene.ray_cast(deps, origin, d, distance=dist + dist_bias)
+    if raycaster is not None:
+        hit, loc, _nrm, idx, hob = raycaster.ray_cast(origin, d, dist + dist_bias)
+    else:
+        hit, loc, _nrm, idx, hob, _mat = scene.ray_cast(deps, origin, d, distance=dist + dist_bias)
     if cards is not None:
         o, travelled = origin, 0.0
         for _ in range(16):
@@ -44,8 +54,141 @@ def _cast_ray_to_point(scene, deps, origin: tuple[float, float, float], point, d
                 hit = False
                 break
             o = tuple(float(loc[i]) + d[i] * 1e-4 for i in range(3))
-            hit, loc, _nrm, idx, hob, _mat = scene.ray_cast(deps, o, d, distance=remaining)
+            if raycaster is not None:
+                hit, loc, _nrm, idx, hob = raycaster.ray_cast(o, d, remaining)
+            else:
+                hit, loc, _nrm, idx, hob, _mat = scene.ray_cast(deps, o, d, distance=remaining)
     return hit, loc, hob, dist
+
+
+_DEFORM_MODS = frozenset({
+    "ARMATURE", "CLOTH", "SOFT_BODY", "NODES", "DISPLACE",
+    "LATTICE", "MESH_DEFORM", "SURFACE_DEFORM", "SIMPLE_DEFORM",
+})
+
+
+def _world_aabb(ob, M_np: np.ndarray, pad: float = 1e-3) -> tuple[float, float, float, float, float, float]:
+    bb = np.asarray(ob.bound_box, dtype=np.float64)
+    wc = bb @ M_np[:3, :3].T + M_np[:3, 3]
+    lo = wc.min(0) - pad
+    hi = wc.max(0) + pad
+    return float(lo[0]), float(lo[1]), float(lo[2]), float(hi[0]), float(hi[1]), float(hi[2])
+
+
+class _SceneRayBVH:
+    """Fast AABB-culled per-object BVHTree raycaster replacing slow `scene.ray_cast` across 300+ scene objects.
+
+    Static objects build their `BVHTree` once per clip; moving rigid objects build once and update only their
+    world matrix/AABB per frame; deforming (skinned) meshes rebuild once per frame (shared across all multiview
+    cameras). Falls back cleanly to `scene.ray_cast` when `BVHTree.FromObject` is unavailable."""
+
+    def __init__(self, deps, *, skinned: set[str], moving_names: set[str], card_tri_map: dict[str, np.ndarray]):
+        self._static: list[tuple] = []
+        self._rigid_dyn: list[tuple] = []   # (ob, bvh, tri_to_poly)
+        self._deform_obs: list[tuple] = []  # (ob, tri_to_poly)
+        self._active: list[tuple] = []
+        self.ok = False
+        if _BVHTree is None or _Vector is None or not hasattr(_BVHTree, "FromObject"):
+            return
+        try:
+            for ob in bpy.context.scene.objects:
+                if ob.type != "MESH" or ob.hide_viewport or not len(ob.data.polygons):
+                    continue
+                t2p = card_tri_map.get(ob.name)
+                deforming = (
+                    ob.name in skinned
+                    or any(m.type in _DEFORM_MODS for m in ob.modifiers)
+                    or (ob.data.shape_keys is not None and ob.data.shape_keys.animation_data is not None)
+                )
+                if deforming:
+                    self._deform_obs.append((ob, t2p))
+                    continue
+                oe = ob.evaluated_get(deps)
+                bvh = _BVHTree.FromObject(oe, deps)
+                moving = (ob.name in moving_names or ob.animation_data is not None or ob.parent is not None)
+                if moving:
+                    self._rigid_dyn.append((ob, bvh, t2p))
+                else:
+                    M = oe.matrix_world.copy()
+                    inv_M = M.inverted()
+                    inv_R = inv_M.to_3x3()
+                    x0, y0, z0, x1, y1, z1 = _world_aabb(oe, np.asarray(M, dtype=np.float64))
+                    self._static.append((x0, y0, z0, x1, y1, z1, bvh, M, inv_M, inv_R, ob, t2p))
+            self.ok = True
+        except Exception as exc:  # pragma: no cover - defensive fallback inside Blender
+            print(f"[sim2rim] BVH raycaster unavailable ({exc!r}); using scene.ray_cast", flush=True)
+            self.ok = False
+
+    def update_frame(self, deps) -> None:
+        if not self.ok:
+            return
+        entries = list(self._static)
+        for ob, bvh, t2p in self._rigid_dyn:
+            oe = ob.evaluated_get(deps)
+            M = oe.matrix_world.copy()
+            inv_M = M.inverted()
+            inv_R = inv_M.to_3x3()
+            x0, y0, z0, x1, y1, z1 = _world_aabb(oe, np.asarray(M, dtype=np.float64))
+            entries.append((x0, y0, z0, x1, y1, z1, bvh, M, inv_M, inv_R, ob, t2p))
+        for ob, t2p in self._deform_obs:
+            oe = ob.evaluated_get(deps)
+            bvh = _BVHTree.FromObject(oe, deps)
+            M = oe.matrix_world.copy()
+            inv_M = M.inverted()
+            inv_R = inv_M.to_3x3()
+            x0, y0, z0, x1, y1, z1 = _world_aabb(oe, np.asarray(M, dtype=np.float64))
+            entries.append((x0, y0, z0, x1, y1, z1, bvh, M, inv_M, inv_R, ob, t2p))
+        self._active = entries
+
+    def ray_cast(self, origin: tuple[float, float, float], direction: tuple[float, float, float], distance: float):
+        ox, oy, oz = origin
+        dx, dy, dz = direction
+        inv_dx = 1.0 / dx if abs(dx) > 1e-12 else 1e18
+        inv_dy = 1.0 / dy if abs(dy) > 1e-12 else 1e18
+        inv_dz = 1.0 / dz if abs(dz) > 1e-12 else 1e18
+        o_vec, d_vec = _Vector(origin), _Vector(direction)
+        best_d = float(distance)
+        best_loc = best_nrm = best_ob = None
+        best_idx = -1
+        for x0, y0, z0, x1, y1, z1, bvh, M, inv_M, inv_R, ob, t2p in self._active:
+            tx1 = (x0 - ox) * inv_dx
+            tx2 = (x1 - ox) * inv_dx
+            if tx1 > tx2:
+                tx1, tx2 = tx2, tx1
+            ty1 = (y0 - oy) * inv_dy
+            ty2 = (y1 - oy) * inv_dy
+            if ty1 > ty2:
+                ty1, ty2 = ty2, ty1
+            tmin = tx1 if tx1 > ty1 else ty1
+            tmax = tx2 if tx2 < ty2 else ty2
+            if tmax < 0.0 or tmin > tmax or tmin > best_d:
+                continue
+            tz1 = (z0 - oz) * inv_dz
+            tz2 = (z1 - oz) * inv_dz
+            if tz1 > tz2:
+                tz1, tz2 = tz2, tz1
+            if tz1 > tmin:
+                tmin = tz1
+            if tz2 < tmax:
+                tmax = tz2
+            if tmax < 0.0 or tmin > tmax or tmin > best_d:
+                continue
+            d_l = inv_R @ d_vec
+            scale = d_l.length
+            if scale <= 1e-12:
+                continue
+            loc_l, nrm_l, tri_idx, d_hit = bvh.ray_cast(inv_M @ o_vec, d_l / scale, best_d * scale)
+            if loc_l is not None:
+                d_w = d_hit / scale
+                if d_w < best_d:
+                    best_d = d_w
+                    best_loc = M @ loc_l
+                    best_nrm = nrm_l
+                    best_ob = ob
+                    best_idx = int(t2p[tri_idx]) if (t2p is not None and 0 <= tri_idx < len(t2p)) else tri_idx
+        if best_ob is None:
+            return False, None, None, -1, None
+        return True, best_loc, best_nrm, best_idx, best_ob
 
 
 def _alpha_image(ob):
@@ -97,8 +240,14 @@ def _card_alpha_sources(objs, kinds) -> dict[str, dict]:
         me.loops.foreach_get("vertex_index", lv)
         me.polygons.foreach_get("loop_start", ls)
         me.polygons.foreach_get("loop_total", lt)
+        tri_to_poly = None
+        if hasattr(me, "calc_loop_triangles"):
+            me.calc_loop_triangles()
+            if ntri := len(me.loop_triangles):
+                tri_to_poly = np.empty(ntri, np.int32)
+                me.loop_triangles.foreach_get("polygon_index", tri_to_poly)
         out[ob.name] = dict(ob=ob, alpha=images[key], loop_start=ls, loop_total=lt, loop_vert=lv,
-                            loop_uv=uv.reshape(-1, 2), n_verts=len(me.vertices))
+                            loop_uv=uv.reshape(-1, 2), n_verts=len(me.vertices), tri_to_poly=tri_to_poly)
     return out
 
 
@@ -183,12 +332,30 @@ def id_colors(people, ball, hoops, floor) -> dict[str, tuple[int, int, int]]:
     return table
 
 
-def label_pass(ctx, people, ball, hoops) -> list[dict]:
+def _load_view_camera(ctx, view_dir: str) -> dict:
+    if os.path.abspath(view_dir) == os.path.abspath(ctx.clip_dir):
+        cfg, gt = ctx.cfg, ctx.gt
+    else:
+        with open(os.path.join(view_dir, "scene.json")) as fh:
+            cfg = json.load(fh)
+        gt = np.load(os.path.join(view_dir, "gt.npz"))
+    return dict(
+        Wpx=cfg["width"], Hpx=cfg["height"],
+        K=gt["cam_K"], R=gt["cam_R"], t=gt["cam_t"], cam_pos=gt["cam_pos"],
+        lenses=(gt["dist_coeffs"] if "dist_coeffs" in gt else None),
+        rng=np.random.default_rng(1),
+    )
+
+
+def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str, ...]) -> list[list[dict]]:
+    """Compute per-frame 2D/3D visibility & amodal labels across one or more synchronized views.
+
+    Evaluates `frame_set`, skinned `world_verts`, and per-frame `BVHTree`s ONCE per frame and projects/raycasts
+    across all views, avoiding 4x redundant depsgraph/skinning/BVH work in multiview clips."""
     s, deps = bpy.context.scene, bpy.context.evaluated_depsgraph_get()
-    cfg, gt, T = ctx.cfg, ctx.gt, ctx.n_frames
-    Wpx, Hpx = cfg["width"], cfg["height"]
-    K, R, t, joints, cam_pos = gt["cam_K"], gt["cam_R"], gt["cam_t"], gt["joints"], gt["cam_pos"]
-    lenses, rng = (gt["dist_coeffs"] if "dist_coeffs" in gt else None), np.random.default_rng(1)
+    gt, T = ctx.gt, ctx.n_frames
+    joints = gt["joints"]
+    views = [_load_view_camera(ctx, vd) for vd in view_dirs]
 
     groups = {ob.name: f"person_{pe['pid']}" for pe in people for ob in pe["objs"]}
     groups[ball.name] = "ball"
@@ -205,6 +372,12 @@ def label_pass(ctx, people, ball, hoops) -> list[dict]:
                     landmarks[pe["pid"]] = json.loads(pe["objs"][0]["landmarks"])
                 if "kp_override" in pe["objs"][0]:
                     overrides[pe["pid"]] = json.loads(pe["objs"][0]["kp_override"])
+    person_tols = []
+    for pe in people:
+        tol = KP_TOL.copy()
+        for jn in (landmarks.get(pe["pid"]) or {}):
+            tol[J[jn]] = 0.04
+        person_tols.append(tol)
 
     bench = [ob for ob in bpy.data.objects if ob.get("ignore_category")]
     samples = {}
@@ -212,99 +385,61 @@ def label_pass(ctx, people, ball, hoops) -> list[dict]:
         if ob.data.name not in samples:
             verts = ob.data.vertices
             samples[ob.data.name] = np.array([tuple(verts[int(i)].co) for i in np.linspace(0, len(verts) - 1, 16, dtype=int)])
+    hoop_keys = [(key, ob) for key, ob in hoops.items() if key.startswith(("rim", "backboard"))]
 
     hidden = [(ob, ob.hide_viewport) for ob in bpy.data.objects if is_occluder_excluded(ob, ctx.glass)]
     for ob, _ in hidden:
         ob.hide_viewport = True
     card_srcs = card_alpha_sources([ob for pe in people for ob in pe["objs"]])
     cards = CardAlphaTest(card_srcs, deps) if card_srcs else None
+    card_tri_map = {n: info["tri_to_poly"] for n, info in card_srcs.items() if info.get("tri_to_poly") is not None}
 
-    (f0, f1), head_top_idx, out_frames = label_frame_range(ctx), J["head_top"], []
+    (f0, f1), head_top_idx = label_frame_range(ctx), J["head_top"]
+    out_per_view: list[list[dict]] = [[] for _ in views]
     try:
+        s.frame_set(f0 + 1)
+        bvh_scene = _SceneRayBVH(deps, skinned=skinned, moving_names={ball.name}, card_tri_map=card_tri_map)
+        raycaster = bvh_scene if bvh_scene.ok else None
+
+        # Precompute static bench world corners & sample points once (recompute per frame only if animated/parented).
+        static_bench = {}
+        for ob in bench:
+            if ob.animation_data is None and ob.parent is None:
+                M = np.asarray(ob.evaluated_get(deps).matrix_world)
+                static_bench[ob.name] = (
+                    np.asarray(ob.bound_box) @ M[:3, :3].T + M[:3, 3],
+                    samples[ob.data.name] @ M[:3, :3].T + M[:3, 3],
+                )
+        # Precompute static hoop world verts once (hoops don't translate during a clip).
+        static_hoops = {}
+        for key, ob in hoop_keys:
+            if ob.animation_data is None and ob.parent is None:
+                M = np.asarray(ob.evaluated_get(deps).matrix_world)
+                static_hoops[key] = local[ob.name] @ M[:3, :3].T + M[:3, 3]
+
+        def world_verts(ob):
+            oe = ob.evaluated_get(deps)
+            M = np.array(oe.matrix_world)
+            if ob.name in skinned:
+                me = oe.to_mesh()
+                P = get_verts(me)
+                oe.to_mesh_clear()
+            else:
+                P = local[ob.name]
+            return P @ M[:3, :3].T + M[:3, 3]
+
         for fi in range(f0, f1):
             s.frame_set(fi + 1)
             if cards is not None:
                 cards.new_frame()
-            Kf, Rf, tf = K[fi], R[fi], t[fi]
-            origin = tuple(float(x) for x in cam_pos[fi])
-            rec = {"frame": fi, "objects": {}, "sideline_people": []}
+            if raycaster is not None:
+                bvh_scene.update_frame(deps)
 
-            def proj(X):
-                uv, z = project(Kf, Rf, tf, X)
-                on_sensor = (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
-                if lenses is not None:
-                    uv = distort_pixels(Kf, uv, lenses[fi])
-                return uv, z, (z > 0.05) & on_sensor & (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
-
-            def world_verts(ob):
-                oe = ob.evaluated_get(deps)
-                M = np.array(oe.matrix_world)
-                if ob.name in skinned:
-                    me = oe.to_mesh()
-                    P = get_verts(me)
-                    oe.to_mesh_clear()
-                else:
-                    P = local[ob.name]
-                return P @ M[:3, :3].T + M[:3, 3]
-
-            def record(key: str, P, n_samples: int, kps=None, tol=None):
-                uv, z, visible = proj(P)
-                front = z > 0.05
-                if not np.any(front):
-                    rec["objects"][key] = dict(in_view=False)
-                    return
-                uvf, inside = uv[front], visible[front]
-                x0, y0 = uvf.min(0)
-                x1, y1 = uvf.max(0)
-                d = dict(in_view=bool(np.any(inside)), bbox_amodal=[float(x0), float(y0), float(x1), float(y1)],
-                         truncation=float(1 - inside.mean()), depth=float(np.median(z[front])))
-                if np.any(inside):
-                    cand = np.where(front)[0][inside]
-                    vis = occ = 0
-                    for p in P[cand[rng.choice(len(cand), min(n_samples, len(cand)), replace=False)]]:
-                        hit, loc, hob, _ = _cast_ray_to_point(s, deps, origin, p, -0.01, cards)
-                        if not hit:
-                            vis += 1
-                        elif groups.get(hob.name) == key:
-                            if sum((float(loc[i]) - float(p[i])) ** 2 for i in range(3)) < 0.0009:
-                                vis += 1
-                        else:
-                            occ += 1
-                    d["occlusion"], d["n_samples"] = float(occ / max(vis + occ, 1)), int(vis + occ)
-                if kps is not None:
-                    _, _, kin = proj(kps)
-                    cx, cy, cz = origin
-                    kv = []
-                    for i, p in enumerate(kps):
-                        if not kin[i]:
-                            kv.append(0)
-                        else:
-                            hit, loc, hob, dist = _cast_ray_to_point(s, deps, origin, p, cards=cards)
-                            if not hit:
-                                kv.append(2)
-                            else:
-                                g = groups.get(hob.name)
-                                dd = dist - math.sqrt((float(loc[0]) - cx) ** 2 + (float(loc[1]) - cy) ** 2 + (float(loc[2]) - cz) ** 2)
-                                kv.append(2 if ((g == key and (dd < (0.16 if tol is None else tol[i]) or (i == head_top_idx and hob.get("sim2rim_card") == "hair")))
-                                                or (g is None and dd < 0.05)) else 1)
-                    d["kp_vis"] = kv
-                rec["objects"][key] = d
-
-            for ob in bench:
-                M = np.asarray(ob.evaluated_get(deps).matrix_world)
-                corners = np.asarray(ob.bound_box) @ M[:3, :3].T + M[:3, 3]
-                uv, z, _ = proj(corners)
-                if z.max() <= 0.05 or (uv.max(0) < 0).any() or (uv.min(0) >= [Wpx, Hpx]).any():
-                    continue
-                surface = samples[ob.data.name] @ M[:3, :3].T + M[:3, 3]
-                for pt in surface[proj(surface)[2]]:
-                    hit, _, first, _ = _cast_ray_to_point(s, deps, origin, pt, 0.02, cards)
-                    if hit and first.name == ob.name:
-                        rec["sideline_people"].append(dict(category=ob["ignore_category"], corners=corners.tolist()))
-                        break
-
+            # Evaluate world geometry ONCE per frame across all views.
+            frame_people = []
             for k, pe in enumerate(people):
-                parts, kps, kp3d = [world_verts(ob) for ob in person_bbox_objs[k]], joints[fi, k].copy(), {}
+                parts = [world_verts(ob) for ob in person_bbox_objs[k]]
+                kps, kp3d = joints[fi, k].copy(), {}
                 if (lm := landmarks.get(pe["pid"])):
                     for jn, vids in lm.items():
                         kps[J[jn]] = parts[0][vids].mean(0)
@@ -313,24 +448,107 @@ def label_pass(ctx, people, ball, hoops) -> list[dict]:
                     for jn, arr in ovr.items():
                         kps[J[jn]] = np.asarray(arr[fi])
                         kp3d[jn] = [round(float(x), 4) for x in arr[fi]]
-                tol = KP_TOL.copy()
-                for jn in (lm or {}):
-                    tol[J[jn]] = 0.04
-                record(f"person_{pe['pid']}", np.concatenate(parts), 40, kps=kps, tol=tol)
-                if kp3d:
-                    rec["objects"][f"person_{pe['pid']}"]["kp3d"] = kp3d
+                frame_people.append((f"person_{pe['pid']}", np.concatenate(parts), kps, kp3d, person_tols[k]))
 
-            record("ball", world_verts(ball), 24)
-            for key, ob in hoops.items():
-                if key.startswith(("rim", "backboard")):
-                    record(key, world_verts(ob), 16)
-            out_frames.append(rec)
+            ball_P = world_verts(ball)
+            frame_hoops = [(key, static_hoops[key] if key in static_hoops else world_verts(ob)) for key, ob in hoop_keys]
+            frame_bench = []
+            for ob in bench:
+                if (sb := static_bench.get(ob.name)) is not None:
+                    corners, surface = sb
+                else:
+                    M = np.asarray(ob.evaluated_get(deps).matrix_world)
+                    corners = np.asarray(ob.bound_box) @ M[:3, :3].T + M[:3, 3]
+                    surface = samples[ob.data.name] @ M[:3, :3].T + M[:3, 3]
+                frame_bench.append((ob, corners, surface))
+
+            for vi, vw in enumerate(views):
+                Wpx, Hpx = vw["Wpx"], vw["Hpx"]
+                Kf, Rf, tf = vw["K"][fi], vw["R"][fi], vw["t"][fi]
+                lenses, rng = vw["lenses"], vw["rng"]
+                origin = tuple(float(x) for x in vw["cam_pos"][fi])
+                rec = {"frame": fi, "objects": {}, "sideline_people": []}
+
+                def proj(X):
+                    uv, z = project(Kf, Rf, tf, X)
+                    on_sensor = (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
+                    if lenses is not None:
+                        uv = distort_pixels(Kf, uv, lenses[fi])
+                    return uv, z, (z > 0.05) & on_sensor & (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
+
+                def record(key: str, P, n_samples: int, kps=None, tol=None):
+                    uv, z, visible = proj(P)
+                    front = z > 0.05
+                    if not np.any(front):
+                        rec["objects"][key] = dict(in_view=False)
+                        return
+                    uvf, inside = uv[front], visible[front]
+                    x0, y0 = uvf.min(0)
+                    x1, y1 = uvf.max(0)
+                    d = dict(in_view=bool(np.any(inside)), bbox_amodal=[float(x0), float(y0), float(x1), float(y1)],
+                             truncation=float(1 - inside.mean()), depth=float(np.median(z[front])))
+                    if np.any(inside):
+                        cand = np.where(front)[0][inside]
+                        vis = occ = 0
+                        for p in P[cand[rng.choice(len(cand), min(n_samples, len(cand)), replace=False)]]:
+                            hit, loc, hob, _ = _cast_ray_to_point(s, deps, origin, p, -0.01, cards, raycaster=raycaster)
+                            if not hit:
+                                vis += 1
+                            elif groups.get(hob.name) == key:
+                                if sum((float(loc[i]) - float(p[i])) ** 2 for i in range(3)) < 0.0009:
+                                    vis += 1
+                            else:
+                                occ += 1
+                        d["occlusion"], d["n_samples"] = float(occ / max(vis + occ, 1)), int(vis + occ)
+                    if kps is not None:
+                        _, _, kin = proj(kps)
+                        cx, cy, cz = origin
+                        kv = []
+                        for i, p in enumerate(kps):
+                            if not kin[i]:
+                                kv.append(0)
+                            else:
+                                hit, loc, hob, dist = _cast_ray_to_point(s, deps, origin, p, cards=cards, raycaster=raycaster)
+                                if not hit:
+                                    kv.append(2)
+                                else:
+                                    g = groups.get(hob.name)
+                                    dd = dist - math.sqrt((float(loc[0]) - cx) ** 2 + (float(loc[1]) - cy) ** 2 + (float(loc[2]) - cz) ** 2)
+                                    kv.append(2 if ((g == key and (dd < (0.16 if tol is None else tol[i]) or (i == head_top_idx and hob.get("sim2rim_card") == "hair")))
+                                                    or (g is None and dd < 0.05)) else 1)
+                        d["kp_vis"] = kv
+                    rec["objects"][key] = d
+
+                for ob, corners, surface in frame_bench:
+                    uv, z, _ = proj(corners)
+                    if z.max() <= 0.05 or (uv.max(0) < 0).any() or (uv.min(0) >= [Wpx, Hpx]).any():
+                        continue
+                    for pt in surface[proj(surface)[2]]:
+                        hit, _, first, _ = _cast_ray_to_point(s, deps, origin, pt, 0.02, cards, raycaster=raycaster)
+                        if hit and first.name == ob.name:
+                            rec["sideline_people"].append(dict(category=ob["ignore_category"], corners=corners.tolist()))
+                            break
+
+                for pkey, P_all, kps, kp3d, tol in frame_people:
+                    record(pkey, P_all, 40, kps=kps, tol=tol)
+                    if kp3d:
+                        rec["objects"][pkey]["kp3d"] = kp3d
+
+                record("ball", ball_P, 24)
+                for hkey, hP in frame_hoops:
+                    record(hkey, hP, 16)
+                out_per_view[vi].append(rec)
+
             if fi % 50 == 0:
                 ctx.log(f"labels frame {fi}/{T}")
     finally:
         for ob, prev_hidden in hidden:
             ob.hide_viewport = prev_hidden
-    return out_frames
+    return out_per_view
+
+
+def label_pass(ctx, people, ball, hoops) -> list[dict]:
+    return label_pass_views(ctx, people, ball, hoops, [ctx.clip_dir])[0]
 
 
 def _settable(obj, vals: dict) -> dict:

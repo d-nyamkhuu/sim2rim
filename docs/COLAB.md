@@ -1,7 +1,7 @@
 # Rendering on Google Colab
 
 sim2rim renders well on a Colab GPU VM (no Docker needed). All numbers below were measured on a Colab **L4**
-(23 GB, 12 vCPU, 52 GB RAM, driver 580.82, Blender 5.3.0) on 2026-11-30.
+(23 GB, 12 vCPU, 52 GB RAM, driver 580.82, Blender 5.3.0).
 
 ## 1. Pick the GPU
 
@@ -29,8 +29,9 @@ works either way. If you set the VM up by hand, add the two ICD files exactly as
 
 | Tip | Effect (measured on the L4) |
 | :--- | :--- |
-| **Run 3 clips per GPU**: `sim2rim bulk ... --gpus 0 --workers 3` | One clip at a time leaves the GPU mostly idle (17 % mean utilisation): a large share of each clip is CPU work (building rigged bodies, per-frame rig evaluation, label ray casts). Concurrent clips overlap that with other clips' GPU frames. Throughput for 3 s / 720p EEVEE clips with all labels: **1 worker 55 clips/h → 2 workers 92 → 3 workers 113 (2.0×)**; 4 workers gave no further gain (the 12 vCPUs are saturated). |
-| **Use EEVEE for volume**, Cycles for hero shots | RGB pass per frame: 1080p EEVEE (4 spp) ~0.5 s; 720p Cycles (20 spp, OptiX + GPU denoise) ~1.1 s. |
+| **Use optimal L4 concurrency**: `--workers 3` (all-in-one) or `--workers 4` EEVEE / `--workers 5` Cycles (`--phase render`) | All-in-one (`--phase all`): 1 worker leaves the GPU mostly idle (17 % util); **3 workers** doubles throughput (55 → 113 clips/h) before the 12 vCPUs saturate. In decoupled `--phase render` mode (`.blend` prebuilt on CPU), **`--workers 4`** saturates EEVEE 720p at **91 % GPU / 8.2 GB VRAM** (`3.60 fps` arena, `~4.1 fps` venue mix; motion blur adds only ~2 % at 4 workers), and **`--workers 5`** pushes Cycles 720p OptiX + GPU OIDN to **79 % GPU / 10.9 GB VRAM** (`2.67 fps` arena, `~3.0 fps` venue mix). |
+| **Offload CPU stages with `--phase`** | Run `--phase prepare` and `--phase cpu-build` (compressed `scene.blend` + `BVHTree` labels) on a cheap CPU machine or locally, then run `--phase render` on the GPU VM (~1–1.5 s `.blend` load, zero CPU post-processing/export on GPU) and `--phase finish --hf-export` on CPU. Add `--no-id-pass` when pixel masks aren't needed to cut GPU time by another ~15–30 %. See [docs/DATASET_10H_PLAN.md](DATASET_10H_PLAN.md) for a full 10-hour 720p Spot CPU + GCS + Colab L4 runbook. |
+| **EEVEE vs Cycles on L4 (720p)** | With 4-key-light EEVEE shadows and `--workers 4–5`, steady-state 720p throughput on 1× L4 is **~4.1 fps** (EEVEE `draft`, 12 spp), **~3.1 fps** (EEVEE `default`, 20 spp + RT), and **~3.0 fps** (Cycles `draft`, 12 spp OptiX + GPU OIDN `FAST`). Keep `denoising_prefilter="FAST"` on Cycles (disabling it introduces specular floor fireflies). |
 | **Bring your own MakeHuman packs** | `files.makehumancommunity.org` sometimes serves at ~20 KB/s (an hour for the packs). Upload `assets/mh_packs/*.zip` from a previous session or Google Drive first; `setup.sh` verifies their sha256 and skips the download. |
 | **Keep `assets/humans/` between sessions** | Each body variant is baked once with MPFB (tens of seconds) and cached there; copy the folder to Drive at the end and back at the start. |
 | **Keep the session busy** | A VM with no Colab activity can be reclaimed mid-run; write outputs to Drive or copy them back as you go. |

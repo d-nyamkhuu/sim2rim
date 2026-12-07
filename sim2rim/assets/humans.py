@@ -258,3 +258,35 @@ def make_variant(name, gender=1.0, muscle=0.75, weight=0.5, height=0.9, proporti
             pass
         raise
     return path, body_h
+
+
+def prebake_all_variants(blender_cmd=None, *, include_female: bool = True, out_dir: str = LIB_DIR, progress=print) -> list[str]:
+    """Pre-bake the quantized MakeHuman body grid used by `pipeline.human_variant` so GPU workers never bake MPFB."""
+    from ..pipeline import RACE_MIX
+    tag = "x" if blender_cmd else "n"
+    specs = []
+    for race in ("african", "caucasian", "asian", "mixed"):
+        # Referees (male)
+        for muscle in (0.5, 0.6):
+            for weight in (0.5, 0.55):
+                specs.append((False, race, muscle, weight, 0.6, 0.62))
+        # Players (male, and female for WNBA)
+        for female in ((False, True) if include_female else (False,)):
+            for muscle in (0.55, 0.7, 0.9):
+                for weight in (0.4, 0.45, 0.5):
+                    for height in (0.75, 1.0):
+                        specs.append((female, race, muscle, weight, height, 0.5))
+    written, skipped = [], 0
+    for idx, (female, race, muscle, weight, height, age) in enumerate(specs, 1):
+        name = f"v{VERSION}{tag}_{'f' if female else 'm'}_{race}_mu{int(muscle * 100)}_w{int(weight * 100)}_h{int(height * 100)}_a{int(age * 100)}"
+        path = os.path.join(out_dir, name + ".npz")
+        if os.path.isfile(path):
+            skipped += 1
+            continue
+        progress(f"[sim2rim/prebake] [{idx}/{len(specs)}] {name}")
+        make_variant(name, gender=0.0 if female else 1.0, muscle=muscle, weight=weight, height=height,
+                     proportions=0.85, race=RACE_MIX[race], age=age, cupsize=0.4, firmness=0.6,
+                     out_dir=out_dir, blender_cmd=blender_cmd)
+        written.append(path)
+    progress(f"[sim2rim/prebake] ready: {len(written)} baked, {skipped} already cached ({len(specs)} total) → {out_dir}")
+    return written

@@ -21,7 +21,7 @@ from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
 from .core.court import get_court
 from .core.geom import kelvin_rgb, srgb_to_linear as srgb2lin
-from .core.paths import ASSETS_DIR, PKG_DIR, ROOT
+from .core.paths import ASSETS_DIR, PKG_DIR, ROOT, portabilize_scene
 from .core.rng import C, I, SeedStreams, U, sample_spec
 from .sim.events import preferred_start
 from .sim.runner import simulate
@@ -134,7 +134,8 @@ def eye_texture(rng, skin_srgb):
     return path if os.path.exists(path) else None
 
 
-def human_variant(rng, female=False, race="mixed", kind="player", role="SF", blender_cmd=None, *, allow_missing: bool = False):
+def human_variant(rng, female=False, race="mixed", kind="player", role="SF", blender_cmd=None, *,
+                  allow_missing: bool = False, prefer_mpfb: bool = False):
     """Pick (and build on first use) a quantized MakeHuman body variant."""
     from .assets import humans
     if kind == "referee":
@@ -145,16 +146,16 @@ def human_variant(rng, female=False, race="mixed", kind="player", role="SF", ble
         weights = [0.45, 0.5] if role in ("PF", "C") else [0.4, 0.5]
         weight = float(rng.choice(weights))
         height, age = (1.0 if role in ("C", "PF") else float(rng.choice([0.75, 1.0]))), 0.5
+    vname_for = lambda t, w: f"v{humans.VERSION}{t}_{'f' if female else 'm'}_{race}_mu{int(muscle * 100)}_w{int(w * 100)}_h{int(height * 100)}_a{int(age * 100)}"
+    if blender_cmd or prefer_mpfb:
+        for w_cand in (weight, *[w for w in weights if w != weight]):
+            cached = os.path.join(humans.LIB_DIR, vname_for("x", w_cand) + ".npz")
+            if os.path.isfile(cached):
+                return cached
     tag = "x" if blender_cmd else "n"
-    vname = lambda w: f"v{humans.VERSION}{tag}_{'f' if female else 'm'}_{race}_mu{int(muscle * 100)}_w{int(w * 100)}_h{int(height * 100)}_a{int(age * 100)}"
-    name = vname(weight)
+    name = vname_for(tag, weight)
     path = os.path.join(humans.LIB_DIR, name + ".npz")
     if not os.path.exists(path):
-        if blender_cmd:
-            for other in weights:
-                cached = os.path.join(humans.LIB_DIR, vname(other) + ".npz")
-                if other != weight and os.path.isfile(cached):
-                    return cached
         if allow_missing and not humans.has_base_data():
             return None
         humans.make_variant(name, gender=0.0 if female else 1.0, muscle=muscle, weight=weight, height=height,
@@ -215,6 +216,7 @@ class ClipConfig:
     required_event: str | None = None
     max_event_attempts: int = 8
     video_only: bool = False
+    id_pass: bool = True
     lens_distortion: bool = False
     cameras: list[str] | None = None
 
@@ -280,7 +282,7 @@ def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
         has_hair = bool(rng.random() < (0.97 if fem else 0.8))
         buzz = (not has_hair) and bool(rng.random() < 0.5)
         human = human_variant(rng, female=fem, race=race, kind=p.kind, role=p.role,
-                              blender_cmd=_mpfb_cmd(cfg), allow_missing=not cfg.render)
+                              blender_cmd=_mpfb_cmd(cfg), allow_missing=not cfg.render, prefer_mpfb=cfg.mpfb)
         tex_skin, tint = skin_texture(rng, race, fem, p.kind, skin) if cfg.mpfb else (None, (1.0, 1.0, 1.0))
         look = dict(skin_texture=tex_skin, skin_tint=tint, eye_texture=eye_texture(rng, skin), buzz=buzz,
                     **pick_extras(rng, human, has_hair))
@@ -426,10 +428,13 @@ _MPFB_OK = {}
 
 
 def _mpfb_cmd(cfg):
-    """Blender command for MPFB body baking, or None when disabled / extension missing."""
+    """Blender command for MPFB body baking, or None when disabled / Blender or extension missing."""
     if not cfg.mpfb or not cfg.render:
         return None
-    cmd = tuple(blender_command(cfg))
+    try:
+        cmd = tuple(blender_command(cfg))
+    except FileNotFoundError:
+        return None
     if cmd not in _MPFB_OK:
         probe = list(cmd) + ["-b", "--factory-startup", "-noaudio", "--python-expr",
                              "import addon_utils; m=[x.__name__ for x in addon_utils.modules()]; "
@@ -568,7 +573,8 @@ def blender_timeout(clip_dir, n_views: int = 1, env=None) -> float | None:
     return 600.0 + 120.0 * n * max(1, n_views)
 
 
-def run_blender(cfg, clip_dir, stage="all", log_path=None, views=None, frame_start=None, frame_end=None, env=None):
+def run_blender(cfg, clip_dir, stage="all", log_path=None, views=None, frame_start=None, frame_end=None,
+                env=None, load_blend=None):
     log_path = log_path or os.path.join(clip_dir, "blender.log")
     run_env = {**os.environ, **env} if env else None
     eff_env = run_env if run_env is not None else os.environ
@@ -592,6 +598,7 @@ def run_blender(cfg, clip_dir, stage="all", log_path=None, views=None, frame_sta
             views=[os.path.abspath(v) for v in views] if (views and len(views) > 1) else None,
             frame_start=int(frame_start) if frame_start is not None else None,
             frame_end=int(frame_end) if frame_end is not None else None,
+            load_blend=os.path.abspath(load_blend) if load_blend else None,
             frames=eff_env.get("SIM2RIM_FRAMES", ""),
             device=dev,
         )
@@ -605,6 +612,8 @@ def run_blender(cfg, clip_dir, stage="all", log_path=None, views=None, frame_sta
         cmd += ["--frame-start", str(int(frame_start))]
     if frame_end is not None:
         cmd += ["--frame-end", str(int(frame_end))]
+    if load_blend:
+        cmd += ["--load-blend", os.path.abspath(load_blend)]
     with open(log_path, "a") as lf:
         lf.write("$ " + " ".join(cmd) + "\n")
         lf.flush()
@@ -618,6 +627,10 @@ def run_blender(cfg, clip_dir, stage="all", log_path=None, views=None, frame_sta
             raise RuntimeError(f"blender failed ({p.returncode}):\n{log.read().decode(errors='replace')}")
 
 
+PHASES = ("all", "prepare", "cpu-build", "render", "finish")
+PREPARED_MARKER = "_PREPARED.json"
+CPU_READY_MARKER = "_CPU_READY.json"
+RENDERED_MARKER = "_RENDERED.json"
 DONE_MARKER = "_DONE.json"
 # Fields that change *how* a clip is produced or stored but not its content; excluded from the resume fingerprint.
 # `max_event_attempts` only bounds the candidate search: a clip that matched its required event is identical either way.
@@ -638,40 +651,62 @@ def prune_clip(clip_dir: str, *, keep_frames: bool = True) -> None:
     for sub in dirs:
         if os.path.isdir(dd := os.path.join(clip_dir, sub)):
             shutil.rmtree(dd)
-    for fn in ("blender.log", "blender_rgb.log", "blender_cpu.log", "render_labels.json"):
+    for fn in ("blender.log", "blender_rgb.log", "blender_cpu.log", "blender_build.log",
+               "render_labels.json", "scene.blend", "scene.blend1"):
         if os.path.exists(p := os.path.join(clip_dir, fn)):
             os.remove(p)
 
 
-def mark_clip_done(clip_dir: str, cfg: ClipConfig) -> str:
-    """Atomically record completion metadata for resumable bulk runs."""
-    target = os.path.join(clip_dir, DONE_MARKER)
+def _write_marker(clip_dir: str, marker_name: str, payload: dict) -> str:
+    target = os.path.join(clip_dir, marker_name)
     tmp = f"{target}.{os.getpid()}.tmp"
-    payload = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps, render=cfg.render,
-                   video_only=cfg.video_only, formats=list(cfg.formats), fingerprint=config_fingerprint(cfg),
-                   finished_at=round(time.time(), 3))
     with open(tmp, "w") as f:
         json.dump(payload, f)
     os.replace(tmp, target)
     return target
 
 
+def _read_marker(clip_dir: str, marker_name: str) -> dict | None:
+    marker = os.path.join(clip_dir, marker_name)
+    if not os.path.isfile(marker):
+        return None
+    try:
+        return json.loads(Path(marker).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _marker_matches_cfg(meta: dict, cfg: ClipConfig | None) -> bool:
+    if cfg is None:
+        return True
+    if "fingerprint" in meta:
+        return meta["fingerprint"] == config_fingerprint(cfg)
+    return not any(meta.get(k) != v for k, v in (("seed", cfg.seed), ("duration", cfg.duration), ("fps", cfg.fps)))
+
+
+def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dict | None = None) -> str:
+    """Atomically record phase completion metadata for resumable decoupled bulk runs."""
+    payload = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps, render=cfg.render,
+                   video_only=cfg.video_only, id_pass=cfg.id_pass, formats=list(cfg.formats),
+                   fingerprint=config_fingerprint(cfg), finished_at=round(time.time(), 3))
+    if extra:
+        payload.update(extra)
+    return _write_marker(clip_dir, marker_name, payload)
+
+
+def mark_clip_done(clip_dir: str, cfg: ClipConfig) -> str:
+    """Atomically record completion metadata for resumable bulk runs."""
+    return mark_phase_done(clip_dir, DONE_MARKER, cfg)
+
+
 def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None) -> bool:
     """True when `clip_dir` has a valid completion marker and expected output artifacts."""
-    marker = os.path.join(clip_dir, DONE_MARKER)
-    if not os.path.isfile(marker):
-        return False
-    try:
-        meta = json.loads(Path(marker).read_text())
-    except (OSError, ValueError):
+    meta = _read_marker(clip_dir, DONE_MARKER)
+    if meta is None:
         return False
     if cfg is not None:
-        # The marker must describe the clip we would build now; a changed config means the clip is stale.
-        if "fingerprint" in meta:
-            if meta["fingerprint"] != config_fingerprint(cfg):
-                return False
-        elif any(meta.get(k) != v for k, v in (("seed", cfg.seed), ("duration", cfg.duration), ("fps", cfg.fps))):
-            return False  # legacy marker: compare the fields it recorded
+        if not _marker_matches_cfg(meta, cfg):
+            return False
         if not cfg.video_only and not set(cfg.formats) <= set(meta.get("formats") or ()):
             return False
     video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
@@ -690,25 +725,141 @@ def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None) -> bool:
     return True
 
 
-def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | None = None):
-    """Generate one clip. Returns path to the clip directory (video, frames, labels).
+def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> bool:
+    """True when `clip_dir` has already completed `phase` for `cfg`."""
+    if phase not in PHASES:
+        raise ValueError(f"Unknown phase {phase!r}; expected one of {', '.join(PHASES)}")
+    if phase in ("all", "finish"):
+        return is_clip_done(clip_dir, cfg)
+    if is_clip_done(clip_dir, cfg):
+        return True
+    views = view_dirs(clip_dir)
+    if not views:
+        return False
+    if phase == "prepare":
+        meta = _read_marker(clip_dir, PREPARED_MARKER)
+        if meta is None or not _marker_matches_cfg(meta, cfg):
+            return False
+        return all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views)
+    if phase == "cpu-build":
+        meta = _read_marker(clip_dir, CPU_READY_MARKER)
+        if meta is None or not _marker_matches_cfg(meta, cfg):
+            return False
+        if not os.path.isfile(os.path.join(clip_dir, "scene.blend")):
+            return False
+        video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
+        return video_only or all(os.path.isfile(os.path.join(v, "render_labels.json")) for v in views)
+    if phase == "render":
+        meta = _read_marker(clip_dir, RENDERED_MARKER)
+        if meta is None or not _marker_matches_cfg(meta, cfg):
+            return False
+        video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
+        want_id = (cfg.id_pass if cfg is not None else bool(meta.get("id_pass", True))) and not video_only
+        for v in views:
+            fdir = os.path.join(v, "frames")
+            if not (os.path.isdir(fdir) and any(fn.startswith("rgb_") and fn.endswith(".jpg") for fn in os.listdir(fdir))):
+                return False
+            if want_id:
+                idir = os.path.join(v, "frames_id")
+                if not (os.path.isdir(idir) and any(fn.startswith("id_") and fn.endswith(".png") for fn in os.listdir(idir))):
+                    return False
+        return True
+    return False
+
+
+def _require_prepared(clip_dir: str, phase: str) -> list[str]:
+    views = view_dirs(clip_dir)
+    if not views or not all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views):
+        raise FileNotFoundError(f"phase={phase!r} requires a prepared clip at {clip_dir} (run --phase prepare first)")
+    return views
+
+
+def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | None = None, *, phase: str = "all"):
+    """Generate one clip (or one decoupled phase: `prepare`, `cpu-build`, `render`, `finish`, or `all`).
 
     `env` overrides environment variables for the Blender processes of this clip only (e.g. the GPU a worker
     thread is bound to), so concurrent callers never race on `os.environ`."""
+    if phase not in PHASES:
+        raise ValueError(f"Unknown phase {phase!r}; expected one of {', '.join(PHASES)}")
     t_start = time.time()
     env = dict(env or {})
     eff_env = {**os.environ, **env}
+
+    if phase == "prepare":
+        with staged_clip(out_dir) as clip_dir:
+            prepare_clip(cfg, clip_dir, progress)
+            mark_phase_done(clip_dir, PREPARED_MARKER, cfg)
+        clip_dir = os.path.realpath(out_dir)
+        progress(f"[sim2rim] prepare done in {time.time() - t_start:.1f}s → {clip_dir}")
+        return clip_dir
+
+    if phase == "cpu-build":
+        clip_dir = os.path.abspath(out_dir)
+        views = _require_prepared(clip_dir, phase)
+        if cfg.render:
+            t0 = time.time()
+            view_kw = {"views": views} if len(views) > 1 else {}
+            stage = "build" if cfg.video_only else "build_labels"
+            run_blender(cfg, views[0], stage=stage, log_path=os.path.join(clip_dir, "blender_build.log"),
+                        env={**env, "SIM2RIM_DEVICE": "cpu"}, **view_kw)
+            progress(f"[sim2rim] cpu-build ({stage}) done in {time.time() - t0:.1f}s")
+        mark_phase_done(clip_dir, CPU_READY_MARKER, cfg, extra=dict(has_blend=cfg.render, has_labels=cfg.render and not cfg.video_only))
+        return os.path.realpath(clip_dir)
+
+    if phase == "render":
+        clip_dir = os.path.abspath(out_dir)
+        views = _require_prepared(clip_dir, phase)
+        if cfg.render:
+            t0 = time.time()
+            view_kw = {"views": views} if len(views) > 1 else {}
+            blend = os.path.join(clip_dir, "scene.blend")
+            load_blend = blend if os.path.isfile(blend) else None
+            have_labels = cfg.video_only or all(os.path.isfile(os.path.join(v, "render_labels.json")) for v in views)
+            if cfg.video_only:
+                stage = "rgb"
+            elif have_labels:
+                stage = "rgb_id" if cfg.id_pass else "rgb"
+            else:
+                stage = "all" if cfg.id_pass else "rgb_labels"
+            run_blender(cfg, views[0], stage=stage, log_path=os.path.join(views[0], "blender_rgb.log"),
+                        env=env or None, load_blend=load_blend, **view_kw)
+            progress(f"[sim2rim] render ({stage}{', blend' if load_blend else ''}) done in {time.time() - t0:.1f}s")
+        mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra=dict(renderer=cfg.renderer, id_pass=cfg.id_pass))
+        return os.path.realpath(clip_dir)
+
+    if phase == "finish":
+        clip_dir = os.path.abspath(out_dir)
+        views = _require_prepared(clip_dir, phase)
+        if cfg.render:
+            from .export.post import postprocess_frames
+            for view in views:
+                postprocess_frames(view)
+        for view in views:
+            finish_clip(cfg, view)
+        if len(views) > 1:
+            if cfg.prune_intermediates:
+                if os.path.isdir(ad := os.path.join(clip_dir, "assets")):
+                    shutil.rmtree(ad)
+                for fn in ("scene.blend", "scene.blend1", "blender_build.log"):
+                    if os.path.exists(p := os.path.join(clip_dir, fn)):
+                        os.remove(p)
+            mark_clip_done(clip_dir, cfg)
+        progress(f"[sim2rim] finish done in {time.time() - t_start:.1f}s → {clip_dir}")
+        return os.path.realpath(clip_dir)
+
     with staged_clip(out_dir) as clip_dir:
         prepare_clip(cfg, clip_dir, progress)
         views = view_dirs(clip_dir)
         if cfg.render:
-            t0, stage = time.time(), ("rgb" if cfg.video_only else "all")
+            t0 = time.time()
+            stage = "rgb" if cfg.video_only else ("all" if cfg.id_pass else "rgb_labels")
             view_kw = {"views": views} if len(views) > 1 else {}
-            split_gpu = (stage == "all" and eff_env.get("SIM2RIM_DEVICE", "cpu").lower() == "gpu"
+            split_gpu = (stage in ("all", "rgb_labels") and eff_env.get("SIM2RIM_DEVICE", "cpu").lower() == "gpu"
                          and eff_env.get("SIM2RIM_SPLIT_LABELS", "1") != "0")
             if split_gpu:
+                gpu_stage = "rgb_id" if cfg.id_pass else "rgb"
                 with ThreadPoolExecutor(max_workers=2) as pool:
-                    rgb_f = pool.submit(run_blender, cfg, views[0], stage="rgb_id",
+                    rgb_f = pool.submit(run_blender, cfg, views[0], stage=gpu_stage,
                                         log_path=os.path.join(views[0], "blender_rgb.log"), env=env or None, **view_kw)
                     lbl_f = pool.submit(run_blender, cfg, views[0], stage="labels",
                                         log_path=os.path.join(views[0], "blender_cpu.log"),
@@ -724,8 +875,12 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
         for view in views:
             finish_clip(cfg, view)
         if len(views) > 1:
-            if cfg.prune_intermediates and os.path.isdir(ad := os.path.join(clip_dir, "assets")):
-                shutil.rmtree(ad)
+            if cfg.prune_intermediates:
+                if os.path.isdir(ad := os.path.join(clip_dir, "assets")):
+                    shutil.rmtree(ad)
+                for fn in ("scene.blend", "scene.blend1", "blender_build.log"):
+                    if os.path.exists(p := os.path.join(clip_dir, fn)):
+                        os.remove(p)
             mark_clip_done(clip_dir, cfg)
     clip_dir = os.path.realpath(out_dir)
     progress(f"[sim2rim] clip done in {time.time() - t_start:.1f}s → {clip_dir}")
@@ -736,7 +891,7 @@ def clean_render_outputs(clip_dir):
     for sub in ("frames", "frames_id"):
         if os.path.isdir(dd := os.path.join(clip_dir, sub)):
             shutil.rmtree(dd)
-    for f in ("blender.log", "blender_rgb.log", "blender_cpu.log", "render_labels.json"):
+    for f in ("blender.log", "blender_rgb.log", "blender_cpu.log", "blender_build.log", "render_labels.json"):
         if os.path.exists(p := os.path.join(clip_dir, f)):
             os.remove(p)
 
@@ -746,8 +901,12 @@ def finish_clip(cfg: ClipConfig, clip_dir: str):
     if (Path(clip_dir) / "multiview.json").is_file():
         for folder in view_dirs(clip_dir):
             finish_clip(cfg, folder)
-        if cfg.prune_intermediates and os.path.isdir(ad := os.path.join(clip_dir, "assets")):
-            shutil.rmtree(ad)
+        if cfg.prune_intermediates:
+            if os.path.isdir(ad := os.path.join(clip_dir, "assets")):
+                shutil.rmtree(ad)
+            for fn in ("scene.blend", "scene.blend1", "blender_build.log"):
+                if os.path.exists(p := os.path.join(clip_dir, fn)):
+                    os.remove(p)
         mark_clip_done(clip_dir, cfg)
         return
     if cfg.video_only:
@@ -761,13 +920,13 @@ def finish_clip(cfg: ClipConfig, clip_dir: str):
         if cfg.render:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 vid_fut = pool.submit(encode_video, clip_dir, cfg.fps)
-                export_all(clip_dir, formats=cfg.formats, rendered=True)
+                export_all(clip_dir, formats=cfg.formats, rendered=True, id_pass=cfg.id_pass)
                 vid_fut.result()
             if cfg.overlay:
                 from .export.viz import overlay_video
                 overlay_video(clip_dir)
         else:
-            export_all(clip_dir, formats=cfg.formats, rendered=False)
+            export_all(clip_dir, formats=cfg.formats, rendered=False, id_pass=False)
     if cfg.prune_intermediates:
         prune_clip(clip_dir, keep_frames=cfg.keep_frames)
     elif not cfg.keep_frames and os.path.isdir(fr := os.path.join(clip_dir, "frames")):
@@ -885,8 +1044,9 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
             from .camera import sample_distortion
             gt["dist_coeffs"] = sample_distortion(cdata, cfg.seed)
         np.savez_compressed(folder / "gt.npz", **gt)
+        scene_out = portabilize_scene(dict(meta, camera=kind, camera_kind_per_frame=cdata["kind"]), clip_dir)
         with (folder / "scene.json").open("w") as f:
-            json.dump(dict(meta, camera=kind, camera_kind_per_frame=cdata["kind"]), f, default=_json_default)
+            json.dump(scene_out, f, default=_json_default)
     if multiview:
         (Path(clip_dir) / "multiview.json").write_text(json.dumps(dict(fps=cfg.fps, n_frames=n, views=entries), indent=2))
     progress(f"[sim2rim] sim+scene ready in {time.time() - t_start:.1f}s ({n} frames, camera={cam_kind}, env={scene['env']['type']})")

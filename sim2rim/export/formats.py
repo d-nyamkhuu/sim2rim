@@ -384,9 +384,11 @@ def write_cameras(clip_dir, clip, frames) -> None:
                     cameras=[dict(frame=r["frame"], **r["camera"]) for r in frames]))
 
 
-def export_all(clip_dir, formats=("coco", "yolo", "mot", "tracknet", "events", "ava", "court"), rendered=True):
-    store = InstanceMaskStore(clip_dir) if rendered and ("coco" in formats or "court" in formats) else None
-    clip, frames = build_master(clip_dir, rendered=rendered, mask_store=store)
+def export_all(clip_dir, formats=("coco", "yolo", "mot", "tracknet", "events", "ava", "court"),
+               rendered=True, *, id_pass: bool = True):
+    use_masks = rendered and id_pass
+    store = InstanceMaskStore(clip_dir) if use_masks and ("coco" in formats or "court" in formats) else None
+    clip, frames = build_master(clip_dir, rendered=rendered, mask_store=store, id_pass=id_pass)
     write_master(clip_dir, clip, frames)
     write_cameras(clip_dir, clip, frames)
     if "synchronized_cameras" in clip:
@@ -394,13 +396,13 @@ def export_all(clip_dir, formats=("coco", "yolo", "mot", "tracknet", "events", "
             if not (link := Path(clip_dir) / name).is_symlink():
                 link.symlink_to(rel)
     if "coco" in formats:
-        write_coco(clip_dir, clip, frames, with_masks=rendered, mask_store=store)
+        write_coco(clip_dir, clip, frames, with_masks=use_masks, mask_store=store)
     for fmt, fn in (("yolo", write_yolo), ("mot", write_mot), ("tracknet", write_tracknet), ("events", write_events), ("ava", write_ava)):
         if fmt in formats:
             fn(clip_dir, clip, frames)
     if "events" in formats or "play_by_play" in formats:
         write_play_by_play(clip_dir, clip, frames)
-    if rendered and "court" in formats:
+    if use_masks and "court" in formats:
         write_court_masks(clip_dir, clip, frames, mask_store=store)
     if rendered and "crops" in formats:
         write_crops(clip_dir, clip, frames)

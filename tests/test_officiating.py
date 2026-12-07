@@ -53,7 +53,8 @@ class OfficiatingTests(unittest.TestCase):
                 baseline = events = identity = timeline = None
                 for view in manifest["views"]:
                     folder = dest / view["path"]
-                    scene = json.loads((folder / "scene.json").read_text())
+                    from sim2rim.core.paths import resolve_scene_paths
+                    scene = resolve_scene_paths(json.loads((folder / "scene.json").read_text()), folder)
                     self.assertTrue(Path(scene["floor"]["texture"]).is_file())
                     rows = [json.loads(s) for s in (folder / "master.jsonl").read_text().splitlines()]
                     calibration = json.loads((folder / "cameras.json").read_text())["cameras"]

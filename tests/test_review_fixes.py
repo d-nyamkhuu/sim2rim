@@ -36,14 +36,14 @@ class BulkCliSpecTests(unittest.TestCase):
     def test_recipe_values_survive_unless_flag_is_typed(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec_p = Path(tmp, "r.json")
-            spec_p.write_text(json.dumps(dict(out_dir="x", n_clips=4, shard_size=7, webdataset=True, resume=False,
+            spec_p.write_text(json.dumps(dict(out_dir="x", n_clips=4, shard_size=7, hf_export=True, resume=False,
                                               retries=5, seed0=50, base=dict(renderer="eevee", fps=24))))
             s = self._run(["bulk", "--out", tmp, "--spec", str(spec_p)])
-            self.assertEqual((s.shard_size, s.webdataset, s.resume, s.retries, s.seed0), (7, True, False, 5, 50))
+            self.assertEqual((s.shard_size, s.hf_export, s.resume, s.retries, s.seed0), (7, True, False, 5, 50))
             self.assertEqual((s.base.renderer, s.base.fps), ("eevee", 24))
             s = self._run(["bulk", "--out", tmp, "--spec", str(spec_p), "--renderer", "cycles", "--shard-size", "100",
                            "--seed", "0"])
-            self.assertEqual((s.base.renderer, s.shard_size, s.seed0, s.webdataset), ("cycles", 100, 0, True))
+            self.assertEqual((s.base.renderer, s.shard_size, s.seed0, s.hf_export), ("cycles", 100, 0, True))
 
 
 class ResumeFingerprintTests(unittest.TestCase):

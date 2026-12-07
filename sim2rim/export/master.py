@@ -415,7 +415,8 @@ def _court_kp_set(xyz, K, R, t, coeffs, W, H, rect, samples):
     return uv, vs
 
 
-def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = None, mask_store: InstanceMaskStore | None = None):
+def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = None,
+                 mask_store: InstanceMaskStore | None = None, id_pass: bool = True):
     with open(os.path.join(clip_dir, "scene.json")) as source:
         meta = json.load(source)
     with np.load(os.path.join(clip_dir, "gt.npz")) as archive:
@@ -446,7 +447,6 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
                    else post.get("scorebug_rects", {}).get(str(fi), rect) for fi in range(T)]
 
     store = mask_store or InstanceMaskStore(clip_dir, cache=inst_cache)
-    os.makedirs(store.masks_dir, exist_ok=True)
     decoded_frames = [None] * T
     kp_xyz = np.concatenate([rf_xyz, ext_xyz])
 
@@ -454,7 +454,8 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt and np.any(gt["dist_coeffs"][fi]) else None
         return _court_kp_uv(kp_xyz, gt["cam_K"][fi], gt["cam_R"][fi], gt["cam_t"][fi], coeffs)[1]
 
-    if rl is not None:
+    if rl is not None and id_pass:
+        os.makedirs(store.masks_dir, exist_ok=True)
         obj_ids = [pm["pid"] + 1 for pm in people] + [INST_VALUES["ball"]]
         decoded_frames = store.decode_all(
             T, _instance_palette(rl["id_colors"]), gt, frame_rects,

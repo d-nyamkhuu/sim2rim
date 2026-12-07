@@ -15,9 +15,11 @@ from .core.rng import U, sample_spec
 
 UP = np.array([0.0, 0.0, 1.0])
 CAMERA_TYPES = [
-    "broadcast_main", "broadcast_high", "tactical_wide", "baseline_low", "baseline_high",
+    "broadcast_main", "broadcast_left", "broadcast_right", "broadcast_opposite",
+    "broadcast_high", "tactical_wide", "baseline_low", "baseline_high",
     "corner_high", "courtside_handheld", "skycam", "bleacher_phone", "tripod_static",
 ]
+_BROADCAST_TRACK_KINDS = frozenset({"broadcast_main", "broadcast_left", "broadcast_right", "broadcast_opposite"})
 
 
 def look_rotation(pos, target, roll=0.0):
@@ -210,6 +212,9 @@ class CameraOperator:
         base = dict(track=True, fov_fit=True, shake=0.0, dolly=False)
         specs = {
             "broadcast_main": dict(pos=lambda r: np.array([r.uniform(-1.5, 1.5), -(W + r.uniform(10, 20)), r.uniform(6.0, 10.5)]), zoom_pad=U((1.10, 1.32)), pan_omega=U((1.6, 2.6)), f_range=(22, 140)),
+            "broadcast_left": dict(pos=lambda r: np.array([r.uniform(-11.0, -5.0), -(W + r.uniform(10, 18)), r.uniform(6.0, 10.5)]), zoom_pad=U((1.10, 1.32)), pan_omega=U((1.6, 2.6)), f_range=(22, 140)),
+            "broadcast_right": dict(pos=lambda r: np.array([r.uniform(5.0, 11.0), -(W + r.uniform(10, 18)), r.uniform(6.0, 10.5)]), zoom_pad=U((1.10, 1.32)), pan_omega=U((1.6, 2.6)), f_range=(22, 140)),
+            "broadcast_opposite": dict(pos=lambda r: np.array([r.uniform(-1.5, 1.5), W + r.uniform(10, 20), r.uniform(6.0, 10.5)]), zoom_pad=U((1.10, 1.32)), pan_omega=U((1.6, 2.6)), f_range=(22, 140)),
             "broadcast_high": dict(pos=lambda r: np.array([r.uniform(-2, 2), -(W + r.uniform(18, 30)), r.uniform(14, 22)]), zoom_pad=U((1.6, 2.2)), pan_omega=1.5, f_range=(25, 160)),
             "tactical_wide": dict(pos=lambda r: np.array([0.0, -(W + r.uniform(12, 20)), r.uniform(12, 20)]), track=False, target=np.array([0, 0, 0.0]), fov_fit=False, fixed_fov="full", f_range=(10, 80)),
             "baseline_low": dict(pos=lambda r: np.array([side * (L + r.uniform(2.0, 4.5)), r.choice([-1, 1]) * r.uniform(1.4, 3.0), r.uniform(0.6, 1.6)]), zoom_pad=1.3, pan_omega=2.2, shake=0.002, f_range=(16, 70)),
@@ -268,7 +273,7 @@ class CameraOperator:
             if i in passes:
                 receiver = passes[i]
             interest = None
-            if rig["kind"] == "broadcast_main":
+            if rig["kind"] in _BROADCAST_TRACK_KINDS:
                 if receiver is not None and in_flight:
                     interest = np.r_[fr["pos"][receiver] + 0.20 * fr["vel"][receiver], 1.4]
                 elif fr.get("attack_side") in (-1, 1) and not fr.get("dead", False):
@@ -315,7 +320,7 @@ class CameraOperator:
                 if interest is not None:
                     pts = np.vstack((pts, interest))
                 fmm = self._fit_f(pos, r, u, f, pts, rig["zoom_pad"], rig["f_range"], sensor_w)
-                if rig["kind"] == "broadcast_main":
+                if rig["kind"] in _BROADCAST_TRACK_KINDS:
                     # Keep broadcast framing tight enough that on-court players stay realistic TV scale (never zooming out to full-stadium ants).
                     f_floor = sensor_w * float(np.linalg.norm(foc - pos)) / 24.0
                     fmm = float(np.clip(max(fmm, f_floor), *rig["f_range"]))
@@ -331,7 +336,9 @@ class CameraOperator:
         return out
 
     def _director_pick(self, i):
-        opts = ["broadcast_main"] * 5 + ["baseline_high", "corner_high", "baseline_low", "courtside_handheld", "skycam", "broadcast_high"]
+        # Keep `broadcast_opposite` out of live director cuts to obey the 180-degree broadcast axis rule;
+        # `broadcast_left` and `broadcast_right` act as NBA "slash" wing cuts on the main broadcast sideline.
+        opts = ["broadcast_main"] * 5 + ["broadcast_left", "broadcast_right", "baseline_high", "corner_high", "baseline_low", "courtside_handheld", "skycam", "broadcast_high"]
         return opts[int(self.rng.integers(len(opts)))]
 
 

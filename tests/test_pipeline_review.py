@@ -221,12 +221,15 @@ class OutputRegressionTests(unittest.TestCase):
             src = json.loads((out / "scene.json").read_text())
             self.assertEqual(clip["clip_id"], "clip")
             self.assertEqual(clip["home_team"], 1)
-            self.assertEqual(clip["scene"]["ball"]["texture"], str(out / "assets/ball.png"))
+            from sim2rim.core.paths import resolve_path
+            self.assertEqual(clip["scene"]["ball"]["texture"], "assets/ball.png")
+            self.assertEqual(resolve_path(clip["scene"]["ball"]["texture"], out), str(out / "assets/ball.png"))
             self.assertEqual(src["ball"]["texture"], clip["scene"]["ball"]["texture"])
             exported = json.loads((out / "labels/events/Labels-v2.json").read_text())["annotations"]
             event = next(e for e in src["events"] if e["type"] == "inbound_setup")
             self.assertEqual(exported[0]["team"], "home" if event["team"] == 1 else "away")
             # Direct simulation-only re-export must likewise ignore old rendered masks.
+            (out / "labels/masks").mkdir(parents=True, exist_ok=True)
             (out / "labels/masks/inst_0001.png").write_bytes(b"stale")
             export_all(out, formats=["coco"], rendered=False)
             anns = json.loads((out / "labels/coco/instances_keypoints.json").read_text())["annotations"]

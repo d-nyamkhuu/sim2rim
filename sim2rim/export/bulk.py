@@ -13,15 +13,15 @@ import math
 import os
 from pathlib import Path
 import shutil
-import tarfile
 
 import numpy as np
 
 from ..backends import get_backend
 from ..camera import CAMERA_TYPES
 from ..clip import view_dirs
-from ..pipeline import ClipConfig, ENVIRONMENTS, is_clip_done
+from ..pipeline import PHASES, ClipConfig, ENVIRONMENTS, is_clip_done, is_phase_done
 from ..sim.events import event_selector
+from .hf import export_hf_dataset
 
 ALL_FORMATS = ("coco", "yolo", "mot", "tracknet", "events", "ava", "court", "crops", "play_by_play")
 TASKS: dict[str, tuple[str, ...]] = {
@@ -109,6 +109,24 @@ def parse_splits(spec: str | dict | None) -> dict[str, tuple[int, int]] | None:
     return out
 
 
+def parse_worker_slice(spec: str | tuple | list | None) -> tuple[int, int] | None:
+    """Parse `'k/N'` (0-based worker index out of N total workers) for multi-machine bulk slicing."""
+    if spec is None or spec == "":
+        return None
+    if isinstance(spec, (tuple, list)):
+        if len(spec) != 2:
+            raise ValueError(f"worker_slice must be (index, total), got {spec!r}")
+        k, n = int(spec[0]), int(spec[1])
+    else:
+        if "/" not in str(spec):
+            raise ValueError(f"worker_slice must be 'k/N' (e.g. '0/4'), got {spec!r}")
+        ks, ns = str(spec).split("/", 1)
+        k, n = int(ks.strip()), int(ns.strip())
+    if n < 1 or not (0 <= k < n):
+        raise ValueError(f"worker_slice {k}/{n} invalid: require N >= 1 and 0 <= k < N")
+    return k, n
+
+
 def check_split_ranges(splits: dict[str, tuple[int, int]]) -> None:
     """Reject empty splits and overlapping seed ranges (identical clips would leak across splits)."""
     if not splits or any(int(cnt) <= 0 for _, cnt in splits.values()):
@@ -174,12 +192,22 @@ class BulkSpec:
     formats: list[str] | None = None
     base: ClipConfig = field(default_factory=lambda: ClipConfig(overlay=False, prune_intermediates=True))
     shard_size: int = 100
-    webdataset: bool = False
+    hf_export: bool = False
+    phase: str = "all"
+    worker_slice: tuple[int, int] | None = None
     merge: bool = True
     resume: bool = True
     retries: int = 2
 
     def validate(self) -> None:
+        if self.phase not in PHASES:
+            raise ValueError(f"Unknown phase {self.phase!r}. Valid: {', '.join(PHASES)}")
+        if self.worker_slice is not None:
+            parse_worker_slice(self.worker_slice)
+        if not (0.0 <= float(self.base.scenario_share) <= 1.0):
+            raise ValueError(f"scenario_share must be in [0, 1] (got {self.base.scenario_share})")
+        if not self.base.id_pass and self.tasks and "seg" in self.tasks:
+            raise ValueError("--no-id-pass cannot be combined with --tasks seg (segmentation requires the ID pass)")
         if self.env_mix and (bad := [k for k in self.env_mix if k not in _VALID_ENVS]):
             raise ValueError(f"Unknown environment(s) in env_mix: {bad}. Valid: {_VALID_ENVS}")
         if self.camera_mix and (bad := [k for k in self.camera_mix if k not in _VALID_CAMS]):
@@ -215,6 +243,8 @@ class BulkSpec:
         d = asdict(self)
         if d["splits"] is not None:
             d["splits"] = {k: list(v) for k, v in d["splits"].items()}
+        if d["worker_slice"] is not None:
+            d["worker_slice"] = list(d["worker_slice"])
         return d
 
     @classmethod
@@ -224,6 +254,8 @@ class BulkSpec:
             raw["base"] = ClipConfig(**raw["base"])
         if isinstance(raw.get("splits"), dict):
             raw["splits"] = {k: (int(v[0]), int(v[1])) for k, v in raw["splits"].items()}
+        if raw.get("worker_slice") is not None:
+            raw["worker_slice"] = parse_worker_slice(raw["worker_slice"])
         raw.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**raw)
 
@@ -322,6 +354,13 @@ def _write_jsonl_atomic(path: Path, rows: list[dict]) -> None:
     os.replace(tmp, path)
 
 
+def _write_json_atomic(path: Path, obj: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(obj, indent=2))
+    os.replace(tmp, path)
+
+
 def _merge_coco_shard(out_dir: Path, shard_path: Path, clip_views: list[str], name: str,
                       img_off: int = 0, ann_off: int = 0) -> tuple[bool, int, int]:
     """Merge per-clip COCO files into one shard, offsetting ids by `img_off` / `ann_off`.
@@ -366,38 +405,8 @@ def _seq_id(folder: str, split: str) -> str:
     return f"{split}_{base}"
 
 
-def _write_webdataset_shard(tar_path: Path, views_meta: list[tuple[str, dict]]) -> int:
-    """Pack clips into a sequential WebDataset `.tar` shard (`<key>.<ext>`)."""
-    tar_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = tar_path.with_suffix(".tar.tmp")
-    files_map = (
-        ("video.mp4", "mp4"),
-        ("scene.json", "scene.json"),
-        ("labels/clip.json", "clip.json"),
-        ("labels/master.jsonl", "master.jsonl"),
-        ("labels/camera/cameras.json", "cameras.json"),
-        ("labels/events/Labels-v2.json", "events.json"),
-        ("labels/play_by_play.json", "play_by_play.json"),
-    )
-    n_written = 0
-    with tarfile.open(tmp, "w") as tf:
-        for vdir, row in views_meta:
-            key = _seq_id(vdir, row["split"])
-            added = False
-            for rel, ext in files_map:
-                src = os.path.join(vdir, rel)
-                if os.path.isfile(src):
-                    tf.add(src, arcname=f"{key}.{ext}")
-                    added = True
-            if added:
-                n_written += 1
-    os.replace(tmp, tar_path)
-    return n_written
-
-
 def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size: int = 100,
-                  formats: list[str] | tuple[str, ...] = (), webdataset: bool = False,
-                  video_only: bool = False) -> dict:
+                  formats: list[str] | tuple[str, ...] = (), video_only: bool = False) -> dict:
     """Memory-safe sharded dataset export organized by split (`train`/`val`/`test`).
 
     Bounds RAM to `shard_size` clips at a time (no monolithic multi-GB COCO dict) and
@@ -424,7 +433,7 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
         sroot = root / "splits" / split
         # Shard membership depends on which clips are complete, so a resumed run re-shards from scratch: stale
         # shards from an earlier run would otherwise repeat clips that moved to another shard.
-        for sub in ("coco", "yolo", "mot", "webdataset"):
+        for sub in ("coco", "yolo", "mot"):
             if (sroot / sub).is_dir():
                 shutil.rmtree(sroot / sub)
         sroot.mkdir(parents=True, exist_ok=True)
@@ -448,7 +457,6 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
         coco_shards: dict[str, list[str]] = {"instances_keypoints.json": [], "court_keypoints.json": []}
         yolo_shards: dict[str, list[str]] = {"detect": [], "pose": [], "court": []}
         yolo_yaml: dict[str, str | None] = {"detect": None, "pose": None, "court": None}
-        wds_shards: list[str] = []
         coco_off = {name: (0, 0) for name in coco_shards}
 
         for si in range(n_shards):
@@ -485,10 +493,6 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
                                 wrote_any = True
                     if wrote_any:
                         yolo_shards[sub].append(os.path.relpath(img_dir, sroot / "yolo" / sub))
-            if webdataset:
-                tp = sroot / "webdataset" / f"shard-{si:06d}.tar"
-                if _write_webdataset_shard(tp, chunk):
-                    wds_shards.append(os.path.relpath(tp, root))
 
         if not video_only and "coco" in fmt_set and any(coco_shards.values()):
             (sroot / "coco" / "shards.json").write_text(json.dumps(coco_shards, indent=2))
@@ -522,7 +526,6 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
             shards=n_shards,
             coco_shards={k: len(v) for k, v in coco_shards.items() if v},
             yolo_shards={k: len(v) for k, v in yolo_shards.items() if v},
-            webdataset_shards=len(wds_shards),
         )
     # Dataset-level YAML per YOLO task (splits/yolo_<task>.yaml) wiring train/val/test splits together.
     for sub, per_split in all_yolo.items():
@@ -542,8 +545,14 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
     plan_summary = summarize_plan(rows)
 
     manifest_path = root / "manifest.jsonl"
-    _write_jsonl_atomic(manifest_path, rows)
-    (root / "bulk_spec.json").write_text(json.dumps(spec.to_dict(), indent=2))
+    spec_path = root / "bulk_spec.json"
+    if spec.worker_slice is None or not manifest_path.is_file():
+        _write_jsonl_atomic(manifest_path, rows)
+    if spec.worker_slice is None or not spec_path.is_file():
+        # Never persist ephemeral per-invocation phase / worker_slice into bulk_spec.json,
+        # so subsequent `--spec bulk_spec.json --phase finish` runs cover the full dataset.
+        persisted = replace(spec, phase="all", worker_slice=None)
+        _write_json_atomic(spec_path, persisted.to_dict())
 
     progress(
         f"[sim2rim/bulk] planned {plan_summary['total_clips']} clips "
@@ -553,63 +562,85 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
     for sp, info in plan_summary["splits"].items():
         progress(f"  split={sp:<5s} clips={info['clips']:<5d} hours={info['hours']:<6.2f} seeds=[{info['seed_min']}..{info['seed_max']}]")
 
+    if spec.worker_slice is not None:
+        k, n = parse_worker_slice(spec.worker_slice)
+        work_rows = [r for i, r in enumerate(rows) if i % n == k]
+        progress(f"[sim2rim/bulk] worker-slice {k}/{n}: assigned {len(work_rows)}/{len(rows)} clip(s) (phase={spec.phase})")
+    else:
+        work_rows = rows
+
     if dry_run:
         return dict(dry_run=True, manifest=str(manifest_path), summary=plan_summary,
-                    planned=len(rows), skipped=0, succeeded=0, failed=0)
+                    planned=len(work_rows), skipped=0, succeeded=0, failed=0, phase=spec.phase)
 
     skipped, pending, failed = [], [], []
     if not shards_only:
-        for row in rows:
+        for row in work_rows:
             cfg = ClipConfig(**row["config"])
             cdir = str(root / row["rel_dir"])
-            if spec.resume and is_clip_done(cdir, cfg):
+            if spec.resume and is_phase_done(cdir, spec.phase, cfg):
                 skipped.append(row)
             else:
                 pending.append((row, cfg, cdir))
         if skipped:
-            progress(f"[sim2rim/bulk] resume: skipping {len(skipped)} already-completed clip(s), running {len(pending)}")
+            progress(f"[sim2rim/bulk] resume (phase={spec.phase}): skipping {len(skipped)} already-completed clip(s), running {len(pending)}")
         if pending:
             opts = dict(backend_opts or {})
             opts.setdefault("retries", spec.retries)
             runner = backend if hasattr(backend, "run_clips") else get_backend(backend, **opts)
-            results = runner.run_clips([(cfg, cdir) for _, cfg, cdir in pending], progress=progress)
+            run_kw = {"phase": spec.phase} if spec.phase != "all" else {}
+            results = runner.run_clips([(cfg, cdir) for _, cfg, cdir in pending], progress=progress, **run_kw)
             # A stratified rare-event clip whose candidate search ran dry would silently shrink its event quota:
             # retry those once with a 4x deeper search (a matched clip is identical whatever the attempt budget).
-            starved = [(i, replace(cfg, max_event_attempts=cfg.max_event_attempts * 4))
-                       for i, ((_, cfg, _), (_, err)) in enumerate(zip(pending, results))
-                       if err is not None and err.startswith("EventNotFound") and cfg.required_event]
-            if starved:
-                progress(f"[sim2rim/bulk] retrying {len(starved)} rare-event clip(s) with a deeper candidate search")
-                retry = runner.run_clips([(cfg, pending[i][2]) for i, cfg in starved], progress=progress)
-                for (i, _), res in zip(starved, retry):
-                    results[i] = res
+            if spec.phase in ("all", "prepare"):
+                starved = [(i, replace(cfg, max_event_attempts=cfg.max_event_attempts * 4))
+                           for i, ((_, cfg, _), (_, err)) in enumerate(zip(pending, results))
+                           if err is not None and err.startswith("EventNotFound") and cfg.required_event]
+                if starved:
+                    progress(f"[sim2rim/bulk] retrying {len(starved)} rare-event clip(s) with a deeper candidate search")
+                    retry = runner.run_clips([(cfg, pending[i][2]) for i, cfg in starved], progress=progress, **run_kw)
+                    for (i, _), res in zip(starved, retry):
+                        results[i] = res
             fail_path = root / "failures.jsonl"
             for (row, _, _), (cdir, err) in zip(pending, results):
                 if err is not None:
-                    failed.append(dict(clip_id=row["clip_id"], split=row["split"], seed=row["seed"], dir=cdir, error=err))
+                    failed.append(dict(clip_id=row["clip_id"], split=row["split"], seed=row["seed"],
+                                       phase=spec.phase, dir=cdir, error=err))
             if failed:
                 with fail_path.open("a") as f:
                     for item in failed:
                         f.write(json.dumps(item) + "\n")
 
-    completed_rows = [r for r in rows if is_clip_done(str(root / r["rel_dir"]), ClipConfig(**r["config"]))]
-    shard_summary = {}
-    if (spec.merge or shards_only) and completed_rows:
-        formats, video_only = resolve_formats(spec.tasks, spec.formats)
-        shard_summary = export_shards(
-            root, completed_rows, shard_size=spec.shard_size,
-            formats=formats, webdataset=spec.webdataset,
-            video_only=spec.base.video_only or video_only,
-        )
+    completed_rows = [r for r in work_rows if is_phase_done(str(root / r["rel_dir"]), spec.phase, ClipConfig(**r["config"]))]
+    shard_summary, hf_summary = {}, {}
+    should_export = shards_only or (spec.phase in ("all", "finish") and spec.worker_slice is None)
+    if should_export and (spec.merge or spec.hf_export or shards_only):
+        done_all = [r for r in rows if is_clip_done(str(root / r["rel_dir"]), ClipConfig(**r["config"]))]
+        if done_all:
+            formats, video_only = resolve_formats(spec.tasks, spec.formats)
+            vo = spec.base.video_only or video_only
+            if spec.merge or shards_only:
+                shard_summary = export_shards(
+                    root, done_all, shard_size=spec.shard_size,
+                    formats=formats, video_only=vo,
+                )
+            if spec.hf_export:
+                hf_summary = export_hf_dataset(
+                    root, done_all, shard_size=spec.shard_size,
+                    video_only=vo, progress=progress,
+                )
 
     stats = dict(
         plan=plan_summary,
-        planned=len(rows),
+        phase=spec.phase,
+        planned=len(work_rows),
         skipped=len(skipped),
         succeeded=len(completed_rows),
         failed=len(failed),
         shards=shard_summary,
+        hf=hf_summary,
     )
-    (root / "dataset_stats.json").write_text(json.dumps(stats, indent=2))
-    progress(f"[sim2rim/bulk] finished: {len(completed_rows)}/{len(rows)} clips ready ({len(failed)} failed)")
+    if spec.worker_slice is None:
+        (root / "dataset_stats.json").write_text(json.dumps(stats, indent=2))
+    progress(f"[sim2rim/bulk] finished (phase={spec.phase}): {len(completed_rows)}/{len(work_rows)} clips ready ({len(failed)} failed)")
     return dict(dry_run=False, manifest=str(manifest_path), **stats)

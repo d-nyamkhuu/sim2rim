@@ -231,7 +231,9 @@ def smooth_noise(rng, h: int, w: int, cell: float) -> np.ndarray:
 
 def parallel_map(fn, items, *, max_workers: int = 8) -> list:
     items = list(items)
-    workers = min(max_workers, os.cpu_count() or 1, len(items))
+    raw = os.environ.get("SIM2RIM_THREADS", "").strip()
+    env_cap = max(1, int(raw)) if raw.isdigit() and int(raw) > 0 else (os.cpu_count() or 1)
+    workers = min(max_workers, env_cap, len(items))
     if workers <= 1 or len(items) < 4:
         return [fn(x) for x in items]
     with ThreadPoolExecutor(max_workers=workers) as pool:

@@ -43,6 +43,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pycocotools>=2.0.7", "matplotlib>=3.7", "ruff>=0.8"]
+hf = ["pyarrow>=18", "huggingface_hub>=0.26"]
 
 [project.urls]
 Homepage = "https://github.com/d-nyamkhuu/sim2rim"
