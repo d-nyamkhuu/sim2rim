@@ -261,3 +261,24 @@ Teardown checklist:
 
 ### Alternative: 100% Photorealistic Cycles 720p Option
 Because Cycles `draft` 720p (12 spp OptiX + GPU OIDN `FAST`) runs at **~`330 ms/f` (`3.0 fps`) at `--workers 5` on L4**, rendering **all 10 hours in Cycles** now takes only **~99 L4 hours (~500 CU ≈ ~$50 GPU, ~$58–$65 all-in)** — only ~$10 more than the EEVEE/Cycles hybrid!
+
+---
+
+## 5. Extending the Dataset Without Overlap (Seed Partitioning)
+
+Every clip in `sim2rim` is deterministically derived from its integer `seed` via `np.random.SeedSequence([seed, tag])` (`sim2rim/core/rng.py`), and `--require-event` retries hash `[seed, attempt, 3917]` (`sim2rim/sim/runner.py`) so adjacent seeds never collide. Generating additional non-overlapping videos therefore only requires **disjoint integer seed ranges**:
+
+- **Reserved v1 seed blocks (this 10-hour plan):**
+  - `train`: `10,000–49,999`
+  - `val`: `110,000–149,999`
+  - `test`: `210,000–249,999`
+  - Exact seeds are also recorded in the `seed` column of `hf/data/{split}.parquet` (`used_seeds = set(ds["seed"])`).
+- **Coordinated v2+ expansion:** Start at a new million-stride block via `--splits`:
+  ```bash
+  sim2rim bulk --out /mnt/work/hoops_v2 \
+    --splits train=1000000:600,val=2000000:75,test=3000000:75 \
+    --duration 30 --fps 30 --width 1280 --height 720 ...
+  ```
+- **Uncoordinated / third-party extensions:** Pick a unique namespace offset (e.g. `base = int(hashlib.blake2b(b"my-org-v1", digest_size=3).hexdigest(), 16) * 1000`, using `base` for `train`, `base + 100_000_000` for `val`, and `base + 200_000_000` for `test`).
+- **Merging on Hugging Face Hub:** Disjoint seeds automatically yield unique `clip_id`s (`{split}_clip_{seed:07d}`) and MP4 filenames. Keep `val`/`test` seed blocks strictly separate from `train`, and either publish each expansion as its own HF config (`v1`, `v2`) or re-run `export_hf_dataset()` over the combined manifests so shard indices (`shard_0000`, `shard_0001`, …) stay unique.
+
