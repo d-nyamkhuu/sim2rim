@@ -449,6 +449,36 @@ Force an exact sequence of outcomes with `--outcomes dunk,steal_pass,and_one` or
 
 ---
 
+## Training Models with Sim2Rim Labels
+
+Runnable, L4-verified training scripts for [`nyamkhuu/sim2rim-hoops-10h-720p`](https://huggingface.co/datasets/nyamkhuu/sim2rim-hoops-10h-720p) (or locally generated clips) live in [`examples/`](examples/README.md):
+
+```bash
+# 1. Download & materialize a subset (frames + annotations + pixel masks)
+python examples/prepare_hf_subset.py \
+  --repo nyamkhuu/sim2rim-hoops-10h-720p \
+  --out ./sim2rim_data --splits train val --max-clips 4 --frame-stride 1 --only-with-masks
+
+# 2. Train Ultralytics YOLO11 (detect / 17-KP pose / 33-KP court)
+python examples/train_yolo.py --data ./sim2rim_data --task detect --epochs 20
+python examples/train_yolo.py --data ./sim2rim_data --task pose   --epochs 30
+python examples/train_yolo.py --data ./sim2rim_data --task court  --epochs 30
+
+# 3. Train PyTorch Mask R-CNN (instance masks) & DeepLabV3 (court lines)
+python examples/train_segmentation.py --data ./sim2rim_data --mode instance    --epochs 10
+python examples/train_segmentation.py --data ./sim2rim_data --mode court_lines --epochs 15
+
+# 4. Train TrackNetLite 3-frame ball detector, AVA / R3D-18 action spotting, and 2D->3D pose lifter
+python examples/train_tracknet.py        --data ./sim2rim_data --epochs 20
+python examples/train_action_spotting.py --data ./sim2rim_data --mode ava    --epochs 15
+python examples/train_action_spotting.py --data ./sim2rim_data --mode events --epochs 15
+python examples/train_pose3d_lift.py     --data ./sim2rim_data --epochs 15
+```
+
+See [`examples/README.md`](examples/README.md) for full details and verified smoke-test metrics on NVIDIA L4.
+
+---
+
 ## Rendering Performance & Benchmarks
 
 **Measured single-GPU throughput on NVIDIA A10G (`1280×720`, 13 skinned humans, moving broadcast camera):**
