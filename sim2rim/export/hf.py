@@ -244,12 +244,6 @@ from datasets import load_dataset
 ds = load_dataset("<your-org>/<your-dataset>", split="train")
 print(ds[0]["clip_id"], ds[0]["video"], ds[0]["annotation_shard"])
 ```
-
-Upload with the Hugging Face CLI:
-
-```bash
-huggingface-cli upload <your-org>/<your-dataset> ./hf --repo-type dataset
-```
 """
 
 

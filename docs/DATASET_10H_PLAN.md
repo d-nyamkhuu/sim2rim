@@ -227,11 +227,9 @@ done
 
 ### Step 4 — Publish to Hugging Face Hub & Tear Down (~30 min)
 
-```bash
-# Upload final ~55 GB hf/ dataset (use Standard Network Tier on GCP VM for $0.085/GB egress)
-hf upload <your-org>/sim2rim-hoops-10h-720p "$WORK/hf" --repo-type dataset
+Publish `$WORK/hf` to your Hugging Face dataset repository (e.g. via `huggingface_hub`'s `HfApi.upload_folder` or the Hub web interface; use Standard Network Tier on GCP VMs for `$0.085/GB` egress, or `$0` egress from Colab), then smoke-test loading from the Hub:
 
-# Smoke test loading from HF Hub
+```bash
 python3 -c 'from datasets import load_dataset; ds = load_dataset("<your-org>/sim2rim-hoops-10h-720p", split="train"); print(len(ds), ds[0])'
 ```
 
