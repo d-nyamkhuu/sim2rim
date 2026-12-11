@@ -13,10 +13,10 @@ Supports two modes:
      ``shot``, ``made``, ``missed``, ``rebound``, ``block``, ``steal``, ``foul``).
 
 Examples:
-    pip install torch torchvision pillow numpy
+    uv pip install torch torchvision pillow numpy
 
-    python examples/train_action_spotting.py --data ./sim2rim_subset --mode ava --epochs 5
-    python examples/train_action_spotting.py --data ./sim2rim_ball --mode events --epochs 5
+    uv run python examples/train_action_spotting.py --data ./sim2rim_subset --mode ava --epochs 5
+    uv run python examples/train_action_spotting.py --data ./sim2rim_ball --mode events --epochs 5
 """
 from __future__ import annotations
 

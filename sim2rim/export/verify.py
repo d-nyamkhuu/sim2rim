@@ -34,7 +34,7 @@ def verify_clip(clip_dir: str | os.PathLike, *, redraw_frame: int | None = None,
     try:
         from pycocotools.coco import COCO
     except ModuleNotFoundError as exc:
-        raise ImportError("pycocotools is required for `sim2rim verify`; install with `pip install -e \".[dev]\"`") from exc
+        raise ImportError("pycocotools is required for `sim2rim verify`; install with `uv sync`") from exc
 
     clip_dir = str(clip_dir)
     lab = os.path.join(clip_dir, "labels")

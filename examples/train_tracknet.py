@@ -6,10 +6,10 @@ consecutive frames ``(t-1, t, t+1)`` into a 9-channel input tensor and trains a
 compact U-Net heatmap predictor to localize the basketball at frame ``t``.
 
 Examples:
-    pip install torch pillow numpy
+    uv pip install torch pillow numpy
 
-    python examples/prepare_hf_subset.py --out ./sim2rim_ball --max-clips 4 --frame-stride 1
-    python examples/train_tracknet.py --data ./sim2rim_ball --epochs 10
+    uv run python examples/prepare_hf_subset.py --out ./sim2rim_ball --max-clips 4 --frame-stride 1
+    uv run python examples/train_tracknet.py --data ./sim2rim_ball --epochs 10
 """
 from __future__ import annotations
 

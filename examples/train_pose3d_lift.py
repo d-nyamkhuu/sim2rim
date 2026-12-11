@@ -9,8 +9,8 @@ by **MPJPE (mm)**.
 Because this uses only annotation shards, you can prepare data without downloading
 any MP4 videos:
 
-    python examples/prepare_hf_subset.py --out ./sim2rim_pose3d --max-clips 20 --skip-frames
-    python examples/train_pose3d_lift.py --data ./sim2rim_pose3d --epochs 15
+    uv run python examples/prepare_hf_subset.py --out ./sim2rim_pose3d --max-clips 20 --skip-frames
+    uv run python examples/train_pose3d_lift.py --data ./sim2rim_pose3d --epochs 15
 """
 from __future__ import annotations
 

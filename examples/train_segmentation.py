@@ -13,10 +13,10 @@ Supports two modes using clips unpacked with ``examples/prepare_hf_subset.py --o
      using ``labels/court_lines/lines_XXXX.png`` with BCE + Dice loss and IoU metrics.
 
 Examples:
-    pip install torch torchvision pycocotools pillow numpy
+    uv pip install torch torchvision pycocotools pillow numpy
 
-    python examples/train_segmentation.py --data ./sim2rim_seg --mode instance --epochs 3
-    python examples/train_segmentation.py --data ./sim2rim_seg --mode court_lines --epochs 5
+    uv run python examples/train_segmentation.py --data ./sim2rim_seg --mode instance --epochs 3
+    uv run python examples/train_segmentation.py --data ./sim2rim_seg --mode court_lines --epochs 5
 """
 from __future__ import annotations
 

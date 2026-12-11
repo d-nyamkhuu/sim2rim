@@ -11,16 +11,16 @@ Supported tasks:
   - ``court``  : 33-keypoint Roboflow basketball court registration (court)
 
 Examples:
-    pip install ultralytics pyyaml
+    uv pip install ultralytics pyyaml
 
     # 1. Object detection (players, refs, ball, rim, backboard)
-    python examples/train_yolo.py --data ./sim2rim_subset --task detect --epochs 20
+    uv run python examples/train_yolo.py --data ./sim2rim_subset --task detect --epochs 20
 
     # 2. 17-keypoint player & referee pose
-    python examples/train_yolo.py --data ./sim2rim_subset --task pose --epochs 30
+    uv run python examples/train_yolo.py --data ./sim2rim_subset --task pose --epochs 30
 
     # 3. 33-keypoint basketball court registration
-    python examples/train_yolo.py --data ./sim2rim_subset --task court --epochs 30
+    uv run python examples/train_yolo.py --data ./sim2rim_subset --task court --epochs 30
 """
 from __future__ import annotations
 

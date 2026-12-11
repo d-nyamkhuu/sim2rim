@@ -15,7 +15,7 @@ MP4 videos and their corresponding ``annotations/<split>/shard_XXXX.tar.gz``
         labels/...
 
 Example:
-    python examples/prepare_hf_subset.py \\
+    uv run python examples/prepare_hf_subset.py \\
         --repo nyamkhuu/sim2rim-hoops-10h-720p \\
         --out ./sim2rim_subset \\
         --splits train val \\

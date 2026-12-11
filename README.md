@@ -178,7 +178,7 @@ The `5.3.0` tag moves only with releases; `latest` and `sha-<commit>` track `mai
 
 ### Option 3: Local Installation (Linux / macOS / WSL2)
 
-* **Python 3.13+** (`uv` recommended) and `ffmpeg` on `PATH`.
+* **[`uv`](https://docs.astral.sh/uv/)** (manages Python 3.13+ automatically via `.python-version` & `uv.lock`) and `ffmpeg` on `PATH`.
 * **Blender 5.3** installed locally (optional if you only run engine-only `sim2rim simulate`). On Apple Silicon macOS, install native Blender 5.3 and point `SIM2RIM_BLENDER=/Applications/Blender.app/Contents/MacOS/Blender` for native Metal GPU rendering.
 
 ```bash
@@ -186,8 +186,8 @@ The `5.3.0` tag moves only with releases; `latest` and `sha-<commit>` track `mai
 git clone https://github.com/d-nyamkhuu/sim2rim.git
 cd sim2rim
 
-# 2. Create a virtual environment and install sim2rim + dev/verification dependencies
-uv venv --python 3.13 && uv pip install -e ".[dev]"
+# 2. Sync the locked virtual environment (includes dev/verification deps; add `--extra hf` for Parquet/Hub export)
+uv sync
 
 # 3. Fetch CC0 MakeHuman skin/hair/shoe packs (~700 MB, once) and install the MPFB 2.0.18 Blender extension
 tools/mpfb/setup.sh
@@ -195,7 +195,7 @@ tools/mpfb/setup.sh
 ```
 
 > [!TIP]
-> **Engine-only simulation requires zero extra setup:** `sim2rim simulate --out out/sim1` runs immediately after `uv pip install -e .` without Blender or `tools/mpfb/setup.sh`. The 3D spectator library (`assets/crowd/`), HDRIs (`assets/hdri/`), and CMU mocap curves (`assets/mocap/`) are already bundled in this repository. Both `sim2rim <cmd>` and `python -m sim2rim <cmd>` invoke the same CLI.
+> **Engine-only simulation requires zero extra setup:** `uv run sim2rim simulate --out out/sim1` runs immediately after `uv sync --no-dev` without Blender or `tools/mpfb/setup.sh`. The 3D spectator library (`assets/crowd/`), HDRIs (`assets/hdri/`), and CMU mocap curves (`assets/mocap/`) are already bundled in this repository. Both `uv run sim2rim <cmd>` and `uv run python -m sim2rim <cmd>` invoke the same CLI.
 
 ---
 
@@ -454,25 +454,26 @@ Force an exact sequence of outcomes with `--outcomes dunk,steal_pass,and_one` or
 Runnable, L4-verified training scripts for [`nyamkhuu/sim2rim-hoops-10h-720p`](https://huggingface.co/datasets/nyamkhuu/sim2rim-hoops-10h-720p) (or locally generated clips) live in [`examples/`](examples/README.md):
 
 ```bash
-# 1. Download & materialize a subset (frames + annotations + pixel masks)
-python examples/prepare_hf_subset.py \
+# 1. Sync environment + training deps and materialize a subset (frames + annotations + pixel masks)
+uv sync --extra hf && uv pip install pyyaml torch torchvision ultralytics
+uv run python examples/prepare_hf_subset.py \
   --repo nyamkhuu/sim2rim-hoops-10h-720p \
   --out ./sim2rim_data --splits train val --max-clips 4 --frame-stride 1 --only-with-masks
 
 # 2. Train Ultralytics YOLO11 (detect / 17-KP pose / 33-KP court)
-python examples/train_yolo.py --data ./sim2rim_data --task detect --epochs 20
-python examples/train_yolo.py --data ./sim2rim_data --task pose   --epochs 30
-python examples/train_yolo.py --data ./sim2rim_data --task court  --epochs 30
+uv run python examples/train_yolo.py --data ./sim2rim_data --task detect --epochs 20
+uv run python examples/train_yolo.py --data ./sim2rim_data --task pose   --epochs 30
+uv run python examples/train_yolo.py --data ./sim2rim_data --task court  --epochs 30
 
 # 3. Train PyTorch Mask R-CNN (instance masks) & DeepLabV3 (court lines)
-python examples/train_segmentation.py --data ./sim2rim_data --mode instance    --epochs 10
-python examples/train_segmentation.py --data ./sim2rim_data --mode court_lines --epochs 15
+uv run python examples/train_segmentation.py --data ./sim2rim_data --mode instance    --epochs 10
+uv run python examples/train_segmentation.py --data ./sim2rim_data --mode court_lines --epochs 15
 
 # 4. Train TrackNetLite 3-frame ball detector, AVA / R3D-18 action spotting, and 2D->3D pose lifter
-python examples/train_tracknet.py        --data ./sim2rim_data --epochs 20
-python examples/train_action_spotting.py --data ./sim2rim_data --mode ava    --epochs 15
-python examples/train_action_spotting.py --data ./sim2rim_data --mode events --epochs 15
-python examples/train_pose3d_lift.py     --data ./sim2rim_data --epochs 15
+uv run python examples/train_tracknet.py        --data ./sim2rim_data --epochs 20
+uv run python examples/train_action_spotting.py --data ./sim2rim_data --mode ava    --epochs 15
+uv run python examples/train_action_spotting.py --data ./sim2rim_data --mode events --epochs 15
+uv run python examples/train_pose3d_lift.py     --data ./sim2rim_data --epochs 15
 ```
 
 See [`examples/README.md`](examples/README.md) for full details and verified smoke-test metrics on NVIDIA L4.
@@ -501,11 +502,11 @@ See [`examples/README.md`](examples/README.md) for full details and verified smo
 
 ```bash
 # Run the full test suite (physics, biomechanics, tactics, officiating, geometry, export & pipeline)
-python -m unittest discover -s tests -p "test_*.py" -v
+uv run python -m unittest discover -s tests -p "test_*.py" -v
 
 # End-to-end 1-frame Blender smoke test + label/COCO/YOLO/MOT/TrackNet verifier
-python tests/smoke_render.py out/smoke
-python -m sim2rim verify out/smoke
+uv run python tests/smoke_render.py out/smoke
+uv run sim2rim verify out/smoke
 ```
 
 | Tool | Purpose |

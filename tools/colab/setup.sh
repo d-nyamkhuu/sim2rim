@@ -46,7 +46,8 @@ ln -sf "$B/blender" /usr/local/bin/blender
 
 # 3) sim2rim + dependencies inside Blender's Python (keeping Blender's own NumPy so its C extensions stay intact)
 BPY=$(echo "$B"/${BLENDER_VERSION%.*}/python/bin/python3.*)
-command -v uv >/dev/null || pip install -q uv
+export PATH="$HOME/.local/bin:$PATH"
+command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 NUMPY_VER=$("$BPY" -c "import numpy; print(numpy.__version__)")
 uv pip install --system --break-system-packages -q --python "$BPY" "numpy==${NUMPY_VER}" "pillow>=10" \
   "opencv-python-headless>=4.9" "scipy>=1.11" "trimesh>=4.0" "pycocotools>=2.0.7" "matplotlib>=3.7"

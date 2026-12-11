@@ -21,18 +21,19 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
-          enable-cache: false
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
       - name: Install dependencies
-        run: uv pip install -e ".[dev]"
+        run: uv sync --frozen
 
       - name: Lint (syntax & undefined names)
-        run: .venv/bin/ruff check --select E9,F63,F7,F82 sim2rim tests tools
+        run: uv run ruff check --select E9,F63,F7,F82 sim2rim tests tools examples
 
       - name: Verify CLI & engine-only simulation on fresh clone
         run: |
-          .venv/bin/sim2rim list
-          .venv/bin/sim2rim simulate --out /tmp/ci_sim --seed 1 --duration 1.0 --fps 24
+          uv run sim2rim list
+          uv run sim2rim simulate --out /tmp/ci_sim --seed 1 --duration 1.0 --fps 24
 
       - name: Run unit tests (full pure-NumPy suite, incl. physics/realism)
-        run: .venv/bin/python -m unittest discover -s tests -p "test_*.py" -v
+        run: uv run python -m unittest discover -s tests -p "test_*.py" -v

@@ -180,7 +180,7 @@ def _write_split_table(data_dir: Path, split: str, rows: list[dict], progress=pr
             for r in rows:
                 f.write(json.dumps(r) + "\n")
         os.replace(tmp, out)
-        progress("[sim2rim/hf] pyarrow not installed; wrote JSONL metadata (install `sim2rim[hf]` for Parquet)")
+        progress("[sim2rim/hf] pyarrow not installed; wrote JSONL metadata (install with `uv sync --extra hf` for Parquet)")
         return out, "jsonl"
     out = data_dir / f"{split}.parquet"
     tmp = out.with_suffix(f".{os.getpid()}.tmp")
