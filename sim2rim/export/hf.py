@@ -13,6 +13,7 @@ and DuckDB/SQL support:
 """
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import json
 import math
 import os
@@ -138,8 +139,9 @@ def _write_tar_shard(tar_path: Path, items: list[tuple[str, str]], file_iter, *,
         return 0
     tar_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = tar_path.with_name(f".{tar_path.name}.{os.getpid()}.tmp")
+    open_kw = {"compresslevel": 6} if mode == "w:gz" else {}
     try:
-        with tarfile.open(tmp, mode) as tf:
+        with tarfile.open(tmp, mode, **open_kw) as tf:
             for src, arcname in entries:
                 tf.add(src, arcname=arcname)
         os.replace(tmp, tar_path)
@@ -147,6 +149,13 @@ def _write_tar_shard(tar_path: Path, items: list[tuple[str, str]], file_iter, *,
         if tmp.exists():
             tmp.unlink()
     return len(clips_seen)
+
+
+def _write_shard_job(args: tuple[str, list[tuple[str, str]], bool, str]) -> tuple[str, int]:
+    """Top-level picklable worker for parallel shard packing."""
+    tar_str, shard_items, is_masks, mode = args
+    file_iter = _iter_mask_files if is_masks else _iter_annotation_files
+    return tar_str, _write_tar_shard(Path(tar_str), shard_items, file_iter, mode=mode)
 
 
 def _read_json_if_exists(path: Path) -> dict | list | None:
@@ -268,27 +277,53 @@ def export_hf_dataset(out_dir: str | Path, manifest_rows: list[dict], *, shard_s
     summary: dict[str, dict] = {}
     split_files: dict[str, str] = {}
     table_format = "parquet"
+
+    # Build shard jobs across all splits and pack tar/tar.gz archives in parallel across CPU cores.
+    shard_jobs: list[tuple[str, list[tuple[str, str]], bool, str]] = []
+    split_chunks: dict[str, list[tuple[int, list[tuple[str, dict]], list[tuple[str, str]]]]] = {}
     for split, items in by_split.items():
         n_shards = max(1, math.ceil(len(items) / shard_size))
+        chunks_info = []
+        for si in range(n_shards):
+            chunk = items[si * shard_size:(si + 1) * shard_size]
+            shard_items = [(_seq_id(v, row["split"]), v) for v, row in chunk]
+            chunks_info.append((si, chunk, shard_items))
+            if not video_only:
+                shard_jobs.append((str(hf_root / "annotations" / split / f"shard_{si:04d}.tar.gz"), shard_items, False, "w:gz"))
+                shard_jobs.append((str(hf_root / "masks" / split / f"shard_{si:04d}.tar"), shard_items, True, "w"))
+        split_chunks[split] = chunks_info
+
+    shard_counts: dict[str, int] = {}
+    if shard_jobs:
+        max_w = min(len(shard_jobs), max(1, min(8, os.cpu_count() or 1)))
+        if max_w > 1 and len(shard_jobs) > 1:
+            with ProcessPoolExecutor(max_workers=max_w) as pool:
+                for tar_str, cnt in pool.map(_write_shard_job, shard_jobs):
+                    shard_counts[tar_str] = cnt
+                    if cnt:
+                        progress(f"[sim2rim/hf] packed {Path(tar_str).relative_to(hf_root).as_posix()} ({cnt} clips)")
+        else:
+            for job in shard_jobs:
+                tar_str, cnt = _write_shard_job(job)
+                shard_counts[tar_str] = cnt
+
+    for split, chunks_info in split_chunks.items():
         table_rows: list[dict] = []
         n_ann_shards = n_mask_shards = 0
         total_sec = 0.0
 
-        for si in range(n_shards):
-            chunk = items[si * shard_size:(si + 1) * shard_size]
-            shard_items = [(_seq_id(v, row["split"]), v) for v, row in chunk]
-
+        for si, chunk, shard_items in chunks_info:
             ann_rel = None
             if not video_only:
                 ann_path = hf_root / "annotations" / split / f"shard_{si:04d}.tar.gz"
-                if _write_tar_shard(ann_path, shard_items, _iter_annotation_files, mode="w:gz"):
+                if shard_counts.get(str(ann_path), 0):
                     ann_rel = ann_path.relative_to(hf_root).as_posix()
                     n_ann_shards += 1
 
             mask_rel = None
             if not video_only:
                 mask_path = hf_root / "masks" / split / f"shard_{si:04d}.tar"
-                if _write_tar_shard(mask_path, shard_items, _iter_mask_files, mode="w"):
+                if shard_counts.get(str(mask_path), 0):
                     mask_rel = mask_path.relative_to(hf_root).as_posix()
                     n_mask_shards += 1
 
