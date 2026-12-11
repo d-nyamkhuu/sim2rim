@@ -237,8 +237,9 @@ class DecoupledPhasesAndHfExportTests(unittest.TestCase):
                              mpfb=False, id_pass=True, scenario_share=0.0, overlay=False,
                              prune_intermediates=True, formats=["coco", "yolo", "mot", "events"])
 
-            # Phase 1: prepare (pure CPU)
-            generate_clip(cfg, str(clip_cpu), progress=lambda *a: None, phase="prepare")
+            # Phase 1: prepare (pure CPU; mock human_variant so CI runs without MakeHuman base assets)
+            with patch("sim2rim.pipeline.human_variant", return_value=None):
+                generate_clip(cfg, str(clip_cpu), progress=lambda *a: None, phase="prepare")
             self.assertTrue((clip_cpu / PREPARED_MARKER).is_file())
             self.assertTrue(is_phase_done(str(clip_cpu), "prepare", cfg))
             self.assertFalse(is_phase_done(str(clip_cpu), "cpu-build", cfg))
