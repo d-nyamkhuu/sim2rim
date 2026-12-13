@@ -1203,10 +1203,17 @@ def _protect_grip(joints, ball, holder, heights, seg, fps, radius):
             active[idx] = True
             # The passer's open fingers keep moving after the ball leaves.
             # Hold the retreat through that follow-through before easing out.
-            release = idx[idx < len(ball)-1]
-            release = release[(holder[release+1] < 0) & (seg[release] == seg[release+1])]
-            for t in release:
+            for k in np.flatnonzero(hit):
+                t = live[k]
+                if t+1 == len(ball) or holder[t+1] >= 0 or seg[t] != seg[t+1]:
+                    continue
                 shift[t] *= 1.25
+                # At less than two finger lengths apart the open hands
+                # can interleave even after the palms have separated.
+                # Reserve room for both hands to open on a close release.
+                span = .036 * (h + heights[owner[k]])
+                extra = min(.05*h, 2. * max(0., span - gap[k]))
+                shift[t] += extra * unit(shift[t])
                 end = min(len(ball), t + 1 + round(.12*fps))
                 for j in range(t+1, end):
                     if seg[j] != seg[t] or holder[j] >= 0:

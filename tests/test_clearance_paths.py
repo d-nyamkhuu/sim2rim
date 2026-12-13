@@ -138,7 +138,7 @@ class TestClearancePaths(unittest.TestCase):
         np.testing.assert_array_equal(joints[:, 0], original[:, 0])
         np.testing.assert_array_equal(joints[[0, 1, 2, 6]], original[[0, 1, 2, 6]])
         np.testing.assert_array_equal(joints[:, 1, J["r_hand"]], original[:, 1, J["r_hand"]])
-        self.assertGreater(joints[4, 1, J["l_hand"], 0], .27)
+        self.assertGreater(joints[4, 1, J["l_hand"], 0], .36)
         # The defender stays clear through the follow-through. Their own
         # catch on frame six takes priority over the remaining withdrawal.
         np.testing.assert_array_equal(joints[5, 1, J["l_hand"]], joints[4, 1, J["l_hand"]])
