@@ -10,6 +10,7 @@ import numpy as np
 
 from ..core.court import CourtSpec
 from ..core.geom import G
+from ..core.skeleton import J
 
 RHO_AIR = 1.2
 CD = 0.47
@@ -63,6 +64,54 @@ class BallPhysics:
             self.board_edge_lengths_sq = (self.board_edges ** 2).sum(axis=1)
         self.net_depth = 0.42
         self.rolling_decel = 0.35
+
+    def player_contact(self, st, start, dt, players, previous_poses=None):
+        """Sweep the free ball against moving heads and torsos after a score or stoppage."""
+        hit = None
+
+        def sweep(center, motion, radius, cylinder=False):
+            nonlocal hit
+            d, v = start - center, st.pos - start - motion
+            if cylinder:
+                d[2] = v[2] = 0.
+            a, b, c = v @ v, d @ v, d @ d - radius ** 2
+            disc = b*b - a*c
+            if b >= 0 or disc < 0 or a < 1e-14:
+                return
+            u = max(0., (-b - math.sqrt(disc)) / a)
+            if u > 1 or (hit is not None and u >= hit[0]):
+                return
+            if cylinder and start[2] + u * (st.pos[2] - start[2]) > center[2] + u * motion[2]:
+                return
+            normal = d + u * v
+            normal /= max(np.linalg.norm(normal), 1e-9)
+            closing = (motion / dt - st.vel) @ normal
+            if closing > 0:
+                hit = u, normal * (1.25 * closing)
+
+        for p in players:
+            height = p.body.height
+            pose = getattr(p, "joints", None)
+            top, rise = 0.84 * height, 0.
+            if pose is not None:
+                # A dunker's head can be well above and ahead of the standing capsule.
+                old = previous_poses.get(p.pid) if previous_poses is not None else None
+                if old is None:
+                    old = pose
+                sweep(old[J["head"]], pose[J["head"]] - old[J["head"]], self.r + 0.068 * height)
+                top = old[J["chest"], 2]
+                rise = pose[J["chest"], 2] - top
+            center = np.r_[p.pos - dt * p.vel, top]
+            motion = np.r_[dt * p.vel, rise]
+            radius = self.r + 0.14 * height
+            sweep(center, motion, radius, cylinder=True)
+            sweep(center, motion, radius)
+
+        if hit is not None:
+            # Only advance the reflected velocity for the remainder of this step.
+            u, impulse = hit
+            st.vel += impulse
+            st.pos += impulse * ((1 - u) * dt)
 
     def _impulse(self, st: BallState, n, e, mu):
         """Apply collision impulse with friction-spin coupling (n points surface -> ball)."""

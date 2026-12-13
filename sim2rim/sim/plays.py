@@ -652,9 +652,16 @@ def _finish_non_shot(g: Game, h: Person, out: str, rim):
             h.target = h.pos.copy()
             g.release_all((h, d))
             return None
-        h.vel *= 0.1
-        g.move(h, h.pos, 0.5)
-        g.move(d, d.pos + _u(d.pos - h.pos) * 0.78, 2.0, face=h.pos.copy())
+        normal = _u(d.pos - h.pos)
+        closing = max(0., float((h.vel - d.vel) @ normal))
+        # Share the normal impulse, then let the attacker brake and take a
+        # short recovery step. Preserve tangential momentum on glancing hits.
+        impulse = 0.58 * closing * normal
+        h.vel -= impulse
+        d.vel += impulse
+        g.move(h, h.pos - normal * min(0.20, 0.10 * closing), 1.8, face=d.pos.copy())
+        slide = min(0.89, 0.69 + 0.09 * closing)
+        g.move(d, d.pos + normal * slide, 2.0, face=h.pos.copy())
         d.set_action("charge_fall", g.t)
         res = _call_tov(g, off, h, "offensive_charge", d.pid, foul=True, dead_reason="offensive_foul", body_distance=contact)
         # Preserve exact whistle kind = "offensive_foul" on the emitted whistle event.

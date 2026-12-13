@@ -502,6 +502,66 @@ def _move_hand(P, side, d, frames_idx):
         P[t, J[f"{side}_elbow"]], P[t, J[f"{side}_wrist"]] = elbow, wrist
 
 
+def _nearest_pad(frame, pid, side):
+    j = frame["joints"][pid]
+    wrist, palm = j[J[side + "_wrist"]], j[J[side + "_hand"]]
+    offsets = frame["ball_pos"] - np.stack((wrist, (wrist + palm) / 2, palm))
+    distances = np.linalg.norm(offsets, axis=1)
+    pad = distances.argmin()
+    return distances[pad], offsets[pad]
+
+
+def anchor_catches(frames, events, fps, radius):
+    """Keep swept catches visible when the next action starts in the same frame.
+
+    Collision clearance and retargeting can move the hands away from the
+    substep contact. Approach the closest reachable pad over a short window
+    without editing the incoming pass or the first dribble.
+    """
+    ramp = max(2, round(0.10 * fps))
+    for event in events:
+        if event["type"] != "catch":
+            continue
+        pid, t = event["player"], event["frame"]
+        if pid is None or not 0 <= t < len(frames):
+            continue
+        candidates = []
+        for i in ([t - 1, t] if t and not frames[t]["cut"] else [t]):
+            for side in ("l", "r"):
+                dist, diff = _nearest_pad(frames[i], pid, side)
+                candidates.append((dist, i, side, diff))
+        dist, i, side, diff = min(candidates, key=lambda c: c[0])
+        if dist <= radius + 0.03:
+            continue
+        lo = hi = i
+        while lo > max(0, i - ramp + 1) and not frames[lo]["cut"]:
+            lo -= 1
+        while hi < min(len(frames) - 1, i + ramp - 1) and not frames[hi + 1]["cut"]:
+            hi += 1
+        poses = np.stack([f["joints"][pid] for f in frames[lo:hi + 1]]).astype(float)
+        delta = diff * (1 - (radius + 0.015) / dist)
+        offsets = np.array([delta * smooth(1 - abs(k - i) / ramp) for k in range(lo, hi + 1)])
+        _move_hand(poses, side, offsets, range(len(poses)))
+        for k, pose in enumerate(poses, lo):
+            frames[k]["joints"][pid] = pose
+        # At full extension IK can leave the ball beyond the fingertips.
+        # Take up the remaining gap only during a sustained hold. Keep the
+        # incoming flight and the last held sample before release untouched.
+        held = frames[i:i + ramp + 1]
+        if len(held) <= ramp or any(f.get("ball_holder") != pid or f.get("ball_state") != "held" for f in held):
+            continue
+        if any(f["cut"] for f in held[1:]) or _nearest_pad(held[0], pid, side)[0] <= radius + 0.03:
+            continue
+        before = np.stack([f["ball_pos"] for f in held])
+        for step, f in enumerate(held[:-1]):
+            dist, diff = _nearest_pad(f, pid, side)
+            gap = dist - radius
+            if gap > 0.03:
+                shift = min(0.07, gap - 0.015) * smooth(1 - step / ramp)
+                f["ball_pos"] = (before[step] - diff * (shift / dist)).astype(before.dtype)
+        _sync_ball_vel(held, before, np.stack([f["ball_pos"] for f in held]), fps)
+
+
 def _sync_ball_vel(frames, before, after, fps):
     """A pass moved ball_pos from `before` to `after` ([T, 3]); add the offset's rate of change (backward difference,
     the sim's carried-ball convention) to ball_vel between consecutive frames of one uncut carried run (same holder,
@@ -521,19 +581,154 @@ def _sync_ball_vel(frames, before, after, fps):
         f["ball_vel"] = (vel.astype(float) + dv).astype(vel.dtype)
 
 
-def _push_ball(P, H, holding, carried, ball, seg, ramp, tol, fps):
+def clear_rims(frames, court, fps):
+    """Lift carried finishes over the rim before they enter the cylinder.
+
+    Flight already collides with the torus. During a hold, projecting each
+    sample onto the nearest free point can send the ball up through the net.
+    Instead follow the outside and top of the near lip in that order.
+    """
+    if not frames:
+        return
+    ring = court.rim_radius + court.rim_tube
+    contact = court.ball_radius + court.rim_tube
+    # Leave room for the straight chords between samples of the arc.
+    arc_time = max(0.14, 3.5 / fps)
+    clearance = contact + 0.025
+
+    def obstructed(path):
+        swept = np.linspace(path[:-1], path[1:], 17).reshape(-1, 3)
+        radial = np.linalg.norm(swept[:, :2], axis=1)
+        return (np.hypot(radial - ring, swept[:, 2]).min() < contact + 0.002
+                or np.any((radial < ring) & (swept[:, 2] < 0) & (swept[:, 2] > -contact)))
+
+    before = np.stack([f["ball_pos"] for f in frames])
+    held = np.array([f["ball_holder"] if f["ball_state"] == "held" else -1 for f in frames])
+    cuts = np.array([f["cut"] for f in frames])
+    for last in np.flatnonzero((held >= 0) & np.r_[(held[1:] != held[:-1]) | cuts[1:], True]):
+        pid = held[last]
+        rim = court.rim_center(1 if before[last, 0] > 0 else -1)
+        end = before[last] - rim
+        reach = np.linalg.norm(end[:2])
+        if not (0. <= end[2] < 0.5 and reach < ring and np.hypot(reach - ring, end[2]) > contact):
+            continue
+        first = last
+        while first > max(0, last - round(0.40 * fps)) and not cuts[first] and held[first - 1] == pid:
+            first -= 1
+        path = before[first:last + 1] - rim
+        if len(path) < 4 or path[:, 2].min() > -clearance:
+            continue
+        if not obstructed(path):
+            continue
+        poses = np.stack([f["joints"][pid] for f in frames[first:last + 1]]).astype(float)
+        approach = unit(poses[0, J["pelvis"], :2] - rim[:2])
+        if not approach.any():
+            approach = np.array([-np.sign(rim[0]), 0.])
+        time = np.arange(len(path) - 1, -1, -1) / fps
+        theta = np.pi * np.minimum(time / arc_time, 1.)
+        c = np.cos(theta)
+        over = np.maximum(c, 0.)
+        distance = ring - clearance * c
+        target = path.copy()
+        target[:, :2] = approach * distance[:, None] + over[:, None] * (end[:2] - approach * (ring - clearance))
+        target[:, 2] = clearance * np.sin(theta) + over ** 2 * end[2]
+        target[:, 2] = np.maximum(path[:, 2], target[:, 2] - np.maximum(time - arc_time, 0.) * 4.)
+        fade = np.array([smooth((time[0] - t) / 0.16) for t in time])
+        shift = (target - path) * fade[:, None]
+        shift[-1] = 0.
+        # Don't substitute another collision when a cut leaves too little runway.
+        if obstructed(path + shift):
+            continue
+        for side in "lr":
+            near = np.linalg.norm(poses[:, J[side + "_hand"]] - before[first:last + 1], axis=1)
+            follow = np.clip((0.40 - near) / 0.15, 0., 1.)
+            _move_hand(poses, side, shift * follow[:, None], np.flatnonzero((follow > 0) & (np.linalg.norm(shift, axis=1) > 1e-6)))
+        for i, pose in enumerate(poses[:-1], first):
+            frames[i]["ball_pos"] = (before[i] + shift[i - first]).astype(before.dtype)
+            frames[i]["joints"][pid] = pose
+    _sync_ball_vel(frames, before, np.stack([f["ball_pos"] for f in frames]), fps)
+
+
+def _support_grip(P, ball, holding, carried, seg, ramp):
+    """Keep elbows under a two-handed grip as it passes shoulder height.
+
+    A wrist passing directly over the shoulder can invert the IK bend plane.
+    Start turning into the grip before contact so the swivel limiter can follow.
+    """
+    left, right = P[:, J["l_wrist"]], P[:, J["r_wrist"]]
+    width = np.linalg.norm(left - right, axis=1)
+    close = np.maximum(np.linalg.norm(left - ball, axis=1), np.linalg.norm(right - ball, axis=1))
+    raised = np.minimum(left[:, 2], right[:, 2]) > P[:, J["chest"], 2]
+    paired = holding & raised & (width > 0.18) & (close < 0.24)
+    if not paired.any():
+        return
+    weight = _ramped(paired[:, None].astype(float), paired, seg, 2 * ramp)
+    lateral, forward, up = _torso_basis(P).transpose(1, 0, 2)
+    for side, sign in (("l", 1), ("r", -1)):
+        sh, el, wr = (P[:, J[f"{side}_{k}"]] for k in ("shoulder", "elbow", "wrist"))
+        # Sweep free wrists in front of the shoulder rather than through it.
+        # Never displace a contact target to change the elbow plane.
+        reach = np.linalg.norm(el - sh, axis=1) + np.linalg.norm(wr - el, axis=1)
+        near = np.clip((0.70 - np.linalg.norm(wr - sh, axis=1) / np.maximum(reach, 1e-6)) / 0.32, 0, 1)
+        shift = np.maximum(0., 0.48 * reach - np.sum((wr - sh) * forward, axis=1))
+        shift *= near * weight[:, 0] * ~carried
+        shift = _ramped(shift[:, None], shift > 0, seg, ramp)[:, 0] * ~carried
+        shift = np.minimum(shift, 0.22 * reach)
+        shift[:-1] *= np.where(carried[1:] & (seg[:-1] == seg[1:]), 0.5, 1.)
+        _move_hand(P, side, forward * shift[:, None], np.flatnonzero(shift))
+        for t in np.flatnonzero(weight[:, 0]):
+            axis = unit(wr[t] - sh[t])
+            center = sh[t] + axis * ((el[t] - sh[t]) @ axis)
+            off = el[t] - center
+            pole = forward[t] * 0.55 + sign * lateral[t] * 0.43 - up[t]
+            target = unit(pole - axis * (pole @ axis))
+            w = weight[t, 0] * smooth((axis @ up[t] + 0.92) / 0.50)
+            el[t] = center + np.linalg.norm(off) * unit((1 - w) * unit(off) + w * target)
+
+
+def _push_ball(P, H, holding, carried, ball, seg, ramp, tol, fps, radius, other_heads):
     """A held ball inside its holder's trunk (caught into the chest, carried across the belly) moves out with the
     hands on it, far enough forward that the arms reaching it stay out too."""
-    need = _body_push(P, H, ball[:, None], np.array([0.12]))[1][:, 0]      # trunk, thighs and calves (a ball held low)
+    if not holding.any():
+        return
+    need = _body_push(P, H, ball[:, None], np.array([radius]))[1][:, 0]
+    # Route high gathers around the face. A radial correction alone can
+    # reverse direction as the ball passes from above the head to below it.
+    forward = _torso_basis(P)[:, 1]
+    forward[:, 2] = 0.
+    forward /= np.maximum(np.linalg.norm(forward, axis=1, keepdims=True), 1e-9)
+    rel = ball + need - P[:, J["head"]]
+    along = np.sum(rel * forward, axis=1)
+    clearance = radius + 0.078 * H
+    extent = np.sqrt(np.maximum(0., clearance ** 2 - np.sum(rel ** 2, axis=1) + along ** 2))
+    # Leave room for the wrists behind the ball through a high two-hand hold.
+    # Fade the extra space for side holds and for arms at full extension.
+    wrists = P[:, [J["l_wrist"], J["r_wrist"]]]
+    paired = np.linalg.norm(wrists - ball[:, None], axis=-1).max(1) < 0.24
+    lateral = np.linalg.norm(rel[:, :2] - forward[:, :2] * along[:, None], axis=1)
+    high = np.clip((rel[:, 2] / H + 0.18) / 0.14, 0, 1) * np.clip((0.34 - rel[:, 2] / H) / 0.12, 0, 1)
+    extent = np.maximum(extent, clearance * high * paired * np.clip((0.26 - lateral) / 0.16, 0, 1))
+    need += forward * np.where((extent > 0) & (along > -0.06), np.maximum(0., extent - along), 0.)[:, None]
     for side in ("l", "r"):
         on = holding & (np.linalg.norm(P[:, J[f"{side}_hand"]] - ball, axis=-1) < 0.25)
         fwd = _reach_forward(P, side, H, P[:, J[f"{side}_wrist"]] + need, on)
         need = need + fwd
     bad = holding & (np.linalg.norm(need, axis=-1) > tol)
-    if not bad.any():
-        return
     B = _torso_basis(P)
     d = np.einsum("tji,tj->ti", B, _ramped(np.einsum("tij,tj->ti", B, need) * bad[:, None], bad, seg, ramp))
+    # Check the eased path too. A correction for the holder's trunk can
+    # otherwise push a neighbouring sample into a defender's face.
+    for head, head_radius in other_heads:
+        delta = ball + d - head
+        extent = np.sqrt(np.maximum(0., (radius + head_radius) ** 2 - delta[:, 2] ** 2))
+        dist = np.linalg.norm(delta[:, :2], axis=1)
+        hit = holding & (extent > dist)
+        if hit.any():
+            away = delta[:, :2] / np.maximum(dist[:, None], 1e-6)
+            away = np.where((dist < 1e-6)[:, None], -forward[:, :2], away)
+            d[:, :2] += _ramped(away * (extent - dist)[:, None], hit, seg, 2 * ramp)
+    if not np.any(d):
+        return
     # only while held. Where the ball's path runs on into the held episode (a dribble pickup, a handoff) and always into
     # the release, the push eases in / out from zero and moves no faster than CLEAR_BALL_SPEED against the body (a
     # gather at a run already moves the ball ~0.2 m a frame); a ball caught out of the air already jumps onto the
@@ -734,7 +929,399 @@ def _rotvec(v):
     return np.eye(3)[None] + s * K + (1 - c) * (K @ K)
 
 
-def clear_torso(frames, people, fps, tol=0.006):
+def _bounce_obstacles(p, height, radius):
+    centers, sizes = [], []
+
+    def chain(a, b, widths):
+        start, end = p[:, J[a]], p[:, J[b]]
+        for u, width in zip(np.linspace(0., 1., len(widths)), widths):
+            centers.append(start + (end-start) * u)
+            sizes.append(radius + height*width)
+
+    chain("pelvis", "chest", [.081, .083, .084, .081])
+    for side in ("l_", "r_"):
+        chain(side+"hip", side+"knee", [.079, .083, .086, .086, .085, .076, .054])
+        chain(side+"knee", side+"ankle", [.046, .04, .038, .032, .026])
+        chain(side+"heel", side+"toe", [.032, .033, .032, .029])
+    return np.stack(centers, axis=1), np.asarray(sizes)
+
+
+def _round_lower_body(p, ball, own, height, radius, initial, segments, fps):
+    """Move a low held ball around the legs and shoes in the floor plane.
+
+    Preserve the bounce height. Choose a separating direction per close
+    approach and propagate the offset into adjacent frames before contact.
+    """
+    centers, sizes = _bounce_obstacles(p, height, radius)
+    rel = (ball + initial)[:, None] - centers
+    span = np.sqrt(np.maximum(np.square(sizes) - rel[:, :, 2]**2, 0.))
+    low = own & (ball[:, 2] - p[:, J["pelvis"], 2] < .15*height)
+    result = initial.copy()
+    angle = np.arange(32) * np.pi/16
+    directions = np.stack([np.cos(angle), np.sin(angle)], 1)
+    # A ray can have two intersections with a circular cross section.
+    # Take the least displacement beyond every overlapping interval.
+    for _ in range(3):
+        hit = low & (np.linalg.norm(rel[:, :, :2], axis=-1) < span - .001).any(1)
+        if not hit.any():
+            break
+        offset = np.zeros((len(p), 2))
+        for t in np.flatnonzero(hit):
+            delta = rel[t, :, :2]
+            along = directions @ delta.T
+            square = span[t]**2 - np.sum(delta**2, axis=1)
+            root = np.sqrt(np.maximum(0., along**2 + square))
+            start, end = -along - root, -along + root
+            distance = np.zeros(len(directions))
+            for _ in range(5):
+                touch = (start <= distance[:, None]) & (root > 0.)
+                distance = np.maximum(distance, np.where(touch, end, 0.).max(1))
+            candidate = directions * distance[:, None]
+            # Prefer the same side while the ball passes a leg.
+            prev = offset[t-1] if t and segments[t] == segments[t-1] else 0.
+            cost = distance + .7 * np.linalg.norm(candidate-prev, axis=1)
+            offset[t] = candidate[cost.argmin()]
+        adjust = _ramped(offset, hit, segments, max(2, round(.17*fps)))
+        adjust[~own] = 0.
+        rel[:, :, :2] += adjust[:, None]
+        result[:, :2] += adjust
+    return result
+
+
+def _encounter_shape(p):
+    """Sample the torso, head and limbs of the keyed skeleton."""
+    parts = [("pelvis", "neck", (.078, .076, .076, .077, .060)), ("head", "head", (.065,))]
+    for s in ("l_", "r_"):
+        parts.extend([(s+"shoulder", s+"elbow", (.034, .032, .03, .027)),
+                      (s+"elbow", s+"hand", (.026, .026, .023, .023, .028)),
+                      (s+"hip", s+"knee", (.05, .048, .044, .036)),
+                      (s+"knee", s+"ankle", (.035, .033, .029, .025)),
+                      (s+"heel", s+"toe", (.032, .035, .035, .028))])
+    points, radii = [], []
+    for a, b, r in parts:
+        start, end = p[:, J[a]], p[:, J[b]]
+        u = np.linspace(0., 1., len(r))[None, :, None]
+        points.append(start[:, None] + u * (end - start)[:, None])
+        radii.extend(r)
+    return np.concatenate(points, axis=1), np.asarray(radii)
+
+
+def _plant_retreat(p, move, locked, seg, height, fps, ball, radius):
+    """Keep the foot's share of a lateral step fixed throughout each plant."""
+    links = (seg[:-1] == seg[1:]) & ~locked[1:] & ~locked[:-1]
+    centers, sizes = _bounce_obstacles(p, height, radius)
+    gap = np.min(np.linalg.norm(centers - ball[:, None], axis=2) - sizes, axis=1)
+    for side in ("l_", "r_"):
+        foot = [J[side + name] for name in ("ankle", "heel", "toe")]
+        ground = np.min(p[:, foot[1:], 2], axis=1) < .013*height
+        grounded = np.flatnonzero(ground & ~locked)
+        if not len(grounded):
+            continue
+        shift = np.zeros_like(move)
+        split = (np.diff(grounded) != 1) | (np.diff(seg[grounded]) != 0)
+        for run in np.split(grounded, np.flatnonzero(split)+1):
+            if len(run) < 3:
+                continue
+            # Seat the step where the bounce comes closest to the leg.
+            nearest = run[np.argmin(gap[run])]
+            target = move[nearest] if gap[nearest] < .04 else move[run].mean(0)
+            correction = target - move[run]
+            limit = .066*height
+            correction *= np.minimum(1., limit / np.maximum(np.linalg.norm(correction, axis=1, keepdims=True), 1e-8))
+            shift[run] = correction
+            for i, j in ((run[0],run[0]-1),(run[-1],run[-1]+1)):
+                if 0 <= j < len(p) and not ground[j] and links[min(i,j)]:
+                    shift[j] = target - move[j]
+        # Release the offset gradually during swing, with no motion
+        # borrowed across cuts or possession changes.
+        for _ in range(max(2, round(.08*fps))):
+            change = np.diff(shift, axis=0) * (.25 * links[:, None])
+            shift[:-1] += change
+            shift[1:] -= change
+        p[:, foot] += shift[:, None]
+        p[:, J[side+"knee"]] += .45 * shift
+
+
+def _retreat_step(joints, ball, holder, heights, seg, fps, radius, *, refine):
+    """Lead an off-ball player around a close encounter. Keep the carrier's
+    trajectory, the opponent's joint angles and both players' timing intact.
+    """
+    priority = holder.copy()
+    # A player bending for a loose ball needs room before possession starts.
+    for _ in range(round(.7*fps) if refine else 0):
+        extend = (priority[:-1] < 0) & (seg[:-1] == seg[1:])
+        priority[:-1][extend] = priority[1:][extend]
+    live = np.flatnonzero((priority >= 0) & (priority < len(heights)))
+    if len(heights) < 2 or not len(live):
+        return
+    root = joints[:, :, J["pelvis"]].copy()
+    carrier = priority[live]
+    for pid, h in enumerate(heights):
+        if h <= 0:
+            continue
+        delta = root[live, pid] - root[live, carrier]
+        idx = live[(carrier != pid) & (np.linalg.norm(delta, axis=1) < .8*h)]
+        if not len(idx):
+            continue
+        other = priority[idx]
+        a, radii = _encounter_shape(joints[idx, pid])
+        b, _ = _encounter_shape(joints[idx, other])
+        diff = a[:, :, None] - b[:, None]
+        gap = h*radii[None, :, None] + np.asarray(heights)[other, None, None]*radii
+        dist = np.linalg.norm(diff, axis=3)
+        depth = np.max(gap - dist, axis=(1, 2))
+        hand = [J["l_hand"], J["r_hand"]]
+        reaching = joints[idx, pid][:, hand]
+        carrying = joints[idx, other][:, hand]
+        separation = np.linalg.norm(reaching[:, :, None] - carrying[:, None], axis=3).min((1, 2))
+        contested = separation < .045*h
+        danger = ((depth > .039*h) | contested) if refine else (depth >= .04*h)
+        if not danger.any():
+            continue
+        hit = np.flatnonzero(danger | (depth > .045))
+        # Use one retreat direction over an encounter, including its
+        # approach and recovery. Instantaneous normals can flip at contact.
+        shift = np.zeros_like(ball, dtype=float)
+        split = ((np.diff(idx[hit]) > .24*fps) | (np.diff(seg[idx[hit]]) != 0) |
+                 (np.diff(other[hit]) != 0))
+        for run in np.split(hit, np.flatnonzero(split) + 1):
+            if not danger[run].any():
+                continue
+            t = idx[run]
+            axis = unit((root[t, pid, :2] - root[t, other[run], :2]).mean(0))
+            at_risk = dist[run] < gap[run] + .12
+            v = diff[run][at_risk]
+            r = gap[run][at_risk] + (.100 if refine and contested[run].any() else .055)
+            if refine:
+                # Check the bounce arc too, so the leg clearance pass
+                # won't undo a retreat toward an incoming ball.
+                lead = round(.35*fps)
+                window = np.arange(max(0, t[0]-lead), min(len(seg), t[-1]+lead+1))
+                window = window[seg[window] == seg[t[0]]]
+                centers, sizes = _bounce_obstacles(joints[window, pid], h, radius)
+                ray = centers - ball[window, None]
+                bounds = np.broadcast_to(sizes, ray.shape[:2])
+                risk = np.linalg.norm(ray, axis=2) < bounds + .28
+                v = np.concatenate([v, ray[risk]])
+                r = np.concatenate([r, bounds[risk]])
+            # Intersect each separation ray with the inflated limb spheres.
+            angles = np.linspace(-1., 1., 11)
+            directions = np.cos(angles[:, None])*axis + np.sin(angles[:, None])*np.array([-axis[1], axis[0]])
+            along = v[:, :2] @ directions.T
+            disc = along**2 + (r*r - np.sum(v*v, axis=1))[:, None]
+            step = np.where(disc > 0., np.sqrt(np.maximum(disc, 0.)) - along, 0.).max(0)
+            k = np.argmin(step + .08*angles**2)
+            shift[t, :2] = min(step[k], (.18 if refine else .22)*h) * directions[k]
+        # Preserve catches, releases and handoffs. Ease through adjacent
+        # frames without sliding the feet rapidly in a planted stance.
+        move = _ramped(shift, np.any(shift, axis=1), seg, max(2, round(1.6*fps)))
+        own = holder == pid
+        move[own] = 0.
+        for order in (range(1, len(ball)), range(len(ball)-2, -1, -1)):
+            for i in order:
+                j = i-order.step
+                if own[i] or seg[i] != seg[j]:
+                    continue
+                change = move[i] - move[j]
+                speed = np.linalg.norm(change) * fps
+                if speed > .38:
+                    move[i] = move[j] + change * (.38 / speed)
+        # A retreat must also leave a clear lane for an incoming bounce.
+        # Spread the extra step over the approach instead of sidestepping
+        # in one frame. Keep any on-ball keys pinned.
+        for _ in range(3):
+            safe = -_round_lower_body(joints[:, pid], ball, ~own & np.any(move, axis=1),
+                                      h, radius, -move, seg, fps)
+            safe[own] = 0.
+            correction = safe - move
+            if np.max(np.abs(correction)) < .001:
+                break
+            for order in (range(1, len(ball)), range(len(ball)-2, -1, -1)):
+                for i in order:
+                    j = i - order.step
+                    if own[i] or seg[i] != seg[j] or np.linalg.norm(correction[i]) >= np.linalg.norm(correction[j]):
+                        continue
+                    change = correction[i] - correction[j]
+                    speed = np.linalg.norm(change) * fps
+                    if speed > .24:
+                        correction[i] = correction[j] + change * (.24 / speed)
+            move += correction
+        # Smooth the join where two different steps meet.
+        linked = (seg[:-1] == seg[1:]) & ~own[:-1] & ~own[1:]
+        for _ in range(3):
+            delta = np.diff(move, axis=0) * (.25 * linked[:, None])
+            move[:-1] += delta
+            move[1:] -= delta
+        joints[:, pid] += move[:, None]
+
+
+def _space_ball_carrier(joints, ball, holder, heights, seg, fps, radius):
+    """Separate deep overlaps first, then protect contested grips and
+    the player gathering a loose ball. Plant the feet once for both steps.
+    """
+    if len(heights) < 2:
+        return
+    root = joints[:, :, J["pelvis"]].copy()
+    for refine in (False, True):
+        _retreat_step(joints, ball, holder, heights, seg, fps, radius, refine=refine)
+    for pid, h in enumerate(heights):
+        move = joints[:, pid, J["pelvis"]] - root[:, pid]
+        if np.any(move):
+            _plant_retreat(joints[:, pid], move, holder == pid, seg, h, fps, ball, radius)
+
+
+def clear_ball_corridor(joints, ball, holder, heights, cuts, fps, radius):
+    """Keep opponents out of a pass or carry and give a low gather space.
+
+    Use the whole encounter to choose a passing side. Instantaneous
+    radial repulsion reverses as the ball goes through the centre line.
+    Off-ball players shift their weight over planted feet. Only the owner
+    may displace a low held ball, moving both hands by the same amount.
+    Arrays are edited in place and may also come from a saved recording.
+    """
+    if not len(ball):
+        return
+    seg = np.cumsum(cuts)
+    # Finish the owner's path before resolving any other bodies. The
+    # outcome must be independent of the players' roster order.
+    for pid, h in enumerate(heights):
+        if h <= 0:
+            continue
+        p = joints[:, pid]
+        own = holder == pid
+        origin = p[:, J["pelvis"]]
+        neck = p[:, J["neck"]]
+        if not np.any(np.linalg.norm(origin - ball, axis=1) < .6 * h):
+            continue
+        if np.any(np.linalg.norm(neck - origin, axis=1) < .05 * h):
+            continue
+        lr, forward, up = _torso_basis(p).transpose(1, 0, 2)
+        if own.any():
+            local = ball - origin
+            z = np.sum(local * up, 1)
+            y = np.sum(local * forward, 1)
+            x = np.sum(local * lr, 1)
+            # A ball arriving at the belly needs room behind it for
+            # the wrist. Keep outside dribbles on their original side.
+            gather = own & (z > -.06*h) & (z < .22*h) & (y > .01*h) & (np.abs(x) < .11*h)
+            target = np.sqrt(np.maximum((radius + .108*h)**2 - x*x, 0.))
+            push = np.where(gather & (target-y > .018*h), np.clip(target-y, 0., .065*h), 0.)
+            delta = _ramped(push[:, None], push > 0., seg, max(2, round(.16*fps))) * forward
+            delta[~own] = 0.
+            delta = _round_lower_body(p, ball, own, h, radius, delta, seg, fps)
+            magnitude = np.linalg.norm(delta, axis=1)
+            delta *= np.minimum(1., .135*h / np.maximum(magnitude, 1.e-8))[:, None]
+            # Taper into catches and releases. A displaced last held
+            # sample must not introduce a jump to the original flight.
+            for t in (range(1, len(ball)), range(len(ball)-2, -1, -1)):
+                for i in t:
+                    j = i - t.step
+                    if not own[i] or seg[i] != seg[j]:
+                        continue
+                    step = delta[i] - delta[j]
+                    speed = np.linalg.norm(step) * fps
+                    if speed > 2.5:
+                        delta[i] = delta[j] + step * (2.5 / speed)
+            # Speed limiting can cut a corner of the path near a moving
+            # knee. Project the smoothed arc once more before fitting the
+            # hand instead of pulling the wrist away from a seated grip.
+            delta = _round_lower_body(p, ball, own, h, radius, delta, seg, fps)
+            moving = np.flatnonzero(np.linalg.norm(delta, axis=1) > 1e-6)
+            if len(moving):
+                cols = [J[s+"_"+j] for s in "lr" for j in ("elbow", "wrist", "hand")]
+                original = p[:, cols].copy()
+                active = np.linalg.norm(p[:, [J["l_hand"], J["r_hand"]]] - ball[:, None], axis=2) < .18
+                for attempt in range(5):
+                    for side in "lr":
+                        hand = p[:, J[side + "_hand"]]
+                        d = np.linalg.norm(hand - ball, axis=1)
+                        _move_hand(p, side, delta, moving[d[moving] < .24])
+                    # Preserve which hands qualify for contact, including
+                    # the guide hand on the boundary of a two-hand grip.
+                    flags = np.linalg.norm(p[:, [J["l_hand"], J["r_hand"]]] - (ball+delta)[:, None], axis=2) < .18
+                    retry = np.any(flags != active, axis=1) & own
+                    if not retry.any():
+                        break
+                    moving = np.flatnonzero(retry)
+                    p[np.ix_(moving, cols)] = original[moving]
+                    delta[moving] *= .5 if attempt < 4 else 0.
+                ball += delta
+    for pid, h in enumerate(heights):
+        if h <= 0:
+            continue
+        p = joints[:, pid]
+        own = holder == pid
+        origin = p[:, J["pelvis"]]
+        neck = p[:, J["neck"]]
+        if not np.any(np.linalg.norm(origin - ball, axis=1) < .6 * h):
+            continue
+        if np.any(np.linalg.norm(neck - origin, axis=1) < .05 * h):
+            continue
+        _, forward, up = _torso_basis(p).transpose(1, 0, 2)
+        # A player who owns the ball on nearby frames is receiving or
+        # releasing it. Avoid translating that player's contact target.
+        allowed = ~own
+        for _ in range(max(1, round(.13*fps))):
+            allowed[1:] &= allowed[:-1] | (seg[1:] != seg[:-1])
+            allowed[:-1] &= allowed[1:] | (seg[1:] != seg[:-1])
+        rel = ball - origin
+        z = np.sum(rel * up, 1)
+        torso = origin + up * np.clip(z, 0., np.linalg.norm(neck-origin, axis=1))[:, None] + .012*h*forward
+        rel = ball - torso
+        gap = radius + .092*h
+        hit = allowed & (np.linalg.norm(rel, axis=1) < gap) & (z >= 0.) & (z < .33*h)
+        indices = np.flatnonzero(hit)
+        shift = np.zeros_like(ball, dtype=float)
+        for run in np.split(indices, np.flatnonzero((np.diff(indices) > 2) | (np.diff(seg[indices]) != 0))+1):
+            if not len(run):
+                continue
+            path = rel[run, :2]
+            direction = path[-1] - path[0]
+            if np.linalg.norm(direction) > .06:
+                normal = unit(np.array([-direction[1], direction[0]]))
+                if normal @ path.mean(0) < 0:
+                    normal = -normal
+            else:
+                normal = unit(path.mean(0)) if np.linalg.norm(path.mean(0)) > 1.e-6 else forward[run[0], :2]
+            amount = np.clip(gap - (path @ normal).min(), 0., .19*h)
+            shift[run, :2] = -amount * normal
+        step = _ramped(shift, hit, seg, max(2, round(.32*fps)))
+        step[~allowed] = 0.
+        weights = np.ones(p.shape[1])
+        for s in "lr":
+            for name in ("heel", "toe", "ankle"):
+                weights[J[s+"_"+name]] = 0.
+            weights[J[s+"_knee"]] = .42
+        p += step[:, None] * weights[None, :, None]
+        # At a low bounce, step clear of the path with the whole stance.
+        # Move both feet together and lead into the step gradually. This
+        # avoids folding just the nearest knee into the opposite leg.
+        move = -_round_lower_body(p, ball, allowed, h, radius, np.zeros_like(ball), seg, fps)
+        amount = np.linalg.norm(move, axis=1)
+        if np.any(amount):
+            move *= np.minimum(1., .18*h / np.maximum(amount, 1.e-8))[:, None]
+            # Carry a step through a quiet stance. The direction is set
+            # by the first substantial obstacle, never by the sign of a
+            # tiny per-frame contact jitter.
+            for _ in range(3):
+                for order in (range(1, len(ball)), range(len(ball)-2, -1, -1)):
+                    for i in order:
+                        j = i - order.step
+                        if seg[i] != seg[j] or not allowed[i]:
+                            continue
+                        diff = move[i] - move[j]
+                        length = np.linalg.norm(diff)
+                        if length > .29 / fps and np.linalg.norm(move[i]) < np.linalg.norm(move[j]):
+                            move[i] = move[j] + diff * (.29 / (fps*length))
+                adjust = -_round_lower_body(p, ball, allowed, h, radius, -move, seg, fps) - move
+                if np.max(np.abs(adjust)) < .001:
+                    break
+                move += adjust
+            p += move[:, None]
+    _space_ball_carrier(joints, ball, holder, heights, seg, fps, radius)
+
+
+def clear_torso(frames, people, fps, tol=0.006, ball_radius=0.1194):
     """Arms, hands and the held ball out of each player's own trunk (TORSO_PROFILE). In order: a held ball inside the
     trunk moves out with the hands on it (_push_ball); a free hand inside it moves out to the surface (_push_hand);
     then where an upper arm or forearm still passes into the trunk, the elbow turns about the shoulder->wrist line
@@ -760,7 +1347,10 @@ def clear_torso(frames, people, fps, tol=0.006):
         if pid >= jt.shape[1]:
             continue
         P = jt[:, pid]
-        _push_ball(P, H, holder == pid, carried, ball, seg, ramp, tol, fps)
+        others = ((jt[:, p.pid, J["head"]], p.body.height * HEAD_R) for p in people
+                  if p.pid != pid and p.pid < jt.shape[1])
+        _push_ball(P, H, holder == pid, carried, ball, seg, ramp, tol, fps, ball_radius, others)
+        _support_grip(P, ball, holder == pid, carried, seg, ramp)
         for side in ("l", "r"):
             _push_hand(P, side, H, holder == pid, ball, seg, ramp, tol)
             sh, el, wr = P[:, J[f"{side}_shoulder"]], P[:, J[f"{side}_elbow"]], P[:, J[f"{side}_wrist"]]

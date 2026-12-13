@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 import numpy as np
 
-from .action_capture import apply_capture, clear_contacts, clear_torso, steady_elbows, steady_wrists, steer_dribble
+from .action_capture import anchor_catches, apply_capture, clear_ball_corridor, clear_contacts, clear_rims, clear_torso, steady_elbows, steady_wrists, steer_dribble
 from ..core.court import get_court
 from .events import EventNotFound, event_selector, matching_event, preferred_start
 from .game import Director, Game, OUTCOMES
@@ -45,7 +45,14 @@ def simulate(duration=10.0, fps=30.0, seed=0, court="nba", start=None, outcomes=
         # Preserve the normal first seed. Subsequent candidates have distinct streams for
         # each dataset slot, even when neighbouring slots start from consecutive seeds.
         candidate = seed if attempt == 0 else int(np.random.SeedSequence([seed, attempt, 3917]).generate_state(1)[0])
-        result = _simulate_once(duration, fps, candidate, court, start, outcomes, weights, defense,
+        plans = outcomes
+        # A generic steal has two possible plays and no single OUTCOMES
+        # entry. Keep the natural opening, then alternate the two on retries
+        # unless the caller supplied a plan or weights. A failed interception
+        # or a strip recovered by the offense still fails the event check.
+        if attempt and required_event == "steal" and outcomes is None and not weights:
+            plans = ["steal_pass" if attempt % 2 else "steal_dribble"]
+        result = _simulate_once(duration, fps, candidate, court, start, plans, weights, defense,
                                 warmup, teams, n_refs, progress, pace, board_shape, environment)
         match = matching_event(result["events"], selector) if selector else None
         if selector and match is None:
@@ -53,13 +60,18 @@ def simulate(duration=10.0, fps=30.0, seed=0, court="nba", start=None, outcomes=
         apply_capture(result["frames"], result["game"].people, fps)
         heights = {p.pid: p.body.height for p in result["game"].people}
         steady_elbows(result["frames"], fps, heights=heights)
-        ball_r = getattr(getattr(result["game"], "c", None), "ball_radius", 0.1194)
+        court_spec = getattr(result["game"], "c", None)
+        ball_r = getattr(court_spec, "ball_radius", 0.1194)
         steer_dribble(result["frames"], result["game"].people, fps, ball_r)
-        clear_torso(result["frames"], result["game"].people, fps)
+        clear_torso(result["frames"], result["game"].people, fps, ball_radius=ball_r)
+        if court_spec is not None:
+            clear_rims(result["frames"], court_spec, fps)
         clear_contacts(result["frames"], result["game"].people, fps, ball_r)
+        anchor_catches(result["frames"], result["events"], fps, ball_r)
         # the clearing passes' elbows obey the turn-rate limit and the flare cap again, unless that buries them
         steady_elbows(result["frames"], fps, heights=heights)
         steady_wrists(result["frames"])
+        _clear_recorded_path(result["frames"], heights, fps, ball_r)
         for frame in result["frames"]:
             frame["t"] = float(frame["t"] - result["t0"])
         if selector:
@@ -68,6 +80,27 @@ def simulate(duration=10.0, fps=30.0, seed=0, court="nba", start=None, outcomes=
         return result
     raise EventNotFound(f"No observed {required_event!r} in {attempts} simulation attempt(s) "
                         f"of {duration}s from seed {seed}. Try a longer clip or a different start.")
+
+
+def _clear_recorded_path(frames, heights, fps, radius):
+    """Apply the final pose adjustment after play selection, leaving flight untouched."""
+    if not frames or not heights:
+        return
+    joints = np.stack([frame["joints"] for frame in frames])
+    ball = np.stack([frame["ball_pos"] for frame in frames])
+    previous = ball.copy()
+    holders = np.array([f["ball_holder"] for f in frames])
+    cuts = np.array([f["cut"] for f in frames])
+    clear_ball_corridor(joints, ball, holders, [heights.get(i, 0.) for i in range(joints.shape[1])],
+                        cuts, fps, radius)
+    offset = ball - previous
+    for i, frame in enumerate(frames):
+        frame["joints"] = joints[i]
+        if not np.any(offset[i]):
+            continue
+        frame["ball_pos"] = ball[i]
+        if i and not cuts[i] and holders[i] == holders[i-1]:
+            frame["ball_vel"] += (offset[i] - offset[i-1]) * fps
 
 
 def _simulate_once(duration, fps, seed, court, start, outcomes, weights, defense, warmup,

@@ -44,7 +44,7 @@ def _load_human_npz(path: str):
 
 
 def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, seed=0, fps=30,
-                ball=None, cuts=None, releases=(), ball_radius=0.1194, possession=None, micro_bump=True):
+                ball=None, cuts=None, releases=(), ball_radius=0.1194, possession=None, micro_bump=True, court=None):
     """Create body, clothes, rig, and decals for person `p` (`joints: [T, NJ, 3]`). Returns `(objs, arm)`."""
     d, H = _load_human_npz(p["human_npz"]), float(p["height"])
     s = H / float(d["height"])
@@ -181,7 +181,7 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
     kp_override = pose_bones(
         arm, joints, J, animate_fn, head_rest=(np.cross(c_lm("nose") - 0.5 * (c_lm("l_ear") + c_lm("r_ear")), s_r), s_r),
         ball=ball, releases=releases, fps=fps, cuts=cuts, shoes=sole_mesh, height=H, ball_radius=ball_radius,
-        hand_mesh=(V, names, wb, wv, ww), possession=possession,
+        hand_mesh=(V, names, wb, wv, ww), possession=possession, court=court,
     )
     body["landmarks"], body["kp_override"] = json.dumps(lm), json.dumps(kp_override)
 

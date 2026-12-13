@@ -78,6 +78,11 @@ def move_people(game, *, dribble_impact: float, ball_dribble: str, ball_held: st
             launch = np.linalg.norm(game.ball.dribble_floor - game.ball.dribble_push) / (dribble_impact * game.ball.dribble_period)
             if launch < 0.35 and np.linalg.norm(desired) > 1.0:
                 desired = p.vel.copy()
+        if not p.move_locked and not p.airborne and p is not holder and p.kind == "player":
+            # Brake into an obstructed lane before the overlap solver has to
+            # move either player. Keep the lateral escape component intact.
+            closing = max(0., -float(avoid[i] @ p.vel))
+            desired *= 1.0 - 0.4 * smooth((closing - 3.0) / 3.0)
         desired += avoid[i] * (2.0 if p is holder else 8.0)
         if p.airborne:
             desired = p.vel
@@ -89,7 +94,9 @@ def move_people(game, *, dribble_impact: float, ball_dribble: str, ball_held: st
                        if p.act.fadeaway and p.act.tn(game.t) <= ACTIONS[p.act.name].jump[0] else np.zeros(2))
         if p.act.name == "charge_fall" and p.target is not None:
             age = game.t - p.act.t0
-            rem, after = 1 - smooth(age / 1.15), 1 - smooth((age + dt) / 1.15)
+            # The initial collision has already supplied the velocity.
+            # Decelerate through the slide instead of starting from rest.
+            rem, after = max(0., 1 - age / 1.05) ** 2, max(0., 1 - (age + dt) / 1.05) ** 2
             desired = (p.target - p.pos) * ((rem - after) / max(rem * dt, 1e-8))
         dv = desired - p.vel
         lim = (11.0 if p.act.name == "euro_step" and not p.airborne else

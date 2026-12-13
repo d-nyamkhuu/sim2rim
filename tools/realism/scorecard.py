@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 # metric columns per (frame, player); arm metrics per side are folded in as two rows (side flag)
 ARM = ("flex", "swivel", "elev", "flip", "hand_bend")
 BODY = ("trunk_pitch", "head_bend", "flight_tilt", "skate", "floor_pen", "pop", "stretch", "knee_back", "arm_in",
-        "ball_in", "arm_ball", "other_in")
+        "ball_in", "arm_ball", "other_in", "hip_dip", "slip", "crossed", "takeoff", "contact_gap", "ball_jump")
 PALM = ("lat", "gap")
 ROM = ("rom_joint", "rom_pose")   # rom_check.py: worst joint excess (deg) and limb-pose distance ratio per (frame, player)
 ROM_JOINT_DEG, ROM_POSE_RATIO = 5.0, 1.0
@@ -39,7 +39,7 @@ GRIP = {**{a: "under" for a in ("jump_shot", "set_shot", "free_throw", "pump_fak
                                 "reverse_layup", "layup", "floater", "tip_in", "pass_bounce")},
         "pickup": "top", **{a: "skip" for a in ("dribble", "dribble_protect", "behind_back", "hesitation", "spin_move")}}
 # gates that do not apply to an action by design
-EXEMPT = {"charge_fall": {"trunk_back", "skate"}}
+EXEMPT = {"charge_fall": {"trunk_back", "skate", "slip"}}
 
 GATES = {  # name: (metric, statistic, op, threshold, help)
     "elbow_flips":    ("flip_rate", None, "<=", 0.0, "elbow turning >30 deg in one frame, per 1000 arm-frames"),
@@ -50,12 +50,18 @@ GATES = {  # name: (metric, statistic, op, threshold, help)
     "head_bend":      ("head_bend", 99, "<=", 50.0, "head vs trunk bend (p99 deg)"),
     "flight_tilt":    ("flight_tilt", 95, "<=", 18.0, "ankles-to-head tilt while airborne (p95 deg)"),
     "skate":          ("skate", 90, "<=", 0.35, "planted-foot slide (p90 m/s)"),
+    "slip":           ("slip", None, "<=", 0.001, "share of planted frames slipping >5 cm"),
+    "hip_dip":        ("hip_dip", None, "<=", 0.001, "share of moving frames dipping >6 cm below both neighbours"),
+    "crossed":        ("crossed", None, "<=", 0.001, "share of grounded frames with reversed ankle order"),
+    "takeoff":        ("takeoff", 50, "<=", 30., "straighter knee at final ground contact (median degrees)"),
+    "contact_gap":    ("contact_gap", None, "<=", 0.01, "share of catches and releases missing the ball by >6 cm"),
+    "ball_jump":      ("ball_jump", None, "<=", 0., "share of post-score flight frames with unexplained >5 cm jumps"),
     "floor_pen":      ("floor_pen", None, "<=", 0.002, "share of frames with a foot >2 cm under the floor"),
     "pops":           ("pop", None, "<=", 0.002, "share of frames with a joint jumping >14 m/s vs the pelvis"),
     "bone_stretch":   ("stretch", 99, "<=", 0.04, "limb length change vs the person's median (p99 ratio)"),
     "knee_back":      ("knee_back", None, "<=", 0.01, "share of frames with the knee bent backwards"),
     "arm_in_body":    ("arm_in", None, "<=", 0.01, "share of frames with an arm or hand >2 cm inside its own trunk"),
-    "ball_in_body":   ("ball_in", None, "<=", 0.02, "share of frames with the ball >2 cm inside the player's trunk / legs"),
+    "ball_in_body":   ("ball_in", None, "<=", 0.02, "share of frames with the ball >2 cm inside the player's head, trunk or legs"),
     "arm_in_ball":    ("arm_ball", None, "<=", 0.01, "share of frames with an upper arm / forearm / wrist >2 cm inside the ball"),
     "limb_in_other":  ("other_in", None, "<=", 0.01, "share of frames with an arm or leg >2 cm inside another player's trunk / head"),
     "palm_extreme":   ("palm_extreme", None, "<=", 0.15, "held frames with the palm >35 deg above/below the ball centre"),
@@ -115,7 +121,15 @@ def _ang(a, b):
     return np.degrees(np.arccos(np.clip(_dot(_unit(a), _unit(b)), -1.0, 1.0)))
 
 
-def frame_metrics(frames, fps, heights=None):
+def flight_error(start, end, v0, v1, fps):
+    """Horizontal displacement unexplained even by an impact anywhere in the frame."""
+    residual = (end - start)[:2] - v0[:2] / fps
+    change = (v1 - v0)[:2] / fps
+    fraction = np.clip((residual @ change) / max(change @ change, 1e-12), 0., 1.)
+    return np.linalg.norm(residual - fraction * change)
+
+
+def frame_metrics(frames, fps, heights=None, events=(), radius=R_BALL):
     """Vectorised metrics. Returns (body [T,P,len(BODY)], arms [T,P,2,len(ARM)], palm [T,P,2,len(PALM)])."""
     from sim2rim.core.skeleton import J
     jt = np.stack([f["joints"] for f in frames]).astype(np.float64)              # [T,P,29,3]
@@ -153,6 +167,36 @@ def frame_metrics(frames, fps, heights=None):
         s = np.where(ok, sp, -np.inf).max(-1)
         sk[1:] = np.where(np.isfinite(s), s, np.nan)
     body[..., 3] = sk
+    # High-percentile speeds alone miss rare, single-frame failures.
+    body[..., BODY.index("slip")] = np.where(np.isfinite(sk), sk / fps > 0.05, np.nan)
+    span = g("l_ankle") - g("r_ankle")
+    width = span[..., 1] * heading[..., 0] - span[..., 0] * heading[..., 1]
+    body[..., BODY.index("crossed")] = np.where(air, np.nan, width < 0)
+    acts = np.stack([f["action"] for f in frames])
+    speed = np.linalg.norm(np.stack([f["vel"] for f in frames]), axis=-1)
+    moving = ~air & (speed > 1.) & np.isin(acts, ("idle", "ready", "defense", "deny"))
+    valid = moving[:-2] & moving[1:-1] & moving[2:] & ~newseg[1:-1, None] & ~newseg[2:, None]
+    z = g("pelvis")[..., 2]
+    dip = np.minimum(z[:-2], z[2:]) - z[1:-1]
+    body[1:-1, :, BODY.index("hip_dip")] = np.where(valid, dip > 0.06, np.nan)
+    takeoff = air[1:] & ~air[:-1] & ~newseg[1:, None] & np.isin(acts[1:], ("jump_shot", "dunk", "dunk_onehand"))
+    knees = np.minimum(*(_ang(g(s + "_knee") - g(s + "_hip"), g(s + "_ankle") - g(s + "_knee")) for s in "lr"))
+    body[1:, :, BODY.index("takeoff")] = np.where(takeoff, knees[:-1], np.nan)
+    from sim2rim.sim.game import Game
+    for e in events:
+        t, p = e["frame"], e["player"]
+        if p is None or not 0 <= t < T:
+            continue
+        if e["type"] in ("catch", "shot", "pass"):
+            window = (t,) if newseg[t] else (t - 1, t)
+            gap = min(np.linalg.norm(Game._hand_pads(jt[i, p]) - ball[i], axis=1).min() for i in window) - radius
+            body[t, p, BODY.index("contact_gap")] = gap > 0.06
+        elif e["type"] == "made":
+            for i in range(t + 1, min(t + 1 + round(0.7 * fps), T)):
+                if newseg[i] or frames[i]["ball_state"] != "flight":
+                    break
+                err = flight_error(ball[i-1], ball[i], frames[i-1]["ball_vel"], frames[i]["ball_vel"], fps)
+                body[i, p, BODY.index("ball_jump")] = err > 0.05
     low = np.min(jt[:, :, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]], 2], -1)
     body[..., 4] = (low < -0.02).astype(float)
     loc = jt - jt[:, :, :1]
@@ -185,11 +229,12 @@ def frame_metrics(frames, fps, heights=None):
     body[..., 8] = (deep > 0.02).astype(float)
     from sim2rim.sim.action_capture import (CALF_PROFILE, HEAD_R, THIGH_PROFILE, _LEG_SAMPLES, _capsule_depth,
                                             _leg_points)
-    RB = float(frames[0].get("ball_radius", 0.1194)) if hasattr(frames[0], "get") else 0.1194
+    RB = float(frames[0].get("ball_radius", radius))
     HH = np.broadcast_to(Hs, (T, P))
     JJ, hh = jt.reshape(T * P, 29, 3), HH.reshape(-1)
     bt = np.repeat(ball, P, axis=0)[:, None]
     bin_ = torso_depth(JJ, bt, np.zeros(1), hh)[:, 0]
+    bin_ = np.maximum(bin_, RB + HEAD_R * hh - np.linalg.norm(bt[:, 0] - JJ[:, J["head"]], axis=1))
     for s in "lr":
         for a_, b_, prof in ((f"{s}_hip", f"{s}_knee", THIGH_PROFILE), (f"{s}_knee", f"{s}_ankle", CALF_PROFILE)):
             bin_ = np.maximum(bin_, _capsule_depth(bt, np.array([RB]), JJ[:, J[a_]], JJ[:, J[b_]], (prof, hh))[:, 0])
@@ -264,7 +309,7 @@ def run_job(job):
     except Exception as e:                                                          # keep the batch going
         return dict(job=job, ok=False, err=f"{type(e).__name__}: {e}", sec=time.time() - t0)
     fr = r["frames"]
-    body, arms, palm = frame_metrics(fr, 30, [p.body.height for p in r["game"].people])
+    body, arms, palm = frame_metrics(fr, 30, [p.body.height for p in r["game"].people], r["events"], r["game"].c.ball_radius)
     acts = np.array([[str(a) for a in f["action"]] for f in fr])
     rom, rom_runs = rom_metrics(fr, acts, job)
     kinds = [p.kind for p in r["game"].people]
@@ -323,7 +368,8 @@ def aggregate(results):
         v["palm_extreme"] = float(np.mean(np.abs(lat_ok) > 35)) if lat_ok.size >= 20 else None
         v["palm_bottom"] = float(np.mean(lat_ok < -35)) if lat_ok.size >= 20 else None
         v["palm_top"] = float(np.mean(lat_ok > 35)) if lat_ok.size >= 20 else None
-        for n in ("floor_pen", "pop", "knee_back", "arm_in", "ball_in", "arm_ball", "other_in"):
+        for n in ("floor_pen", "pop", "knee_back", "arm_in", "ball_in", "arm_ball", "other_in",
+                  "slip", "hip_dip", "crossed", "contact_gap", "ball_jump"):
             x = series[n][~np.isnan(series[n])]
             v[n] = float(x.mean()) if x.size else None
         Rm = np.concatenate(d["rom"])

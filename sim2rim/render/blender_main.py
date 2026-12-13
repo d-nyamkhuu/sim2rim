@@ -668,7 +668,7 @@ def build_people(ctx: RenderContext, col_root) -> list[dict]:
         objs, _ = build_human(
             p, J, joints[:, k], hm, col, anim, decal_mat_fn=decal_material,
             seed=ctx.cfg.get("seed", 0), fps=ctx.cfg["fps"], ball=ball, cuts=cuts, ball_radius=ctx.court.ball_radius,
-            possession=holders == p["pid"] if holders is not None else None,
+            possession=holders == p["pid"] if holders is not None else None, court=ctx.court,
             releases=[e for e in ctx.cfg.get("events", []) if e.get("player") == p["pid"]
                       and e["type"] in ("shot", "pass", "catch", "block")],
             micro_bump=(q != "preview"),

@@ -1123,6 +1123,7 @@ class Game:
             receiver = self.people[b.catch_by[0]]
             catch_pads, catch_start = self._hand_pads(receiver.joints), b.st.pos.copy()
 
+        previous_poses = {p.pid: p.joints for p in self.people} if b.state in (Ball.FLIGHT, Ball.LOOSE, Ball.DEAD) else {}
         positions, velocities = np.array([p.pos for p in self.people]), np.array([p.vel for p in self.people])
         for p in self.people:
             bw = b.st.pos if (hb is p and b.state == Ball.DRIBBLE) else None
@@ -1133,6 +1134,7 @@ class Game:
             set_feet = (hb is p and p.kind == "player" and b.state == Ball.HELD and self.footwork.holder == p.pid
                         and self.footwork.steps >= 1 and self.footwork.steps + sum(f["swing"] for f in (p.anim.feet or ())) >= 2)
             p.anim._help_side = bool(p.help_side)
+            p.anim._pivot = max(0, self.footwork.pivot) if set_feet else 0
             p.joints, p.ball_in_hands, p.info = p.anim.update(self.t, dt, p.pos, p.vel, p.yaw, p.act,
                                                               ball_world=bw, neighbors=nearby, crossover=cross, set_feet=set_feet)
             if not p.airborne:
@@ -1155,6 +1157,7 @@ class Game:
                 newpos = palm + _u(newpos - palm) * self.c.ball_radius
             b.st.vel, b.st.pos = (newpos - b.st.pos) / dt, newpos
         elif b.state in (Ball.FLIGHT, Ball.LOOSE, Ball.DEAD):
+            start = b.st.pos.copy()
             for c in self.phys.step(b.st, dt, self.t):
                 if c.kind == "made" and b.flight_kind == "shot" and not b.made_flag and b.live:
                     b.made_flag, si = True, b.shot_info
@@ -1173,16 +1176,9 @@ class Game:
                 elif c.kind == "floor" and c.speed > 1.0:
                     self.event("floor_bounce", None, None, xy=c.pos[:2], speed=float(c.speed))
             if self.dead_ball or (b.state == Ball.FLIGHT and b.made_flag):
-                skip = {b.catch_by[0] if b.catch_by is not None else -1, b.shooter if b.shot_info and self.t - b.shot_info.get("t", -9.0) < 0.30 else -1}
-                min_r = 0.33 + self.c.ball_radius
-                for person in self.people:
-                    if person.pid not in skip and person.act.name not in ("pickup", "catch", "rebound") and b.st.pos[2] < 0.96 * person.body.height:
-                        diff_xy = b.st.pos[:2] - person.pos
-                        if (d_xy := float(np.linalg.norm(diff_xy))) < min_r:
-                            n_xy = diff_xy / d_xy if d_xy > 1e-6 else np.array([math.cos(person.yaw), math.sin(person.yaw)])
-                            b.st.pos[:2] = person.pos + n_xy * (min_r + 1e-3)
-                            if (vn := float(np.dot(b.st.vel[:2], n_xy))) < 0:
-                                b.st.vel[:2] -= 1.35 * vn * n_xy
+                receiver_id = b.catch_by[0] if b.catch_by is not None else None
+                obstacles = (p for p in self.people if p.pid != receiver_id and p.act.name not in ("pickup", "catch", "rebound"))
+                self.phys.player_contact(b.st, start, dt, obstacles, previous_poses)
             if catch_pads is not None:
                 if (contact := self._catch_contact(catch_start, catch_pads, receiver)) is not None:
                     b.st.pos = contact

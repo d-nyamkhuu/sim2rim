@@ -18,7 +18,7 @@ from ..core.skeleton import Body, J, PoseParams, ankle_pivot_offset, arm_ik, ass
 
 USE_MOCAP = os.environ.get("SIM2RIM_MOCAP", "1") != "0"
 MOCAP_ARMS = MOCAP_TRUNK = MOCAP_LEGS = True
-CATCH_ARM_OM, FOOT_DRAG_LIMIT, FOOT_YAW_LIMIT = 40.0, 0.75, math.radians(44.99)
+CATCH_ARM_OM, FOOT_YAW_LIMIT = 40.0, math.radians(44.99)
 _Z, _SIDES = np.array([0.0, 0.0, 1.0]), (("l", 1), ("r", -1))
 
 _clamp = lambda x, lo, hi: lo if x < lo else (hi if x > hi else x)
@@ -66,8 +66,8 @@ _LOW_GRIP = frozenset(("triple_threat", "pump_fake", "pass_handoff"))
 PUSH_OFF_T = 0.12   # s: stance-leg extension before a scripted one-foot takeoff
 TAKEOFF_SWING = 0.6   # at a one-foot takeoff the drive foot is this far through its swing (the takeoff foot late in stance)
 _SLIDE_MAX = 4.5   # m/s: above this, sideways travel blends from the slide step into a running step
-_CATCHUP = 1.8   # max step-rate boost when the trailing foot falls behind (lower values cut foot pops but shift chaotic
-                 # play outcomes enough to break seeded showcase tests; kept)
+_CATCHUP = 1.8
+FOOT_DRAG_LIMIT = 0.67   # fraction of leg length that triggers a recovery step
 _POCKET_IK = frozenset(("jump_shot", "set_shot", "free_throw"))
 _CATCH_IK = frozenset(("catch", "running_catch", "rebound"))
 _RECEIVING = _CATCH_IK | {"pickup"}
@@ -418,6 +418,9 @@ class Animator:
         self.crouch = self.lean = self.twist = self.head_yaw = self.head_pitch = 0.0
         self.side_lean = self.lat_acc = self.latf = self.backf = self._air_peak = self._land_h = self._mw = self._latdir = self._push_dz = self._push_comp = self._prev_air = 0.0
         self._to_plan = None
+        self._land_speed = 0.0
+        self._pivot = 0
+        self._dribble_flex = 0.
         self._last_settle_foot, self._settle_cooldown_t, self._accel_spd = -1, -math.inf, 0.0
         self._maw, self._was_air, self.fade_release_t, self._ball_new_t, self._land_t = 1.0, False, -math.inf, -9.0, -9.0
         self.pelvis_z, self.prev_vel, self.support_shift = body.hip_h, np.zeros(2), np.zeros(2)
@@ -608,6 +611,7 @@ class Animator:
             lean_t -= (0.20 * smooth((sr + 0.30) / 0.16) + 0.34 * smooth((sr - 0.18) / 0.17) * (1.0 - 0.51 * smooth((sr - 0.36) / 0.33))) * smooth((1.42 - sr) / 0.49)
 
         acc, self.prev_vel = (vel - self.prev_vel) / max(dt, 1e-6), vel.copy()
+        self._step_acc = np.clip(acc, -8., 8.) if not initial_pose else np.zeros(2)
         self._accel_spd = float(acc[0] * vel[0] + acc[1] * vel[1]) / max(speed, 1e-4) if speed > 1e-3 else 0.0
         if speed > 0.3:
             vdir = vel / speed
@@ -660,7 +664,15 @@ class Animator:
             along = float(acc[0] * vdir[0] + acc[1] * vdir[1])
             across = math.hypot(float(acc[0]) - along * float(vdir[0]), float(acc[1]) - along * float(vdir[1]))
             brake = max(brake, smooth((max(-along, 0.65 * across) - 1.0) / 6.0) * smooth(speed / 2.4))
-        a_s = min(dt * (10 + 10 * scoop), 1.0)
+        if act.catch_impact is not None:
+            contact, incoming = act.catch_impact
+            age = max(0., t - contact)
+            lean_t += 0.055 * float(incoming @ fwd) * (age / 0.08) * math.exp(1 - age / 0.08)
+        response = 10 + 10 * scoop
+        if act.name in ("defense", "deny"):
+            response *= self.vstyle["cadence_mul"]
+            crouch_t += 0.005 * self._noise(2, t) * (1 - smooth(speed / 1.5))
+        a_s = min(dt * response, 1.0)
         self.crouch = lerp(self.crouch, crouch_t + 0.027 * brake + 0.030 * abs(crossover) + run_crouch + self.style["crouch_bias"], a_s)
         lean_step = (lean_t + loco_lean + self.style["lean_bias"] - self.lean) * a_s
         self.lean += _clamp(lean_step, -3.0 * dt, 3.0 * dt) if (act.name == "pickup" or self.lean > 0.45) else lean_step
@@ -672,10 +684,12 @@ class Animator:
         if airborne:
             self._air_peak = max(self._air_peak, air) if self._was_air else air
         elif self._was_air:
-            self._land_t, self._land_h = t, self._air_peak
+            self._land_t, self._land_h, self._land_speed = t, self._air_peak, speed
         self._was_air = airborne
-        xl = (t - self._land_t) / 0.09
-        land_dip = 0.05 * min(self._land_h / 0.5, 1.5) * xl * math.exp(1 - xl) if 0 <= xl < 8 else 0.0
+        impact = min(math.sqrt(self._land_h / 0.5), 1.5)
+        carry = min(self._land_speed / 5.0, 1.0)
+        xl = (t - self._land_t) / (0.075 + 0.020 * impact + 0.020 * carry)
+        land_dip = (0.05 + 0.012 * carry) * impact * xl * math.exp(1 - xl) if 0 <= xl < 8 else 0.0
         return (air, airborne, hgt, ta, t_air, scoop, fwd_speed, lat_t, still, brake, a_s, land_dip, lib, mweights, v_walk, v_top)
 
     def _update_feet(self, t, dt, pos, vel, yaw, yaw_rate, speed, fwd, left, act, adef, tn, stance, controlled_steps, crossover, set_feet,
@@ -691,7 +705,11 @@ class Animator:
         duty = lerp(_pl_interp(speed, (1.2, 3.8, 5.5, 7.5), (0.62, 0.50, 0.45, 0.42)), 0.54, latf)
         if controlled_steps:
             duty, step_freq = max(duty, 0.51 + 0.05 * abs(crossover)), step_freq + 0.36 * smooth(speed / 4.0) + 0.30 * abs(crossover)
-        step_freq = max(step_freq, speed * duty / (lerp(0.64, 0.50, latf) * b.leg_len)) + latf * min(1.5, 0.35 * speed)
+        # Budget the planted half-stride from the available knee extension. A
+        # fixed fraction of leg length overstrides badly in an upright jog.
+        reach = b.leg_len * _clamp(math.sqrt(max(0.0, 2 * self.crouch + 0.045)), 0.40, 0.60)
+        reach *= 1 - 0.15 * latf
+        step_freq = max(step_freq, speed * duty / reach) + latf * min(1.5, 0.35 * speed)
         base_lift = _pl_interp(speed, (0.0, 2.0, 4.0, 6.0, 8.0), (0.05, 0.09, 0.16, 0.26, 0.34))
         lift_h = lerp(base_lift, min(base_lift, 0.07), latf) * (1.0 - 0.35 * backf)
         runf = _clamp((speed - 2.0) * 0.25, 0.0, 1.0) * (1.0 - latf) * (1.0 - backf)
@@ -704,9 +722,13 @@ class Animator:
                 if not foot["swing"] and local >= 1 - duty:
                     offset = foot["pos"][:2] - pos - (1 - 2 * i) * b.hip_half * left[:2]
                     along, cross = offset @ travel, travel[0] * offset[1] - travel[1] * offset[0]
-                    trail = math.sqrt(max((lerp(0.67, 0.60, latf) * b.leg_len) ** 2 - cross ** 2, 0))
+                    trail = math.sqrt(max((reach + 0.075) ** 2 - cross ** 2, 0))
                     step_freq = max(step_freq, min(_CATCHUP * nominal_freq, 2 * (1 - local) / max(dt, (along + trail) / speed)))
 
+        # Do not run through a full recovery swing in a handful of ticks
+        # while an initially upright runner is still loading the first step.
+        if controlled_steps and speed <= 4.0:
+            step_freq = min(step_freq, 7.5)
         stride_T = 2.0 / step_freq
         gathering = (adef.jump is not None and adef.stance == "one_foot" and not airborne
                      and act.t0 <= t < act.takeoff)
@@ -762,8 +784,18 @@ class Animator:
             self.phase = min(range(2), key=lambda i: float(self.feet[i]["pos"][:2] @ vel)) * 0.5
             for f in self.feet:
                 f["s"] = 0.0
+        pivot_step = None
         if need and not airborne:
             no_swing = not any(f["swing"] for f in self.feet)
+            if set_feet and speed < 0.35 and not gathering and act.name != "pump_fake":
+                # A stationary passer may step around the pivot without
+                # lifting it. Start before the turning hips cross the shoes.
+                turn = yaw + _clamp(yaw_rate * 0.15, -0.70, 0.70)
+                span = self.feet[0]["pos"][:2] - self.feet[1]["pos"][:2]
+                if no_swing and span @ (-math.sin(turn), math.cos(turn)) < 0.09:
+                    pivot_step = 1 - self._pivot
+                    self.phase = 0.5 * pivot_step
+                    settle_foot = None
             if settle_foot is not None and no_swing:
                 self.phase = settle_foot * 0.5
             if speed > 1.0 and lat_t > 0.5 and abs(yaw_rate) > 1.0 and no_swing:
@@ -772,11 +804,24 @@ class Animator:
                 if float(fd[0]) * (-math.sin(turn)) + float(fd[1]) * math.cos(turn) < 0.045 * H:
                     self.phase = int(float(vel[0] * left[0] + vel[1] * left[1]) < 0) * 0.5
             self.phase = (self.phase + dt / stride_T) % 1.0
-            if no_swing:
+            if not gathering:
                 for i, sgn in enumerate((1, -1)):
+                    if self.feet[i]["swing"]:
+                        continue
                     fp = self.feet[i]["pos"]
                     ox, oy = float(fp[0] - pos[0] - left[0] * sgn * b.hip_half), float(fp[1] - pos[1] - left[1] * sgn * b.hip_half)
-                    if (controlled_steps or ((i * 0.5 - self.phase) % 1.0) < dt / stride_T) and math.hypot(ox, oy) > 0.58 * b.leg_len and float(vel[0]) * ox + float(vel[1]) * oy < -0.4:
+                    trailing = float(vel[0]) * ox + float(vel[1]) * oy < -0.4
+                    limit = min(0.58, FOOT_DRAG_LIMIT) if controlled_steps else FOOT_DRAG_LIMIT
+                    distance = math.hypot(ox, oy)
+                    if trailing and distance > min(limit * b.leg_len, reach + 0.095):
+                        # Normally wait for the other shoe to pass mid-swing.
+                        # In a sprint across the hips that can exhaust the
+                        # stance leg first. Still give the shoe time to clear
+                        # the floor so the legs cannot swap every substep.
+                        other = self.feet[1 - i]
+                        if other["swing"] and other["s"] < 0.55:
+                            if t - other["lift_time"] < 0.03 or distance < 0.56 * b.leg_len:
+                                continue
                         self.phase = i * 0.5 + dt / stride_T
                         break
 
@@ -784,7 +829,8 @@ class Animator:
         if lib is not None:
             if need and not airborne:
                 adv = dt / stride_T
-                self.mocap_phase += adv + _clamp(((self.phase - (1.0 - duty)) - (self.mocap_phase + adv) + 0.5) % 1.0 - 0.5, -0.7 * adv, 0.7 * adv)
+                error = (self.phase - (1.0 - duty) - (self.mocap_phase + adv) + 0.5) % 1.0 - 0.5
+                self.mocap_phase += min(3.5 * dt, adv + _clamp(error, -0.7 * adv, 0.7 * adv))
             self._mw = lerp(self._mw, _clamp(speed / v_walk, 0.0, 1.0) if (need and not airborne) else 0.0, min(dt * 10, 1.0))
             if MOCAP_TRUNK:
                 mo = lib.sample(mweights, self.mocap_phase, self.loco_variants) - lib.sample_mean(mweights, self.loco_variants)
@@ -792,25 +838,27 @@ class Animator:
 
         for i, sgn in enumerate((1, -1)):
             f, local = self.feet[i], (self.phase - 0.5 * i) % 1.0
-            in_swing = need and not airborne and local < (1 - duty) and not (not f["swing"] and (local >= 0.5 or (settle and self.feet[1 - i]["swing"]) or (set_feet and speed < 0.35 and not gathering)))
+            f["just_planted"] = False
+            locked = set_feet and speed < 0.35 and not gathering and i != pivot_step
+            in_swing = need and not airborne and local < (1 - duty) and not (not f["swing"] and (local >= 0.5 or (settle and self.feet[1 - i]["swing"]) or locked))
             if in_swing and not f["swing"]:
-                f.update(swing=True, start=f["pos"].copy(), syaw=f["yaw"], l0=f["lift"], s=0.0)
+                f.update(swing=True, lift_time=t, start=f["pos"].copy(), syaw=f["yaw"], l0=f["lift"], s=0.0)
             if f["swing"] and not airborne:
                 s = min(local / max(1 - duty, 1e-3), 1.0) if in_swing else 1.0
-                rem, stance_lead = (1 - s) * swing_T, min(duty * stride_T * 0.5, lerp(0.64, 0.50, latf) * b.leg_len / max(speed, 1e-6))
+                rem, stance_lead = (1 - s) * swing_T, min(duty * stride_T * 0.5, reach / max(speed, 1e-6))
                 plant_yaw = yaw + _clamp(yaw_rate * rem, -0.7, 0.7)
                 plant_left = np.array([-math.sin(plant_yaw), math.cos(plant_yaw), 0.0])
                 tgt = (np.array([pos[0], pos[1], b.ankle_h]) + np.array([vel[0], vel[1], 0.0]) * (rem + stance_lead * (1.0 - 0.2 * latf - 0.3 * brake))
                        + plant_left * self._neutral_offset(stance, sgn, speed)
                        + (sgn * stagger * np.array([plant_left[1], -plant_left[0], 0.0]) if stagger else 0.0))
+                tgt[:2] += 0.5 * self._step_acc * min(rem + stance_lead, 0.14) ** 2 * smooth(speed / 1.5)
                 if f.get("s", 0) > 0.74 and s >= f["s"] and "tgt" in f:
                     tgt, plant_yaw = f["tgt"], f["plant_yaw"]
-                f["plant_yaw"], turning = plant_yaw, abs(yaw_rate) > 1.0
-                if max(lat_t, latf) > 0.3 or controlled_steps or turning:
-                    of = self.feet[1 - i]
-                    other = of.get("tgt", of["pos"]) if of["swing"] else of["pos"]
-                    if (d_lat := sgn * float((tgt[0] - other[0]) * plant_left[0] + (tgt[1] - other[1]) * plant_left[1])) < 0.075 * H:
-                        tgt = tgt + plant_left * sgn * (0.075 * H - d_lat)
+                f["plant_yaw"] = plant_yaw
+                of = self.feet[1 - i]
+                other = of.get("tgt", of["pos"]) if of["swing"] else of["pos"]
+                if (d_lat := sgn * float((tgt - other) @ plant_left)) < 0.075 * H:
+                    tgt = tgt + plant_left * sgn * (0.075 * H - d_lat)
                 f["tgt"], move_yaw, l0 = tgt, plant_yaw + sgn * 0.12, f.get("l0", 0.0)
                 d_sw = math.hypot(float(tgt[0] - f["start"][0]), float(tgt[1] - f["start"][1]))
                 sw_scale = _clamp(d_sw / 0.38, 0.15, 1.0) if speed < 1.2 else 1.0
@@ -828,9 +876,8 @@ class Animator:
                     f["lift"] = (m_p * lift_scale + (l0 - lib.swing(mweights, 0.0, self.loco_variants)[2] * lift_scale) * (1.0 - smooth(s / 0.25))
                                  + (strike * lift_scale - lib.swing(mweights, 1.0, self.loco_variants)[2] * lift_scale) * smooth((s - 0.7) / 0.3))
                 p = f["start"] + (tgt - f["start"]) * ss
-                if max(latf, lat_t) > 0.5 or controlled_steps or turning:
-                    other = self.feet[1 - i]["pos"]
-                    p[:2] += left[:2] * (sgn * max(0.0, 0.065 * H - sgn * float((p[0] - other[0]) * left[0] + (p[1] - other[1]) * left[1])) * smooth(s / 0.20))
+                width = sgn * float((p - of["pos"]) @ left)
+                p[:2] += left[:2] * (sgn * max(0.0, 0.065 * H - width) * smooth(s / 0.20))
                 if controlled_steps:
                     pz_sw = b.ankle_h + (pz_sw - b.ankle_h) * (0.82 - 0.22 * abs(crossover))
                 p[2] = b.ankle_h + (pz_sw - b.ankle_h) * lerp(1.0, smooth((1.0 - s) / 0.28), runf)
@@ -848,6 +895,7 @@ class Animator:
                 f["pos"], f["s"], f["yaw"] = p, s, nyaw
                 if s >= 1.0 or not in_swing:
                     f["swing"], f["pos"][2], f["strike"] = False, b.ankle_h, f["lift"]
+                    f["just_planted"] = True
                     if settle:
                         self._last_settle_foot, self._settle_cooldown_t = i, t + 0.40
             elif need and not airborne:
@@ -896,14 +944,6 @@ class Animator:
             for f in self.feet:
                 if f.get("air"):
                     f["pos"][2], f["air"] = b.ankle_h, False
-            if FOOT_DRAG_LIMIT:
-                lim = FOOT_DRAG_LIMIT * b.leg_len
-                for i, sgn in enumerate((1, -1)):
-                    f = self.feet[i]
-                    hx, hy = float(pos[0] + left[0] * sgn * b.hip_half), float(pos[1] + left[1] * sgn * b.hip_half)
-                    dvx, dvy = float(f["pos"][0]) - hx, float(f["pos"][1]) - hy
-                    if (dn := math.hypot(dvx, dvy)) > lim:
-                        f["pos"][0], f["pos"][1] = hx + dvx * (lim / dn), hy + dvy * (lim / dn)
 
         breath = math.sin(2 * math.pi * self.breath_f * t + self._np[1][0])
         stand_ext = lerp(0.985, 0.996, smooth((1.5 - speed) / 0.9)) if (act.name in ("idle", "ready") and not airborne) else 0.985
@@ -911,14 +951,19 @@ class Animator:
         bob = (float(mo[_mocap.CH["bob"]]) * b.leg_len * self._mw * self.mstyle["bob"] * (1.0 - 0.5 * _clamp((speed - v_top) / 2.5, 0.0, 1.0)) if mo is not None
                else (-0.018 * min(speed, 7) / 7 * 2 * (0.5 + 0.5 * math.cos(4 * math.pi * self.phase)) if need and not airborne else 0.0))
         pz = max(base_h + bob + air, 0.62) if act.name == "pickup" else base_h + bob + air
-        # scripted one-foot jumps: the stance leg extends through the push-off (knee ~15-20 deg at toe-off, as in
-        # Studio33 layups) instead of leaving the floor from the crouch (~55 deg); the extra height eases out by the
-        # apex, so jump height and landing are unchanged. The leg-reach cap below limits the extension.
-        pushing = adef.jump is not None and adef.stance == "one_foot" and not airborne and \
-            act.takeoff - PUSH_OFF_T <= t <= act.takeoff + 0.02
+        # Extend through the last planted frame, then fold the knees as the
+        # airborne pose takes over. Leave the ballistic apex and release alone.
+        push_time = PUSH_OFF_T if adef.stance == "one_foot" else 0.16
+        pushing = adef.jump is not None and not airborne and act.takeoff - push_time <= t <= act.takeoff + 0.02
         pz_pre, self._push_comp = pz, 0.0
         if pushing:
-            pz += self.crouch * H * smooth((t - (act.takeoff - PUSH_OFF_T)) / PUSH_OFF_T)
+            push = smooth((t - act.takeoff + push_time) / push_time)
+            pz += self.crouch * H * push
+            if adef.stance != "one_foot":
+                for foot in self.feet:
+                    if not foot["swing"]:
+                        foot["lift"] = max(foot["lift"], 0.18 * push * push)
+                pz += 0.032 * push * push
         elif airborne and self.flight is act:
             off = self._push_dz * (1.0 - smooth(ta / (0.5 * t_air)))
             pz += off
@@ -934,6 +979,8 @@ class Animator:
                 load[:] = _clamp(float(support["pos"][0] - pos[0]), -0.18, 0.18) * mul, _clamp(float(support["pos"][1] - pos[1]), -0.18, 0.18) * mul
         if act.name == "ready":
             load += left[:2] * (0.012 * H * still * self._noise(0, t) + self.vstyle["hip_shift"] * H * still * 0.5)
+        elif act.name in ("defense", "deny") and not airborne:
+            load += left[:2] * still * H * (0.012 * self._noise(0, t) + 0.002 * self.lat_acc)
         elif act.name == "idle" and not airborne and speed < 0.35:
             load += left[:2] * (self.vstyle["hip_shift"] * H * smooth((0.35 - speed) / 0.25))
         self.support_shift += (load - self.support_shift) * min(1.0, 12 * dt)
@@ -941,10 +988,18 @@ class Animator:
         if not airborne:
             maxlen_sq = (b.leg_len * stand_ext) ** 2
             for i, sgn in enumerate((1, -1)):
-                fp = self.feet[i]["pos"]
-                rem_sq = maxlen_sq - ((float(fp[0]) - float(hip_center[0] + left[0] * sgn * b.hip_half)) ** 2
-                                      + (float(fp[1]) - float(hip_center[1] + left[1] * sgn * b.hip_half)) ** 2)
-                pz = min(pz, float(self._ankle_out(self.feet[i])[2]) + math.sqrt(rem_sq if rem_sq > 0.04 else 0.04))
+                foot = self.feet[i]
+                ankle = self._foot_pose(foot)
+                delta = ankle[:2] - (hip_center + left[:2] * sgn * b.hip_half)
+                dist = _norm2(delta)
+                # Shorten the free leg's reach before it can pull the whole
+                # torso down. Once the sole is loaded, keep its pivot fixed.
+                if foot["swing"] or foot.get("just_planted"):
+                    limit = math.sqrt(max(0.04, maxlen_sq - max(0., pz - ankle[2] - 0.015) ** 2))
+                    if dist > limit:
+                        foot["pos"][:2] -= delta * (1.0 - limit / dist)
+                        dist = limit
+                pz = min(pz, ankle[2] + math.sqrt(max(0.04, maxlen_sq - dist * dist)))
             self._push_dz = max(pz - pz_pre, 0.0) if pushing else 0.0
         seated = smooth(tn / 0.34) * (1 - smooth((tn - 0.58) / 0.42)) if act.name == "charge_fall" else 0.0
         self._prev_pos, self._prev_air = np.array([pos[0], pos[1]], float), air
@@ -953,6 +1008,9 @@ class Animator:
     def _update_arms(self, t, dt, pos, vel, yaw, R, fwd, left, root, act, adef, tn, k0, k1, w, kv,
                      mirror, speed, fwd_speed, still, scoop, stride_T, need, ball_world, neighbors, lib):
         b, H, ball, out_ball = self.b, self.b.height, None, None
+        previous = self._bw_prev
+        if ball_world is None:
+            self._dribble_flex = 0.
         bspec, b0, b1, aim = kv("ball", None), k0.get("ball"), k1.get("ball"), act.aim
         if act.name == "running_catch" and aim is not None and tn < adef.catch:
             rem = max(0., (adef.catch - tn) * adef.duration / act.speed - dt)
@@ -987,7 +1045,7 @@ class Animator:
                 self._ball_new_t = t
             ball = root + R @ self.bli.step(R.T @ (ball - root), t, dt, prior=prior, thr=0.10, maxd=1.2, deadline=deadline)
         if ball_world is not None:
-            self._bw_prev = (t, R.T @ (np.asarray(ball_world, float) - root), "l" if mirror else "r", 0.12 + 0.10 * min(1., speed / 5))
+            self._bw_prev = (t, R.T @ (np.asarray(ball_world, float) - root), "l" if mirror else "r", 0.12 + 0.14 * min(1., speed / 5))
         holding = adef.holds_ball[0] <= tn < adef.holds_ball[1] or (adef.loop and adef.holds_ball[1] > 0)
         if holding and ball is not None:
             out_ball = ball
@@ -1053,7 +1111,12 @@ class Animator:
                     dz = bw[2] + r_ball - rest_z
                     hz = rest_z + (max(dz, 0) if abs(dz) >= band else (dz + band) ** 2 / (4 * band))
                     xy = lerp(pos[:2] + 0.26 * fwd[:2] + sgn * 0.21 * left[:2], bw[:2], smooth((bw[2] / H - 0.20) / ((0.32 if low_drib else 0.47) - 0.20)))
-                    hand_dirs[side] = unit(fwd - _Z * 0.42)
+                    # Flex on the downward push and open the wrist again for
+                    # the returning ball. The palm stays on its contact path.
+                    descending = previous is not None and t - previous[0] < 1.5 * dt and bw[2] - root[2] < previous[1][2]
+                    follow = smooth((0.47 - bw[2] / H) / 0.16) if descending else 0.
+                    self._dribble_flex = lerp(self._dribble_flex, follow, min(1., dt * 18))
+                    hand_dirs[side] = unit(fwd - _Z * (0.42 + 0.44 * self._dribble_flex))
                     wrists[side] = np.r_[xy, hz] - hand_dirs[side] * b.hand
                 elif spec == "aim" and act.aim is not None:
                     wrists[side], hand_dirs[side] = aim - fwd * 0.05 + left * sgn * 0.08, unit(aim - root)

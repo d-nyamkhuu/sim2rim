@@ -6,6 +6,48 @@ or external data. Scripts that compare against Studio33 reference clips (`adopt_
 `movefigs.py`, `rom_check.py build`, `biped_to_joints.py`, `s33_dump_bones.py`) require a locally provided
 Studio33 `.unitypackage` outside git (`out/` and `*.unitypackage` are gitignored).
 
+## Posed player audit
+
+Run the 38 additional screens on a player from a recording with the exported body of your choice.
+From the repository root, set `BODY` to a human NPZ and `CLIP` to the recording's ground truth NPZ.
+Use a fresh output directory.
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/audit_clip.py -- \
+  "$CLIP" "$BODY" --player 0 --output out/pose-review
+```
+
+The default court is NBA. Use `--court fiba` for FIBA geometry. For a single isolated action
+with placeholder coordinates when the player releases the ball, add `--isolated`.
+The audit reconstructs the player's rig, runs the arm and hand solver, poses a standard uniform and
+seats the shoes. It leaves simulation inputs and animations unchanged.
+
+For repeated reviews, add `--cache out/pose-cache` and give each report its own
+`--output` directory. A cache hit reuses the player's measurements and seated
+body geometry. The audit always recomputes contact against the current neighbours
+in recordings. Changing the measured pose, ball, timing, body file, court or solver
+invalidates the entry. Omit `--cache` to force a fresh solve. The cache is disposable.
+
+For a large update, check a small set of varied bodies and known difficult clips
+first. Review the worst estimated contacts on the rendered meshes separately from
+the original motion checks. After these pass, reuse unchanged tracks and verify a
+sample against fresh solves before combining the full report. A change to just the
+report thresholds needs only the saved raw measurements.
+
+* Start with `results/extended_summary.csv` for rule descriptions, limits, units and worst examples.
+  `extended_frames.csv` identifies affected frames and sides. Indices are zero-based. An interval
+  belongs to its ending frame. A strict exceedance triggers a flag. Ineligible samples are NaN.
+* The ten groups cover elbow and wrist mechanics, fingers, palms away from contact, body collisions,
+  transitions, shoulders, balance, planted feet and between-frame contact. Group totals count a
+  player frame once, including when both hands or several rules flag it.
+* The uniform check tests hand polygons against fitted shells without cosmetic cloth folds.
+  Body contact uses sphere chains and recorded neighbour skeletons. Balance uses a mass estimate
+  during quiet stance. Sweeps approximate relative motion between samples, using seven subdivisions
+  for hand versus rim. Confirm candidates on evaluated meshes and interpolated poses in Blender.
+* To regenerate reports from the saved measurements run
+  `python -m tools.realism.audit_report out/pose-review`. Add `--cuda` with PyTorch installed
+  to compare GPU and CPU counts per body, track and rule. See `audit_report.py` for the archive format.
+
 ## The loop
 
 1. **Score every move**: `python tools/realism/scorecard.py [--compare old.json]` (~95 s, 124 sims, ~50 actions).

@@ -534,6 +534,535 @@ class CloseupGeometryTests(unittest.TestCase):
             np.testing.assert_allclose(sol["thigh_"+side][2], sol["calf_"+side][1])
             np.testing.assert_allclose(sol["calf_"+side][2], sol["foot_"+side][1])
 
+    def test_grip_tangent_preserves_finger_distances_and_free_hand(self):
+        # The ball is above the wrist, with an initial 70 degree sideways
+        # bend. Swivelling around the ball ray can relieve that bend.
+        wrist = np.zeros((2, 3))
+        elbow = np.tile([0., -0.30, 0.], (2, 1))
+        shoulder = elbow + [0.02, -0.30, 0.]
+        toward = np.tile([0., 0., 1.], (2, 1))
+        R = rig_pose._axis_rotation(toward, np.full(2, np.radians(70.)))
+        forward = np.array([0., 1., 0.])
+        axes = (toward[0], np.array([1., 0., 0.]))
+        fingers = np.array([[0.02, 0.16, 0.03], [-0.03, 0.14, 0.02], [0.04, 0.07, 0.05]])
+        for side in ("l", "r"):
+            sol = {"upperarm_" + side: (R, shoulder, elbow), "lowerarm_" + side: (R, elbow, wrist)}
+            grip = rig_pose._grip_tangent(R, toward, np.array([1., 0.]), sol, side, forward, axes)
+            np.testing.assert_array_equal(grip[1], R[1])
+            self.assertGreater(grip[0, 1, 1], np.cos(np.radians(35.)))
+            def distances(rotation):
+                return np.linalg.norm(fingers @ rotation.T - 0.15 * toward[0], axis=1)
+            np.testing.assert_allclose(distances(grip[0]), distances(R[0]))
+
+    def test_free_fingers_withdraw_from_metal_without_pulling_a_grip_or_crossing_a_cut(self):
+        court = get_court("nba")
+        ring = court.rim_radius + court.rim_tube
+        origin = court.rim_center(-1)
+        wrist = np.tile(origin + [ring + 0.08, 0., 0.], (4, 1))
+        wrist[0, 0] += 0.05
+        rot = np.tile(np.eye(3), (4, 1, 1))
+        finger = np.array([-0.08, 0., 0.])
+        sol, rest = {}, {}
+        for side in "lr":
+            shoulder = wrist + [0.05, 0., -0.5]
+            elbow = wrist + [0.18, 0., -0.26]
+            sol["upperarm_" + side] = rot, shoulder, elbow
+            sol["lowerarm_" + side] = rot, elbow, wrist
+            sol["hand_" + side] = rot, wrist, wrist + finger
+            rest["hand_" + side] = np.eye(3), np.zeros(3), 0.08
+        mesh = np.tile(finger, (2, 1)), ["hand_l", "hand_r"], np.arange(2), np.arange(2), np.ones(2)
+        ball = np.zeros_like(wrist)
+        ball[2] = wrist[2] + finger - [court.ball_radius, 0., 0.]
+        rig_pose._clear_hand_rims(sol, rest, {}, {}, mesh, court, ball, [False, True, False, False], 30)
+        for side in "lr":
+            moved = sol["hand_" + side][1]
+            np.testing.assert_array_equal(moved[[0, 2]], wrist[[0, 2]])
+            self.assertTrue(np.all(moved[[1, 3], 0] > wrist[[1, 3], 0] + court.rim_tube))
+
+    def test_grip_at_full_extension_preserves_arm_lengths_and_proper_rotations(self):
+        shoulder, elbow, wrist = np.array([[0., 0., 0.], [0., 0.31, 0.], [0., 0.6, 0.]])
+        targets = np.array([[0., 0.55, 0.], [0.5, 0.7, 0.], [0., 0., 0.]])
+        el, wr = rig_pose._grip_ik(shoulder, elbow, wrist, targets)
+        np.testing.assert_allclose(np.linalg.norm(el - shoulder, axis=1), 0.31)
+        np.testing.assert_allclose(np.linalg.norm(wr - el, axis=1), 0.29)
+        forward, palm = np.eye(3)[1:]
+        options = rig_pose._grip_candidates(np.eye(3)[None], forward[None], forward, palm, 0.12, np.array([0.22]))
+        np.testing.assert_allclose(np.linalg.det(options), 1.)
+
+    def test_grip_path_spreads_a_fast_turn_only_within_a_continuous_hold(self):
+        # Both middle grips fit the ball. The slightly cheaper one puts
+        # the entire turn on the first edge, which is fine only at a cut.
+        for fps in (24, 30, 60):
+            with self.subTest(fps=fps):
+                step = np.radians(1050 / fps)
+                angles = step * np.array([0., 0., 1., 0.5, 1., 1.])
+                choices = rig_pose._axis_rotation(np.tile([0., 1., 0.], (6, 1)), angles).reshape(3, 2, 3, 3)
+                offset = np.zeros((3, 2, 6))
+                cost = np.array([[0., 0.], [0., 0.5], [0., 0.]])
+                for segment, expected in (([0, 0, 0], 1), ([0, 1, 1], 0)):
+                    _, path = rig_pose._grip_path(choices, choices[..., 1], offset, cost.copy(), segment, fps)
+                    self.assertEqual(path[1], expected)
+
+    def test_grip_path_avoids_sudden_wrist_bend_even_if_the_hand_is_stationary(self):
+        choices = np.tile(np.eye(3), (3, 2, 1, 1))
+        angles = np.radians([0., 0., 65., 32.5, 65., 65.])
+        forearm = np.stack([np.sin(angles), np.cos(angles), np.zeros(6)], axis=1).reshape(3, 2, 3)
+        cost = np.array([[0., 0.], [0., 0.5], [0., 0.]])
+        _, path = rig_pose._grip_path(choices, forearm, np.zeros((3, 2, 6)), cost, [0, 0, 0], 24)
+        self.assertEqual(path[1], 1)
+
+    def test_repeated_dribble_contacts_keep_fingers_seated_without_a_wrist_snap(self):
+        result = simulate(start="jump_ball", duration=5, fps=24, seed=34)
+        for model in ("v5x_m_african_mu55_w40_h75_a50", "v5x_f_african_mu55_w40_h100_a50"):
+            with self.subTest(model=model):
+                sol, rest, bones, curves, mesh, ball, radius, held = self.posed_hands(result, 5, 24, model)
+                hand, wrist, _ = sol["hand_r"]
+                forearm = sol["lowerarm_r"][0]
+                relative = forearm.transpose(0, 2, 1) @ hand
+                self.assert_turn_below(hand[57:92], 45)
+                self.assert_turn_below(relative[57:92], 60)
+                idx = np.array([60, 61, 71, 72, 87, 88])
+                for t in idx[1::2]:
+                    self.assert_turn_below(relative[t-1:t+1], 45)
+                self.assertTrue(held[idx].all())
+                transforms = rig_pose._hand_transforms(hand, rest, "r", bones, curves, idx)
+                skin = rig_pose._skin(mesh, transforms) + wrist[idx, None]
+                gap = np.linalg.norm(skin - ball[idx, None], axis=2).min(1) - radius
+                self.assertLess(np.abs(gap).max(), 0.005)
+
+    def test_shared_grips_clear_both_hands_and_use_the_finger_pads(self):
+        from scipy.spatial import cKDTree
+
+        # A hand can clear the ball and still intersect the opposite palm
+        # or balance on the thumb with the other fingers curled underneath.
+        for start, seed, model, first, last in (
+            ("outlet_break", 17, "v5x_f_african_mu90_w72_h100_a50", 62, 68),
+            ("buzzer_beater", 44, "v4x_m_mixed_mu85_w45_h100_a50", 13, 22),
+        ):
+            with self.subTest(start=start):
+                result = simulate(start=start, duration=5, fps=24, seed=seed)
+                sol, rest, bones, curves, mesh, ball, radius, held = self.posed_hands(result, 0, 24, model)
+                idx = np.arange(first, last + 1)
+                hands = []
+                for side in "lr":
+                    R, w, _ = sol["hand_" + side]
+                    tf = rig_pose._hand_transforms(R, rest, side, bones, curves, idx)
+                    skin = rig_pose._skin(mesh, tf) + w[idx, None]
+                    hands.append(skin)
+                    gap = np.linalg.norm(skin - ball[idx, None], axis=2).min(1) - radius
+                    self.assertGreaterEqual(gap.min(), 0.)
+                    self.assertLess(gap.max(), 0.015)
+                    thumb, index, middle = [
+                        rig_pose._skin(mesh, {k: v for k, v in tf.items() if k.startswith(digit + "_")})
+                        for digit in ("thumb", "index", "middle")
+                    ]
+                    for a, b in zip(thumb, index):
+                        self.assertGreater(cKDTree(a).query(b)[0].min(), 0.004)
+                    if start == "outlet_break" and side == "r":
+                        pads = np.concatenate((index, middle), axis=1) + w[idx, None]
+                        self.assertLess(np.linalg.norm(pads - ball[idx, None], axis=2).min(1).max(), radius + 0.015)
+                        self.assert_turn_below(sol["lowerarm_r"][0][37:45], 60)
+                        self.assert_turn_below(R[60:80], 45)
+                for left, right in zip(*hands):
+                    self.assertGreater(cKDTree(left).query(right)[0].min(), 0.005)
+
+    def test_fingertip_clearance_preserves_the_planned_wrist_turn(self):
+        result = simulate(start="transition", duration=5, fps=24, seed=36)
+        for model in ("v5n_m_african_mu55_w45_h100_a50", "v4x_m_caucasian_mu60_w60_h100_a50"):
+            with self.subTest(model=model):
+                sol, rest, bones, curves, mesh, ball, radius, held = self.posed_hands(result, 0, 24, model)
+                R, w, _ = sol["hand_r"]
+                idx = np.arange(72, 79)
+                self.assertTrue(held[idx].all())
+                self.assert_turn_below(R[idx], 45)
+                tf = rig_pose._hand_transforms(R, rest, "r", bones, curves, idx)
+                skin = rig_pose._skin(mesh, tf) + w[idx, None]
+                gap = np.linalg.norm(skin - ball[idx, None], axis=2).min(1) - radius
+                self.assertGreaterEqual(gap.min(), 0.)
+                self.assertLess(gap.max(), 0.005)
+
+    def test_returning_dribble_prepares_the_palm_before_contact(self):
+        for start, seed, pid, side, frame in (("jump_ball", 34, 5, "r", 102), ("zone_offense", 66, 1, "r", 47),
+                                              ("pnr", 60, 0, "l", 91)):
+            with self.subTest(start=start):
+                result = simulate(start=start, duration=5, fps=24, seed=seed)
+                sol, rest, bones, curves, mesh, ball, radius, _ = self.posed_hands(
+                    result, pid, 24, "v2_m_caucasian_mu50_w55_h60")
+                name = "hand_" + side
+                rotation, wrist, _ = sol[name]
+                forward = rig_pose._nrm(bones["middle_01_" + side].head_local - rest[name][1])
+                across = bones["index_01_" + side].head_local - bones["pinky_01_" + side].head_local
+                normal = (1 if side == "l" else -1) * rig_pose._nrm(np.cross(forward, across))
+                delta = rotation[frame] @ rest[name][0].T
+                ray = rig_pose._nrm(ball[frame] - wrist[frame] - delta @ forward * 0.07)
+                self.assertGreater(ray @ (delta @ normal), 0.5)
+                idx = np.array([frame, frame + 1])
+                tf = rig_pose._hand_transforms(rotation, rest, side, bones, curves, idx)
+                gap = np.linalg.norm(rig_pose._skin(mesh, tf) + wrist[idx, None] - ball[idx, None], axis=2).min(1) - radius
+                self.assertGreater(gap[0], 0.)
+                self.assertAlmostEqual(gap[1], 0., delta=0.01)
+                self.assert_turn_below(rotation[frame - 2:frame + 3], 45)
+
+    def test_hands_stay_apart_on_the_way_into_a_catch(self):
+        result = simulate(start="fullcourt_press", duration=5, fps=30, seed=67)
+        sol, rest, bones, curves, mesh, ball, radius, held = self.posed_hands(
+            result, 6, 30, "v5x_m_african_mu55_w40_h75_a50")
+        first = np.flatnonzero(held)[0]
+        idx = np.arange(first - 3, first + 1)
+        lateral = rig_pose._nrm(sol["upperarm_l"][1] - sol["upperarm_r"][1])
+        gap = np.zeros(3)
+        for side, sign in (("l", 1), ("r", -1)):
+            hand, wrist, _ = sol["hand_" + side]
+            self.assert_turn_below(hand[first - 4:first + 3], 45)
+            transforms = rig_pose._hand_transforms(hand, rest, side, bones, curves, idx)
+            skin = rig_pose._skin(mesh, transforms) + wrist[idx, None]
+            gap += (sign * np.sum(skin[:-1] * lateral[idx[:-1], None], axis=2)).min(axis=1)
+            self.assertAlmostEqual(np.linalg.norm(skin[-1] - ball[first], axis=1).min(), radius, delta=0.005)
+        self.assertGreater(gap.min(), 0.005)
+
+    def test_high_two_hand_grip_keeps_both_palms_inward_through_gather(self):
+        result = simulate(start="outlet_break", duration=4.5, fps=24, seed=17)
+        event = next(e for e in result["events"] if e["type"] == "catch")
+        self.assert_grip(result, event["player"], event["frame"], 10, 24)
+
+    def test_both_palms_and_smoothed_fingers_track_shooting_grips(self):
+        for start, seed, t in (("free_throw", 37, 82), ("pump_fake_drive", 57, 12)):
+            with self.subTest(start=start):
+                result = simulate(start=start, duration=5, fps=30, seed=seed)
+                self.assert_grip(result, result["frames"][t]["ball_holder"], t, 9, 30)
+
+    def test_roll_correction_damps_alternating_twist_without_crossing_a_cut(self):
+        # Four corrections (world and local, before and after) can coincide
+        # at one frame. Overcorrection used to amplify the next reversal.
+        axis = np.tile([0., 1., 0.], (19, 1))
+        angles = np.radians([70., -70.] * 9 + [165.])
+        forearm = rig_pose._axis_rotation(axis, angles)
+        hand = np.tile(np.eye(3), (len(axis), 1, 1))
+        solved = rig_pose._share_roll(hand, forearm.copy(), axis, np.arange(18) < 17, np.radians(27))
+        self.assert_turn_below(solved[:-1], 35)
+        np.testing.assert_array_equal(solved[-1], forearm[-1])
+        np.testing.assert_allclose(solved[:, :, 1], axis, atol=1e-10)
+
+    def test_wrist_travel_shares_braking_without_crossing_a_cut(self):
+        wrist = np.zeros((7, 3))
+        wrist[2, 0] = 0.42
+        wrist[5:] = 3.
+        mobility = np.ones(7)
+        mobility[2] = 0.08
+        for _ in range(18):
+            rig_pose._ease_displacement(wrist, np.arange(6) != 4, mobility, 30)
+        self.assertLess(np.abs(np.diff(wrist[:5], axis=0)).max() * 30, 10.)
+        self.assertLess(np.abs(np.diff(wrist[:5], n=2, axis=0)).max() * 30, 8.)
+        self.assertGreater(wrist[2, 0], 0.32)
+        np.testing.assert_array_equal(wrist[5:], 3.)
+
+    def test_free_fingers_clear_the_ball_during_a_pickup_and_swat(self):
+        for start, seed, fps, pid, model, frames in (
+            ("euro_step", 56, 24, 4, "v4n_m_caucasian_mu60_w55_h60_a62", [78, 79, 81, 82, 83]),
+            ("goaltending", 47, 30, 3, "v2_f_african_mu60_w45_h100", [78, 79, 84]),
+        ):
+            with self.subTest(start=start):
+                result = simulate(start=start, seed=seed, duration=5, fps=fps)
+                sol, rest, bones, curves, mesh, ball, radius, _ = self.posed_hands(result, pid, fps, model)
+                idx = np.array(frames)
+                for side in "lr":
+                    name = "hand_" + side
+                    rot, wrist, _ = sol[name]
+                    tf = rig_pose._hand_transforms(rot, rest, side, bones, curves, idx)
+                    skin = rig_pose._skin(mesh, tf) + wrist[idx, None]
+                    gap = np.linalg.norm(skin - ball[idx, None], axis=2).min(1) - radius
+                    self.assertGreater(gap.min(), 0.)
+                    if side == "l":
+                        self.assertLess(gap[frames.index(82 if start == "euro_step" else 79)], 0.01)
+                    forward = rig_pose._nrm(bones["middle_01_" + side].head_local - rest[name][1])
+                    across = bones["index_01_" + side].head_local - bones["pinky_01_" + side].head_local
+                    palm = (1 if side == "l" else -1) * rig_pose._nrm(np.cross(forward, across))
+                    delta = tf[name][0]
+                    ray = rig_pose._nrm(ball[idx] - wrist[idx] - delta @ forward * 0.07)
+                    facing = np.sum((delta @ palm) * ray, axis=1)
+                    self.assertTrue(np.all(facing[gap < 0.03] > 0.5))
+
+    def test_clap_and_running_catch_keep_opposing_fingers_apart(self):
+        from scipy.spatial import cKDTree
+
+        height, fps = 1.94, 30
+        for action in ("clap", "running_catch"):
+            with self.subTest(action=action):
+                body = Body(height)
+                animator = Animator(body, np.random.default_rng(502 + list(A).index(action)))
+                state, frames = ActionState(action), []
+                for i in range(round(A[action].duration * fps) + 1):
+                    for sub in range(2):
+                        joints, ball, _ = animator.update((i + 0.5 * sub) / fps, 0.5 / fps, np.zeros(2),
+                                                           np.zeros(2), 0., state)
+                    frames.append(dict(joints=joints[None], ball_pos=ball if ball is not None else [8., 4., 1.],
+                                       ball_holder=0 if ball is not None else -1, cut=i == 0))
+                events = []
+                if A[action].catch is not None:
+                    events.append(dict(type="catch", frame=round(A[action].catch * A[action].duration * fps), player=0))
+                result = dict(frames=frames, events=events, game=SimpleNamespace(people=[SimpleNamespace(body=body)]))
+                sol, rest, bones, curves, mesh, *_ = self.posed_hands(result, 0, fps, "v2_f_african_mu60_w45_h100")
+                surfaces = []
+                idx = np.array([6, 7, 8, 18, 19, 20] if action == "clap" else [9, 10, 11])
+                lateral = rig_pose._nrm(sol["upperarm_l"][1] - sol["upperarm_r"][1])
+                ahead = np.cross(lateral, [0., 0., 1.])
+                for side, sign in (("l", 1), ("r", -1)):
+                    name = "hand_" + side
+                    rotation, wrist, _ = sol[name]
+                    _, shoulder, elbow = sol["upperarm_" + side]
+                    tf = rig_pose._hand_transforms(rotation, rest, side, bones, curves, np.arange(len(wrist)))
+                    surfaces.append(rig_pose._skin(mesh, tf) + wrist[:, None])
+                    # A smooth, collision-free pose can still lead with both
+                    # elbows or present the edges of the fingers to one another.
+                    forward = rig_pose._nrm(bones["middle_01_" + side].head_local - rest[name][1])
+                    across = bones["index_01_" + side].head_local - bones["pinky_01_" + side].head_local
+                    palm = sign * rig_pose._nrm(np.cross(forward, across))
+                    delta = tf[name][0][idx]
+                    self.assertGreater(np.sum(delta @ palm * (-sign * lateral[idx]), axis=1).min(), 0.9)
+                    self.assertGreater(np.sum(delta @ forward * ahead[idx], axis=1).min(), 0.65)
+                    self.assertGreater((shoulder[idx, 2] - elbow[idx, 2]).min(), 0.15)
+                    self.assertGreater(np.sum((wrist - elbow)[idx] * ahead[idx], axis=1).min(), 0.1)
+                    forearm = rig_pose._nrm(wrist[idx] - elbow[idx])
+                    self.assertGreater(np.sum(delta @ forward * forearm, axis=1).min(), np.cos(np.radians(45)))
+                gaps = np.array([cKDTree(a).query(b)[0].min() for a, b in zip(*surfaces)])
+                self.assertGreater(gaps.min(), 0.001)
+                if action == "clap":
+                    self.assertLess(gaps[idx].max(), 0.01)
+                    width = np.sum((sol["hand_l"][1] - sol["hand_r"][1]) * lateral, axis=1)
+                    self.assertGreater(width[idx].min(), 0.04)
+                    self.assertLess(width[idx].max(), 0.09)
+                    self.assertGreater(width[12], 0.18)
+
+    def test_guide_hand_slides_past_the_face_without_losing_its_grip(self):
+        result = simulate(start="running_bank", seed=69, duration=5, fps=30)
+        for model in ("v5n_m_asian_mu55_w50_h100_a50", "v5x_m_caucasian_mu70_w40_h75_a50"):
+            with self.subTest(model=model):
+                sol, rest, bones, curves, mesh, ball, radius, held = self.posed_hands(result, 5, 30, model)
+                idx = np.arange(129, 134)
+                self.assertTrue(held[idx].all())
+                hand, wrist, _ = sol["hand_l"]
+                tf = rig_pose._hand_transforms(hand, rest, "l", bones, curves, idx)
+                skin = rig_pose._skin(mesh, tf) + wrist[idx, None]
+                gap = np.linalg.norm(skin - ball[idx, None], axis=2).min(1) - radius
+                self.assertGreater(gap.min(), 0.)
+                self.assertLess(gap.max(), 0.005)
+                head = sol["head"][1][idx]
+                self.assertGreater(np.linalg.norm(skin - head[:, None], axis=2).min(), 0.12)
+                self.assert_turn_below(hand[126:137], 45)
+
+    def test_wrist_easing_respects_pinned_contacts_and_cuts(self):
+        # Straight arm, fixed elbow. The wrist rolls 130 degrees in one
+        # frame before contact, then the camera cuts to the opposite pose.
+        n = 16
+        across, forward, palm = np.eye(3)
+        elbow = np.zeros((n, 3))
+        shoulder, wrist = elbow - 0.32 * forward, elbow + 0.29 * forward
+        rotation = rig_pose._axis_rotation(np.tile(forward, (n, 1)), np.radians([0.] * 6 + [130.] * 5 + [-30.] * 5))
+        forearm = np.tile(np.eye(3), (n, 1, 1))
+        pinned, segment = np.arange(n) == 7, np.arange(n) >= 11
+        for fps in (24, 30, 60):
+            hand, fore, el = rig_pose._ease_wrist_turns(
+                rotation, forearm, shoulder, elbow, wrist, forward, (palm, across), 1., pinned, segment, fps)
+            np.testing.assert_array_equal(hand[pinned], rotation[pinned])
+            np.testing.assert_array_equal(hand[11:], rotation[11:])
+            np.testing.assert_array_equal(el, elbow)
+            np.testing.assert_allclose(fore @ forward, np.tile(forward, (n, 1)), atol=1e-10)
+            for R in (hand, fore.transpose(0, 2, 1) @ hand):
+                self.assert_turn_below(R[:11], 45)
+
+    def assert_turn_below(self, rotations, degrees):
+        trace = np.sum(rotations[1:] * rotations[:-1], axis=(1, 2))
+        angles = np.degrees(np.arccos(np.clip((trace - 1) / 2, -1, 1)))
+        self.assertLess(angles.max(), degrees, f"sharpest turn at sample {angles.argmax() + 1}")
+
+    def test_elbow_swivel_eases_a_reversal_without_stretching_the_arm(self):
+        n = 15
+        across, forward, palm = np.eye(3)
+        shoulder, wrist = np.zeros((n, 3)), np.tile(0.4 * forward, (n, 1))
+        elbow = 0.5 * wrist - 0.22 * across
+        elbow[n // 2] = 0.5 * wrist[n // 2] - 0.22 * palm
+        axis = rig_pose._nrm(wrist - elbow)
+        pose = rig_pose._swing(np.tile(forward, (n, 1)), axis)
+        _, fore, moved = rig_pose._ease_wrist_turns(
+            pose, pose, shoulder, elbow, wrist, forward, (palm, across), 1.,
+            np.zeros(n, bool), np.zeros(n, int), 30)
+        for point in (shoulder, wrist):
+            np.testing.assert_allclose(np.linalg.norm(moved - point, axis=1), np.linalg.norm(elbow - point, axis=1))
+        np.testing.assert_allclose(fore @ forward, rig_pose._nrm(wrist - moved), atol=1e-7)
+        self.assertLess(np.linalg.norm(np.diff(moved, axis=0), axis=1).max(), 0.15)
+
+    def test_free_arm_travel_preserves_pins_lengths_and_cut_boundaries(self):
+        n = 18
+        sh = np.zeros((n, 3))
+        el = sh + [0.3, 0., 0.]
+        wr = el + [0., 0.3, 0.]
+        wr[6:12] = el[6:12] + [0., 0., 0.3]
+        rotations = np.tile(np.eye(3), (n, 1, 1))
+        sol = {"upperarm_r": (rotations, sh, el), "lowerarm_r": (rotations, el, wr),
+               "hand_r": (rotations, wr, wr + [0., 0.1, 0.])}
+        pinned, cut = np.arange(n) == 5, np.arange(n) >= 12
+        rig_pose._ease_arm_travel(sol, "r", sh + [2., 0., 0.], 0.12, pinned, cut, 24, 1.9)
+        _, elbow, wrist = sol["lowerarm_r"]
+        np.testing.assert_allclose(wrist[pinned | cut], wr[pinned | cut], atol=1e-10)
+        np.testing.assert_allclose(np.linalg.norm(elbow - sh, axis=1), 0.3)
+        np.testing.assert_allclose(np.linalg.norm(wrist - elbow, axis=1), 0.3)
+        self.assertLess(np.linalg.norm(np.diff(wrist[:12], axis=0), axis=1).max(), 0.25)
+        np.testing.assert_array_equal(sol["hand_r"][1], wrist)
+
+    def test_tight_recovery_arc_does_not_fold_the_elbow_over_the_shoulder(self):
+        n = 17
+        sh = np.zeros((n, 3))
+        rot = np.tile(np.eye(3), (n, 1, 1))
+        for side, other, sign in (("r", "l", -1.), ("l", "r", 1.)):
+            # A fast free wrist goes past the shoulder. Smoothing the
+            # straight chord alone collapses the arm against the body.
+            wrist = np.tile([0., sign * 0.16, 0.], (n, 1))
+            wrist[:8, 2] = 0.32
+            el = sh + [0., 0., 0.3]
+            el, wrist = rig_pose._grip_ik(sh, el, el + [0., sign * 0.3, 0.], wrist)
+            el[11, 2] *= -1  # Same wrist and lengths, opposite elbow pole.
+            sol = {"upperarm_" + side: (rot, sh, el), "lowerarm_" + side: (rot, el, wrist),
+                   "hand_" + side: (rot, wrist, wrist + [0.1, 0., 0.]),
+                   "upperarm_" + other: (rot, sh - [0., sign * 0.4, 0.], el)}
+            rig_pose._ease_arm_travel(sol, side, sh + [2., 0., 0.], 0.12, np.zeros(n, bool), np.zeros(n), 30, 1.9)
+            _, bend, end = sol["lowerarm_" + side]
+            self.assertLess(bend[10, 2], 0.)
+            self.assertGreater(np.linalg.norm(end[10]), 0.25)
+            np.testing.assert_allclose(np.linalg.norm(bend, axis=1), 0.3)
+            np.testing.assert_allclose(np.linalg.norm(end - bend, axis=1), 0.3)
+
+    def test_free_hand_clears_head_without_moving_contact_or_crossing_cut(self):
+        n = 18
+        head = np.zeros((n, 3))
+        shoulder = head + [0.2, 0., -0.25]
+        wrist = head + [0.24, 0., 0.]
+        wrist[:, 2] = np.linspace(0.7, -0.7, n)
+        fixed, segment = np.arange(n) == 6, np.arange(n) >= 11
+        for sign in (-1, 1):
+            forward = np.tile([-sign, 0., 0.], (n, 1))
+            across = [sign, 1., 1.]
+            shift = rig_pose._head_clearance(forward, wrist * across, shoulder * across, head, 2., fixed, segment, 30)
+            np.testing.assert_array_equal(shift[fixed | segment], 0.)
+            self.assertGreater(sign * shift[8, 0], 0.08)
+            self.assertLessEqual(np.linalg.norm(np.diff(shift[:11], axis=0), axis=1).max(), 1.6 / 30)
+
+    def test_reverse_layup_release_has_no_wrist_snap_on_either_rig(self):
+        result = simulate(start="reverse_layup", duration=5, fps=30, seed=55)
+        for model in ("v5x_m_african_mu55_w40_h75_a50", "v5x_f_african_mu55_w40_h100_a50"):
+            with self.subTest(model=model):
+                sol, *_ = self.posed_hands(result, 0, 30, model)
+                for side in "lr":
+                    hand = sol["hand_" + side][0]
+                    fore = sol["lowerarm_" + side][0]
+                    for rotations in (hand, fore.transpose(0, 2, 1) @ hand):
+                        self.assert_turn_below(rotations[82:99], 50)
+
+    def test_overhead_reach_requires_approach_and_stops_at_cuts_or_contact(self):
+        joints = np.zeros((10, len(J), 3))
+        joints[:, J["l_wrist"]] = [0.16, 0., 0.6]
+        joints[:, J["r_wrist"]] = [-0.16, 0., 0.6]
+        ball = np.zeros((10, 3))
+        ball[:, 2] = [1.7, 1.6, 1.1, 1.2, 1.0, 1.1, 1., 1.1, 1.2, 1.]
+        free = np.ones(10, bool)
+        free[7] = False
+        joints[9, J["r_wrist"], 2] = 0.1
+        segment = np.arange(10) >= 4
+        idx = rig_pose._overhead_reach(joints, J, ball, 0.12, free, segment, 30)
+        np.testing.assert_array_equal(idx, [2, 3, 6])
+
+    def test_missed_rebound_palms_face_inward_and_up_without_a_wrist_flip(self):
+        result = simulate(start="pregame_warmup", duration=5, fps=24, seed=38)
+        for model in ("v5x_m_african_mu90_w45_h100_a50", "v5x_f_african_mu55_w40_h100_a50"):
+            with self.subTest(model=model):
+                sol, rest, bones, curves, mesh, ball, radius, held = self.posed_hands(result, 4, 24, model)
+                idx = np.arange(49, 53)
+                self.assertFalse(held[idx].any())
+                recovery = np.arange(58, 62)
+                lateral = rig_pose._nrm(sol["upperarm_l"][1] - sol["upperarm_r"][1])
+                gap = np.zeros(len(recovery))
+                for side, other, sign in (("l", "r", 1), ("r", "l", -1)):
+                    name = "hand_" + side
+                    R, wrist, _ = sol[name]
+                    F = sol["lowerarm_" + side][0]
+                    for rotation in (R, F.transpose(0, 2, 1) @ R):
+                        self.assert_turn_below(rotation[40:63], 45)
+                    finger = lambda f: bones[f + "_01_" + side].head_local
+                    forward = rig_pose._nrm(finger("middle") - rest[name][1])
+                    across = rig_pose._nrm(finger("index") - finger("pinky"))
+                    palm = sign * rig_pose._nrm(np.cross(forward, across))
+                    transforms = rig_pose._hand_transforms(R, rest, side, bones, curves, idx)
+                    rotation = transforms[name][0]
+                    # A smooth palm can still be twisted halfway around the forearm.
+                    forearm = F[idx] @ rest["lowerarm_" + side][0].T
+                    alignment = np.sum((rotation @ across) * (forearm @ across), axis=1)
+                    self.assertGreater(alignment.min(), np.cos(np.radians(30)), side)
+                    toward = rig_pose._nrm(ball[idx] - wrist[idx] - rotation @ forward * 0.07)
+                    inward = rig_pose._nrm(sol["hand_" + other][1][idx] - wrist[idx])
+                    for direction in (inward, toward):
+                        self.assertGreater(np.sum((rotation @ palm) * direction, axis=1).min(), 0.45, side)
+                    skin = rig_pose._skin(mesh, transforms) + wrist[idx, None]
+                    self.assertGreater(np.linalg.norm(skin - ball[idx, None], axis=2).min(), radius)
+                    # A centreline capsule alone missed the side of the hand
+                    # as it passed the temple on the way down.
+                    down = np.arange(53, 62)
+                    tf = rig_pose._hand_transforms(R, rest, side, bones, curves, down)
+                    head = np.stack([result["frames"][i]["joints"][4, J["head"]] for i in down])
+                    skin = rig_pose._skin(mesh, tf) + wrist[down, None]
+                    self.assertGreater(np.linalg.norm(skin - head[:, None], axis=2).min(), 0.145)
+                    self.assertLess(np.linalg.norm(np.diff(wrist[down], axis=0), axis=1).max() * 24, 10.)
+                    transforms = rig_pose._hand_transforms(R, rest, side, bones, curves, recovery)
+                    skin = rig_pose._skin(mesh, transforms) + wrist[recovery, None]
+                    gap += (sign * np.sum(skin * lateral[recovery, None], axis=2)).min(axis=1)
+                self.assertGreater(gap.min(), 0.005, "fingers cross as the arms come down")
+
+    def posed_hands(self, result, pid, fps, model):
+        path = Path(__file__).resolve().parents[1] / "assets/humans" / (model + ".npz")
+        if not path.is_file():
+            self.skipTest(f"Optional baked MPFB cache not present: {path.name}")
+        self.assertGreaterEqual(pid, 0)
+        events = [e for e in result["events"] if e.get("player") == pid and e["type"] in ("shot", "catch", "block", "pass")]
+        height = result["game"].people[pid].body.height
+        # Reconstruct the rest axes from the baked bones without starting Blender.
+        with np.load(path) as d:
+            scale = height / float(d["height"])
+            heads, tails = d["bone_heads"] * scale, d["bone_tails"] * scale
+            names = list(map(str, d["bone_names"]))
+            mesh = d["verts"] * scale, names, d["w_bone"], d["w_vert"], d["w_val"]
+            axis = rig_pose._nrm(tails - heads)
+            basis = rig_pose._axis_rotation(axis, d["bone_rolls"]) @ rig_pose._swing(np.tile([0., 1., 0.], (len(axis), 1)), axis)
+        bones = {n: SimpleNamespace(name=n, head_local=h, tail_local=e, length=np.linalg.norm(e-h), matrix_local=m)
+                 for n, h, e, m in zip(names, heads, tails, basis)}
+        arm = SimpleNamespace(data=SimpleNamespace(bones=bones), pose=SimpleNamespace(bones=bones))
+        rest = {n: (b.matrix_local, b.head_local, b.length) for n, b in bones.items()}
+        frames = result["frames"]
+        joints = np.stack([f["joints"][pid] for f in frames])
+        ball = np.stack([f["ball_pos"] for f in frames])
+        held = np.array([f["ball_holder"] == pid for f in frames])
+        radius = get_court("nba").ball_radius
+        sol = rig_pose.solve_pose(rest, joints, J)
+        curves = rig_pose._pose_hands(arm, sol, rest, joints, J, ball, events, fps,
+                                      np.array([f["cut"] for f in frames]), radius, mesh, held, height)
+        return sol, rest, bones, curves, mesh, ball, radius, held
+
+    def assert_grip(self, result, pid, t, count, fps):
+        sol, rest, bones, curves, mesh, ball, radius, held = self.posed_hands(
+            result, pid, fps, "v5x_f_african_mu55_w40_h100_a50")
+        idx = np.arange(t, t + count)
+        self.assertTrue(held[idx].all())
+        for side, sign in (("l", 1), ("r", -1)):
+            name = "hand_" + side
+            R, wrist, _ = sol[name]
+            finger = lambda f: bones[f + "_01_" + side].head_local
+            forward = rig_pose._nrm(finger("middle") - rest[name][1])
+            palm = sign * rig_pose._nrm(np.cross(forward, finger("index") - finger("pinky")))
+            transforms = rig_pose._hand_transforms(R, rest, side, bones, curves, idx)
+            rotation = transforms[name][0]
+            toward = rig_pose._nrm(ball[idx] - wrist[idx] - rotation @ forward * 0.07)
+            self.assertGreater(np.sum((rotation @ palm) * toward, axis=1).min(), 0.65, side)
+            skin = rig_pose._skin(mesh, transforms) + wrist[idx, None]
+            gap = np.linalg.norm(skin - ball[idx, None], axis=2).min(1) - radius
+            self.assertLess(np.abs(gap).max(), 0.015, side)
+
     def test_hand_fit_limits_shot_bend_and_swat_contacts_with_fingertips(self):
         rig = self.rig
         n, t, radius = 11, 5, 0.12
