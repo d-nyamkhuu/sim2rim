@@ -1195,7 +1195,17 @@ def _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *,
     for side, (rotation, wrist, _, _, forward, palm) in hands.items():
         consecutive = held[side][:-1] & held[side][1:] & valid
         depth = np.sum((ball - wrist) * forward, axis=1)
-        idx = np.flatnonzero((np.r_[False, consecutive] | np.r_[consecutive, False]) & (depth < .55 * radius))
+        shallow = depth < .55 * radius
+        eligible = shallow.copy()
+        if refine:
+            # Keep sampling the edges of the hold. A wrist can move
+            # lengthwise past the depth threshold while the ball is still
+            # off to the thumb side of the fingers.
+            for _ in range(2):
+                near = eligible[:-1] & consecutive
+                eligible[:-1] |= eligible[1:] & consecutive
+                eligible[1:] |= near
+        idx = np.flatnonzero((np.r_[False, consecutive] | np.r_[consecutive, False]) & eligible)
         if not len(idx):
             continue
         # A cupped hand can support the ball on its thumb and little finger
@@ -1223,13 +1233,19 @@ def _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *,
             # are still well off to one side. Allow a passing brush, but
             # bring the palm under a sustained load over three or more frames.
             loose = np.zeros(len(ball), bool)
-            loose[idx] = gap > .042
+            loose[idx] = (gap > .042) & shallow[idx]
             pair = loose[:-1] & loose[1:] & valid
             run = np.flatnonzero(pair[:-1] & pair[1:])
             if not len(run):
                 continue
             loose[:] = False
             loose[run[:, None] + np.arange(3)] = True
+            edge = np.zeros(len(ball), bool)
+            edge[idx] = (gap > .030) & (np.linalg.norm(target, axis=1) > .55 * radius)
+            for _ in range(2):
+                near = loose[:-1] & consecutive & edge[1:]
+                loose[:-1] |= loose[1:] & consecutive & edge[:-1]
+                loose[1:] |= near
             move = np.where(loose[idx], np.minimum(.075, .79 * np.linalg.norm(target, axis=1)), 0.)
         if np.any(move):
             wrist[idx] += move[:, None] * _nrm(target)

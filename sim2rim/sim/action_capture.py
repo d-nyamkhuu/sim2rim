@@ -1042,13 +1042,13 @@ def _plant_retreat(p, move, locked, seg, height, fps, ball, radius):
         p[:, J[side+"knee"]] += .45 * shift
 
 
-def _retreat_step(joints, ball, holder, heights, seg, fps, radius, *, refine):
+def _retreat_step(joints, ball, holder, heights, seg, fps, radius, *, refine, gather=False):
     """Lead an off-ball player around a close encounter. Keep the carrier's
     trajectory, the opponent's joint angles and both players' timing intact.
     """
     priority = holder.copy()
     # A player bending for a loose ball needs room before possession starts.
-    for _ in range(round(.7*fps) if refine else 0):
+    for _ in range(round(.7*fps) if refine and not gather else 0):
         extend = (priority[:-1] < 0) & (seg[:-1] == seg[1:])
         priority[:-1][extend] = priority[1:][extend]
     live = np.flatnonzero((priority >= 0) & (priority < len(heights)))
@@ -1056,6 +1056,19 @@ def _retreat_step(joints, ball, holder, heights, seg, fps, radius, *, refine):
         return
     root = joints[:, :, J["pelvis"]].copy()
     carrier = priority[live]
+    if gather:
+        # A guide hand can cross a defender's forearm just before the
+        # gather, while still too far from the ball to count as gripping.
+        palms = joints[live, carrier][:, [J["l_hand"], J["r_hand"]]]
+        contact = np.linalg.norm(palms - ball[live, None], axis=2) < radius + .06
+        soon = np.zeros((len(ball), 2), bool)
+        soon[live] = contact
+        same = (seg[:-1] == seg[1:]) & (holder[:-1] == holder[1:])
+        for _ in range(max(1, round(.12*fps))):
+            soon[:-1] |= same[:, None] & soon[1:]
+        soon[live] &= ~contact
+        if not soon.any():
+            return
     for pid, h in enumerate(heights):
         if h <= 0:
             continue
@@ -1064,17 +1077,28 @@ def _retreat_step(joints, ball, holder, heights, seg, fps, radius, *, refine):
         if not len(idx):
             continue
         other = priority[idx]
+        if gather:
+            guide = joints[idx, other][:, [J["l_hand"], J["r_hand"]]]
+            reach = joints[idx, pid][:, [J[s+"_"+j] for s in "lr" for j in ("hand", "wrist")]]
+            near = np.linalg.norm(guide[:, :, None] - reach[:, None], axis=3).min(2)
+            idx = idx[np.any(soon[idx] & (near < .08*h), axis=1)]
+            if not len(idx):
+                continue
+            other = priority[idx]
         a, radii = _encounter_shape(joints[idx, pid])
         b, _ = _encounter_shape(joints[idx, other])
         diff = a[:, :, None] - b[:, None]
         gap = h*radii[None, :, None] + np.asarray(heights)[other, None, None]*radii
         dist = np.linalg.norm(diff, axis=3)
         depth = np.max(gap - dist, axis=(1, 2))
-        hand = [J["l_hand"], J["r_hand"]]
-        reaching = joints[idx, pid][:, hand]
-        carrying = joints[idx, other][:, hand]
-        separation = np.linalg.norm(reaching[:, :, None] - carrying[:, None], axis=3).min((1, 2))
-        contested = separation < .045*h
+        if gather:
+            contested = np.ones(len(idx), bool)
+        else:
+            hand = [J["l_hand"], J["r_hand"]]
+            reaching = joints[idx, pid][:, hand]
+            carrying = joints[idx, other][:, hand]
+            separation = np.linalg.norm(reaching[:, :, None] - carrying[:, None], axis=3).min((1, 2))
+            contested = separation < .045*h
         danger = ((depth > .039*h) | contested) if refine else (depth >= .04*h)
         if not danger.any():
             continue
@@ -1104,6 +1128,8 @@ def _retreat_step(joints, ball, holder, heights, seg, fps, radius, *, refine):
                 risk = np.linalg.norm(ray, axis=2) < bounds + .28
                 v = np.concatenate([v, ray[risk]])
                 r = np.concatenate([r, bounds[risk]])
+            if not len(v):
+                continue
             # Intersect each separation ray with the inflated limb spheres.
             angles = np.linspace(-1., 1., 11)
             directions = np.cos(angles[:, None])*axis + np.sin(angles[:, None])*np.array([-axis[1], axis[0]])
@@ -1164,6 +1190,7 @@ def _space_ball_carrier(joints, ball, holder, heights, seg, fps, radius):
     root = joints[:, :, J["pelvis"]].copy()
     for refine in (False, True):
         _retreat_step(joints, ball, holder, heights, seg, fps, radius, refine=refine)
+    _retreat_step(joints, ball, holder, heights, seg, fps, radius, refine=True, gather=True)
     for pid, h in enumerate(heights):
         move = joints[:, pid, J["pelvis"]] - root[:, pid]
         if np.any(move):

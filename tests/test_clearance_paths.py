@@ -119,6 +119,11 @@ class TestClearancePaths(unittest.TestCase):
         self.assertTrue(refine())
         np.testing.assert_array_equal(wrist[[0, 5]], 0.)
         self.assertTrue(np.all(wrist[1:5, 1] < -.04))
+        wrist[:] = 0.
+        ball[4:] = [.12, .07, .14]
+        self.assertTrue(refine())
+        self.assertGreater(wrist[4, 0], .05)
+        np.testing.assert_array_equal(wrist[5], 0.)
 
     def test_contested_grip_yields_only_the_free_reach(self):
         joints = np.zeros((9, 2, len(J), 3))
@@ -237,6 +242,25 @@ class TestClearancePaths(unittest.TestCase):
         self.assertGreater(pose[1, 1, J["pelvis"], 1], .30)
         delta = pose[:, 1] - before[:, 1]
         np.testing.assert_allclose(delta, np.broadcast_to(delta[:, :1], delta.shape))
+
+    def test_gather_anticipates_a_guide_hand_only_within_the_same_play(self):
+        pose = np.zeros((8, 2, len(J), 3))
+        pose[..., 2] = 1.
+        pose[:, 1, :, 0] = .9
+        pose[:, 0, J["l_hand"], 0] = .4
+        pose[:, 1, J["r_hand"], 0] = .53
+        pose[5:, 0, J["l_hand"], 0] = .06
+        ball = np.tile([-.06, 0., 1.], (len(pose), 1))
+        held = np.zeros(len(pose), int)
+        for cut in (False, True):
+            data = pose.copy()
+            segment = np.arange(len(pose)) >= (5 if cut else 8)
+            _space_ball_carrier(data, ball, held, [1.9, 1.9], segment, 30., .1194)
+            np.testing.assert_array_equal(data[:, 0], pose[:, 0])
+            if cut:
+                np.testing.assert_array_equal(data, pose)
+            else:
+                self.assertGreater(data[4, 1, J["r_hand"], 0], .57)
 
     def test_planted_foot_does_not_follow_each_frame_of_a_retreat(self):
         move = np.zeros((14, 3))
