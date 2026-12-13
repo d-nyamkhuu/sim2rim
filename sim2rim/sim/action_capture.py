@@ -1213,6 +1213,9 @@ def _protect_grip(joints, ball, holder, heights, seg, fps, radius):
                 # Reserve room for both hands to open on a close release.
                 span = .036 * (h + heights[owner[k]])
                 extra = min(.05*h, 2. * max(0., span - gap[k]))
+                # The guide hand can sweep towards the defender after
+                # release even when only their fingertips initially meet.
+                extra = max(extra, span - np.linalg.norm(shift[t]))
                 shift[t] += extra * unit(shift[t])
                 end = min(len(ball), t + 1 + round(.12*fps))
                 for j in range(t+1, end):

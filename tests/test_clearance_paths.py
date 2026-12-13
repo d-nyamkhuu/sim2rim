@@ -147,6 +147,12 @@ class TestClearancePaths(unittest.TestCase):
                 return np.linalg.norm(pose[:, 1, J["l_"+a]] - pose[:, 1, J["l_"+b]], axis=1)
             np.testing.assert_allclose(length(joints), length(original))
 
+        # A near miss at the palms still needs space for extended fingers.
+        joints = original.copy()
+        joints[:, 0, J["l_hand"], 0] = .03
+        _protect_grip(joints, ball, holder, [1.95, 1.92], np.arange(9) >= 3, 30, .1194)
+        self.assertGreater(joints[5, 1, J["l_hand"], 0], .31)
+
     def test_defender_yields_to_flight_without_moving_ball_or_planted_feet(self):
         pose = np.zeros((9, 1, len(J), 3))
         pose[:, 0, J["neck"], 2] = .55
