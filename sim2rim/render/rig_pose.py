@@ -102,7 +102,12 @@ def retarget_joints(rest, joints, J):
         else:                         # whole arm: shoulder moves toward the engine's only when the wrist is out of reach
             Lr = (rest[bone][2] + rest[fore][2]) * 0.995
             d_rig, d_eng = np.linalg.norm(wrist - rig_sh, axis=-1), np.linalg.norm(wrist - eng_sh, axis=-1)
-        t = np.clip(np.where(d_rig > Lr, (d_rig - Lr) / np.maximum(d_rig - d_eng, 1e-6), 0.0), 0.0, 1.0)
+        # The engine's shoulder is often higher than the rig's. Moving
+        # toward it while reaching down can make a short arm even shorter.
+        # Fade in the clavicle contribution only where it actually helps.
+        gain = d_rig - d_eng
+        t = np.clip((d_rig - Lr) / np.maximum(gain, 1e-6), 0., 1.)
+        t *= np.clip(gain / (.02 * Lr), 0., 1.)
         if len(t) > 4:
             t = uniform_filter1d(t, 5, mode="nearest")
         sh = rig_sh + t[:, None] * (eng_sh - rig_sh)
@@ -1130,6 +1135,108 @@ def _open_folded_grip(sol, side, ball, radius, segment, fps, held, forward):
     _place_arm(sol, side, new_el, new_wr, rot)
 
 
+def _relax_free_wrist(rotation, shoulder, elbow, wrist, axes, sign, free, valid, fps):
+    """Ease a sideways kink left by the last elbow swivel, without twisting a grip."""
+    forward, (palm, across), _ = axes
+    forearm = _nrm(wrist - elbow)
+    finger = rotation @ forward
+    along = np.sum(finger * forearm, axis=1)
+    lateral = np.sum(np.cross(rotation @ palm, finger) * forearm, axis=1)
+    deviation = np.abs(np.arctan2(lateral, along))
+    twist, flex, _ = _forearm_twist(rotation, across, shoulder, elbow, wrist, sign)
+    rolled = (np.abs(twist) > np.radians(95)) & (flex > np.radians(25))
+    need = free & (rolled | (deviation > np.radians(38)) | (along < np.cos(np.radians(55))))
+    if not need.any():
+        return rotation
+    limited = _limit_wrist(rotation, forward, forearm, palm, across)
+    roll = np.where(rolled, np.clip(twist, -_TWIST[0], _TWIST[1]) - twist, 0.)
+    limited = _axis_rotation(forearm, np.clip(roll, -.54, .54)) @ limited
+    offset = Rotation.from_matrix(limited @ rotation.transpose(0, 2, 1)).as_rotvec()
+    offset[~need] = 0.
+    # Spread the correction into neighbouring free frames. Keep the original
+    # angular budget even at the edge of a catch, block or camera cut.
+    desired = offset.copy()
+    for _ in range(max(1, round(.08 * fps))):
+        change = .22 * np.diff(offset, axis=0) * valid[:, None]
+        offset[:-1] += change
+        offset[1:] -= change
+        offset[~free] = 0.
+        offset[need] += .45 * (desired[need] - offset[need])
+    result = Rotation.from_rotvec(offset).as_matrix() @ rotation
+    _blend_turns(result, valid, free.astype(float) + 1e-6, np.radians(41))
+    result[~free] = rotation[~free]
+    return result
+
+
+def _ease_free_elbow(shoulder, elbow, wrist, free, valid, fps):
+    """Round an isolated reversing elbow without pulling the hand off its path."""
+    local = elbow - shoulder
+    velocity = np.diff(local, axis=0) * fps
+    reversal = np.sum(velocity[1:] * velocity[:-1], axis=1) < 0
+    jerk = np.linalg.norm(np.diff(velocity, axis=0), axis=1)
+    idx = np.flatnonzero(reversal & (jerk > 6.) & free[1:-1] & valid[1:] & valid[:-1]) + 1
+    if not len(idx):
+        return elbow
+    # The elbow is restricted to a circle around the shoulder-wrist line.
+    axis = _nrm(wrist[idx] - shoulder[idx])
+    pole = local[idx] - axis * np.sum(local[idx] * axis, axis=1, keepdims=True)
+    correction = (local[idx-1] + local[idx+1] - 2 * local[idx]) * .25
+    correction -= axis * np.sum(correction * axis, axis=1, keepdims=True)
+    limit = .45 * np.linalg.norm(pole, axis=1, keepdims=True)
+    correction *= np.minimum(1., limit / np.maximum(np.linalg.norm(correction, axis=1, keepdims=True), 1e-9))
+    result = elbow.copy()
+    result[idx] += _nrm(pole + correction) * np.linalg.norm(pole, axis=1, keepdims=True) - pole
+    return result
+
+
+def _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *, refine=False):
+    """Move a sustained wrist-only contact onto the base of the fingers."""
+    changed = False
+    for side, (rotation, wrist, _, _, forward, palm) in hands.items():
+        consecutive = held[side][:-1] & held[side][1:] & valid
+        depth = np.sum((ball - wrist) * forward, axis=1)
+        idx = np.flatnonzero((np.r_[False, consecutive] | np.r_[consecutive, False]) & (depth < .55 * radius))
+        if not len(idx):
+            continue
+        # A cupped hand can support the ball on its thumb and little finger
+        # even with a shallow palm angle. Only intervene on an unsupported grip.
+        tf = _hand_transforms(rotation, rest, side, bones, curves, idx)
+        distances = []
+        for digit in _FINGERS:
+            names = [f"{digit}{n:02d}_{side}" for n in (1, 2, 3)]
+            if not all(name in tf for name in names):
+                continue
+            points = [tf[name][1] for name in names]
+            tip = bones[names[-1]]
+            points.append(points[-1] + tf[names[-1]][0] @ (np.asarray(tip.tail_local) - np.asarray(tip.head_local)))
+            distances.append(np.linalg.norm(np.stack(points, 1) + (wrist[idx] - ball[idx])[:, None], axis=2).min(1))
+        if len(distances) < 2:
+            continue
+        gap = np.partition(np.stack(distances), 1, axis=0)[1] - radius
+        # Aim for the centre of the palm in both tangent directions. The
+        # subsequent contact solve controls depth and relative hand speed.
+        target = ball[idx] - wrist[idx] - .88 * radius * forward[idx]
+        target -= palm[idx] * np.sum(target * palm[idx], axis=1, keepdims=True)
+        move = np.minimum(np.linalg.norm(target, axis=1), np.clip(2.8 * (gap - .045), 0., .10))
+        if refine:
+            # A thumb alone can stop the surface solve while the fingers
+            # are still well off to one side. Allow a passing brush, but
+            # bring the palm under a sustained load over three or more frames.
+            loose = np.zeros(len(ball), bool)
+            loose[idx] = gap > .042
+            pair = loose[:-1] & loose[1:] & valid
+            run = np.flatnonzero(pair[:-1] & pair[1:])
+            if not len(run):
+                continue
+            loose[:] = False
+            loose[run[:, None] + np.arange(3)] = True
+            move = np.where(loose[idx], np.minimum(.075, .79 * np.linalg.norm(target, axis=1)), 0.)
+        if np.any(move):
+            wrist[idx] += move[:, None] * _nrm(target)
+            changed = True
+    return changed
+
+
 def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, blocks, head, segment, fps, height):
     """Reconcile final finger surfaces and arm motion, including either side of a grip."""
     valid = segment[:-1] == segment[1:]
@@ -1243,6 +1350,10 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
             palm[:] = rotation @ hand_axes[side][1][0]
         if not changed:
             break
+    if _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves):
+        _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, radius, valid, fps, height)
+        if _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, refine=True):
+            _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, radius, valid, fps, height)
     # Rebuild from the original bend plane, preserving both bone lengths.
     for side, (rotation, target, *_) in hands.items():
         shoulder, elbow = sol["upperarm_" + side][1:]
@@ -1255,6 +1366,26 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
         rotation, wr, _ = sol["hand_" + side]
         U, _, el = sol["upperarm_" + side]
         F = sol["lowerarm_" + side][0]
+        free = ~(held[side] | blocks[side])
+        free &= np.linalg.norm(wr - ball, axis=1) > radius + .15 * height
+        free &= np.linalg.norm(wr - head, axis=1) > .21 * height
+        free &= np.linalg.norm(wr - hands["r" if side == "l" else "l"][1], axis=1) > .24 * height
+        eased = _ease_free_elbow(shoulder, el, wr, free, valid, fps)
+        if eased is not el:
+            _place_arm(sol, side, eased, wr, rotation)
+            U, _, el = sol["upperarm_" + side]
+            F = sol["lowerarm_" + side][0]
+        relaxed = _relax_free_wrist(rotation, shoulder, el, wr, hand_axes[side],
+                                    1. if side == "r" else -1., free, valid, fps)
+        if relaxed is not rotation:
+            # Recheck the actual finger pose against the jersey and both
+            # thighs. Keep the existing solution if rotation loses clearance.
+            skin = hands[side][2] @ (relaxed @ hands[side][0].transpose(0, 2, 1)).transpose(0, 2, 1)
+            for idx, normal, bound in _hand_body_planes(sol, wr, skin, side, height):
+                blocked = np.sum(normal * wr[idx], axis=1) < bound
+                relaxed[idx[blocked]] = rotation[idx[blocked]]
+            if not len(_excess_turns(relaxed, valid, np.radians(43))[0]):
+                rotation[:] = relaxed
         # Use the hand's neutral roll on the forearm, keeping its axis
         # and both endpoints fixed, before easing fast relative turns.
         neutral = rotation @ rest["hand_" + side][0].T @ rest["lowerarm_" + side][0]
@@ -2263,6 +2394,51 @@ def _smooth_finger_curves(curves, segment, fps):
             curves[(key, i)] = q[:, i]
 
 
+def _step_lifts(joints, J, height, cuts, fps):
+    """Give a short shuffle clearance while the opposite foot bears weight."""
+    if len(joints) < 3:
+        return {}
+    links = np.ones(len(joints)-1, bool) if cuts is None else ~np.asarray(cuts[1:], bool)
+    upright = joints[:, J["pelvis"], 2] > .36 * height
+    speed, ground = {}, {}
+    for side in "lr":
+        points = joints[:, [J[side + "_toe"], J[side + "_heel"]]]
+        # A stationary heel or toe is a pivot, even when the ankle travels.
+        speed[side] = np.linalg.norm(np.diff(points[:, :, :2], axis=0), axis=2).min(1) * fps
+        ground[side] = points[:, :, 2].min(1) < .012 * height
+    lifts = {}
+    for side, other in (("l", "r"), ("r", "l")):
+        stance = ground[other] & upright
+        loaded = links & stance[:-1] & stance[1:] & (speed[other] < .19 * height)
+        moving = loaded & ground[side][:-1] & ground[side][1:] & (speed[side] > .23 * height)
+        mid = np.flatnonzero(moving[1:] & moving[:-1]) + 1
+        if not len(mid):
+            continue
+        lift = np.zeros(len(joints))
+        lift[mid] = np.minimum(.022 * height, .023 * np.maximum(speed[side][mid-1], speed[side][mid]))
+        # Include takeoff and landing without borrowing across cuts or
+        # lifting both feet at the same time.
+        for _ in range(max(1, round(.08 * fps))):
+            spread = np.maximum(0., lift - .24 * height / fps)
+            lift[1:] = np.maximum(lift[1:], spread[:-1] * loaded)
+            lift[:-1] = np.maximum(lift[:-1], spread[1:] * loaded)
+        lifts[side] = lift
+    return lifts
+
+
+def _lift_steps(sol, joints, J, height, cuts, fps):
+    lifts = _step_lifts(joints, J, height, cuts, fps)
+    for side, lift in lifts.items():
+        offset = np.zeros((len(joints), 3))
+        offset[:, 2] = lift
+        rot, hip, knee = sol["thigh_" + side]
+        sol["thigh_" + side] = _swing(knee - hip, knee + offset - hip) @ rot, hip, knee + offset
+        for part in ("calf_", "foot_", "ball_"):
+            rot, start, end = sol[part + side]
+            sol[part + side] = rot, start + offset, end + offset
+    return lifts
+
+
 def _seat_soles(shoes, sol, rest, joints, J, height):
     coords, sole_clear = np.array([v.co[:] for v in shoes.data.vertices]), SOLE_CLEARANCE_FRAC * ANKLE_H_FRAC * height
     for side, sign in (("l", 1), ("r", -1)):
@@ -2405,6 +2581,8 @@ def pose_bones(arm, joints, J, animate_fn, head_rest=None, ball=None, releases=(
     extra = _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, ball_radius, hand_mesh, possession, height) if ball is not None else {}
     if court is not None and hand_mesh is not None and ball is not None:
         _clear_hand_rims(sol, rest, arm.data.bones, extra, hand_mesh, court, ball, cuts, fps)
+    if shoes is not None:
+        _lift_steps(sol, joints, J, height, cuts, fps)
     for sd in ("l", "r"):
         if not np.array_equal(sol["hand_" + sd][1], joints[:, J[sd + "_wrist"]]):
             landmarks[sd + "_wrist"] = "hand_" + sd

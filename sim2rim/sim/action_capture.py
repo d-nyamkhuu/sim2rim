@@ -1170,6 +1170,42 @@ def _space_ball_carrier(joints, ball, holder, heights, seg, fps, radius):
             _plant_retreat(joints[:, pid], move, holder == pid, seg, h, fps, ball, radius)
 
 
+def _protect_grip(joints, ball, holder, heights, seg, fps, radius):
+    """Draw back an off-ball reach before its fingers cross a gripping hand."""
+    live = np.flatnonzero((holder >= 0) & (holder < len(heights)))
+    if len(heights) < 2 or not len(live):
+        return
+    owner = holder[live]
+    palms = joints[live, owner][:, [J["l_hand"], J["r_hand"]]]
+    gripping = np.linalg.norm(palms - ball[live, None], axis=2) < radius + .06
+    for pid, h in enumerate(heights):
+        if h <= 0:
+            continue
+        pose = joints[:, pid]
+        for side in "lr":
+            hand = pose[:, J[side+"_hand"]]
+            dist = np.linalg.norm(hand[live, None] - palms, axis=2)
+            gap = np.where(gripping, dist, np.inf).min(1)
+            # Include the length of the fingers extending past the palm marker.
+            reach = .046 * (h + np.asarray(heights)[owner])
+            hit = (owner != pid) & (gap < reach)
+            if not hit.any():
+                continue
+            # Retract towards the elbow so the correction also works on a
+            # fully extended arm. Preserve releases and catches across the ramp.
+            idx = live[hit]
+            back = pose[idx, J[side+"_elbow"]] - hand[idx]
+            length = np.linalg.norm(back, axis=1)
+            shift = np.zeros_like(ball, dtype=float)
+            shift[idx] = back * (np.minimum(.062*h, reach[hit] - gap[hit] + .015*h)
+                                 / np.maximum(length, 1e-8))[:, None]
+            active = np.zeros(len(ball), bool)
+            active[idx] = True
+            move = _ramped(shift, active, seg, max(2, round(.18*fps)))
+            move[holder == pid] = 0.
+            _move_hand(pose, side, move, np.flatnonzero(np.linalg.norm(move, axis=1) > 1e-5))
+
+
 def clear_ball_corridor(joints, ball, holder, heights, cuts, fps, radius):
     """Keep opponents out of a pass or carry and give a low gather space.
 
@@ -1319,6 +1355,7 @@ def clear_ball_corridor(joints, ball, holder, heights, cuts, fps, radius):
                 move += adjust
             p += move[:, None]
     _space_ball_carrier(joints, ball, holder, heights, seg, fps, radius)
+    _protect_grip(joints, ball, holder, heights, seg, fps, radius)
 
 
 def clear_torso(frames, people, fps, tol=0.006, ball_radius=0.1194):

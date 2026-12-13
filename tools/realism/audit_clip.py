@@ -136,7 +136,7 @@ def _measure_player(record, model, player, court, isolated, *, return_shape=Fals
             metrics[:, 8] = held & (np.linalg.norm(joints[:, J[side + "_hand"]] - ball, axis=1) < .18)
             hands[side] = metrics, skin, transforms
     surfaces = audit_surfaces.prepare(model)
-    shoes = audit_surfaces.seat_shoes(surfaces, height, sol, rest, joints)
+    shoes = audit_surfaces.seat_shoes(surfaces, height, sol, rest, joints, cuts=cuts, fps=fps)
     cloth = audit_surfaces.uniform_hits(surfaces, height, sol, rest, hands, faces)
     subframes = {s: pose_audit.interpolated_depths(sol, rest, bones, curves, mesh, court, ball, cuts, height, s)
                  for s in "lr"}

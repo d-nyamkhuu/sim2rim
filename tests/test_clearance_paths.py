@@ -1,14 +1,149 @@
 """Body and ball clearance beyond the original hand contact checks."""
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
 from sim2rim.core.skeleton import J
 from sim2rim.render import rig_pose as rp
-from sim2rim.sim.action_capture import _plant_retreat, _space_ball_carrier, clear_ball_corridor
+from sim2rim.sim.action_capture import _plant_retreat, _protect_grip, _space_ball_carrier, clear_ball_corridor
 
 
 class TestClearancePaths(unittest.TestCase):
+    def test_clavicle_moves_only_when_it_improves_reach(self):
+        rest = {}
+        joints = np.zeros((5, len(J), 3))
+        for name, z in (("pelvis", .9), ("spine_01", 1.), ("spine_02", 1.15),
+                        ("spine_03", 1.35), ("neck_01", 1.6)):
+            rest[name] = np.eye(3), np.array([0., 0., z]), .1
+        for name, z in (("pelvis", .9), ("spine", 1.), ("chest", 1.35), ("neck", 1.6)):
+            joints[:, J[name], 2] = z
+        for side, x in (("l", .2), ("r", -.2)):
+            rest["upperarm_" + side] = np.eye(3), np.array([x, 0., 1.5]), .30
+            rest["lowerarm_" + side] = np.eye(3), np.array([x, 0., 1.2]), .30
+            joints[:, J[side + "_shoulder"]] = [x, 0., 1.56]
+            joints[:, J[side + "_elbow"]] = [x, -.08, 1.2]
+            joints[:, J[side + "_wrist"]] = [x, 0., .87 if side == "l" else 2.13]
+        result = rp.retarget_joints(rest, joints, J)
+        np.testing.assert_allclose(result[:, J["l_shoulder"], 2], 1.5)
+        self.assertTrue(np.all(result[:, J["r_shoulder"], 2] > 1.53))
+        for side in "lr":
+            np.testing.assert_array_equal(result[:, J[side+"_wrist"]], joints[:, J[side+"_wrist"]])
+
+    def test_short_shuffle_lifts_the_moving_shoe_only(self):
+        joints = np.zeros((9, len(J), 3))
+        joints[:, J["pelvis"], 2] = 1.
+        cuts = np.zeros(9, bool)
+        for side in "lr":
+            fixed = "l" if side == "r" else "r"
+            joints[:, [J[side+"_toe"], J[side+"_heel"]], 0] = np.array([0., 0., 0., 0., .06, .13, .13, .13, .13])[:, None]
+            for fps in (24, 30):
+                lifts = rp._step_lifts(joints, J, 1.95, cuts, fps)
+                self.assertEqual(set(lifts), {side})
+                self.assertGreater(lifts[side][4], .025)
+                self.assertEqual(lifts[side][0] + lifts[side][-1], 0.)
+                self.assertLessEqual(np.max(lifts[side]), .043)
+            cuts[4] = True
+            self.assertFalse(rp._step_lifts(joints, J, 1.95, cuts, 30))
+            cuts[4] = False
+            joints[:, J[fixed+"_toe"], 0] = joints[:, J[side+"_toe"], 0]
+            joints[:, J[fixed+"_heel"], 0] = joints[:, J[side+"_heel"], 0]
+            self.assertFalse(rp._step_lifts(joints, J, 1.95, cuts, 30))
+            joints[:, :, 0] = 0.
+
+    def test_pivot_and_fall_do_not_create_a_step(self):
+        joints = np.zeros((7, len(J), 3))
+        joints[:, J["pelvis"], 2] = 1.
+        joints[:, J["l_heel"], 0] = np.arange(7) * .04
+        self.assertFalse(rp._step_lifts(joints, J, 1.9, None, 30))
+        joints[:, J["l_toe"], 0] = joints[:, J["l_heel"], 0]
+        joints[:, J["pelvis"], 2] = .35
+        self.assertFalse(rp._step_lifts(joints, J, 1.9, None, 30))
+
+    def test_swivel_rounds_a_reversal_without_stretch_or_cut_leakage(self):
+        shoulder = np.zeros((3, 3))
+        wrist = np.tile([0., 0., .4], (3, 1))
+        elbow = np.array([[0., .2, .2], [.16, .12, .2], [0., .2, .2]])
+        free = np.ones(3, bool)
+        valid = np.ones(2, bool)
+        eased = rp._ease_free_elbow(shoulder, elbow, wrist, free, valid, 30)
+        self.assertLess(eased[1, 0], elbow[1, 0])
+        for endpoint in (shoulder, wrist):
+            np.testing.assert_allclose(np.linalg.norm(eased-endpoint, axis=1), np.linalg.norm(elbow-endpoint, axis=1))
+        for mask, links in (([True, False, True], valid), (free, [True, False])):
+            result = rp._ease_free_elbow(shoulder, elbow, wrist, np.array(mask), np.array(links), 30)
+            np.testing.assert_array_equal(result, elbow)
+
+    def test_deviated_wrist_relaxes_without_turning_contact_frames(self):
+        wrist = np.tile([0., .3, 0.], (7, 1))
+        elbow = np.zeros_like(wrist)
+        shoulder = np.tile([0., 0., -.3], (7, 1))
+        rotation = rp._axis_rotation(np.tile([0., 0., 1.], (7, 1)), np.full(7, np.radians(65)))
+        axes = np.eye(3)[1], (np.eye(3)[2], np.eye(3)[0]), None
+        free = np.array([False, True, True, True, True, True, False])
+        relaxed = rp._relax_free_wrist(rotation, shoulder, elbow, wrist, axes, 1., free, np.ones(6, bool), 30)
+        np.testing.assert_array_equal(relaxed[~free], rotation[~free])
+        self.assertGreater(relaxed[3, 1, 1], .75)
+
+    def test_shallow_grip_requires_sustained_unsupported_contact(self):
+        n = 6
+        rot = np.tile(np.eye(3), (n, 1, 1))
+        wrist = np.zeros((n, 3))
+        hands = {"l": (rot, wrist, None, None, rot[:, :, 1], rot[:, :, 2])}
+        held = {"l": np.array([True, False, True, True, True, True])}
+        valid = np.array([True, True, False, True, False])
+        rest = {"hand_l": (np.eye(3), np.zeros(3), .1)}
+        bones = {}
+        for digit in ("middle", "index"):
+            for i in range(1, 4):
+                origin = np.array([.01, .11 + .03*i, 0.])
+                bones[f"{digit}_{i:02d}_l"] = SimpleNamespace(
+                    head_local=origin, tail_local=origin + [0., .03, 0.], matrix_local=np.eye(3))
+        ball = np.tile([0., 0., .14], (n, 1))
+        self.assertTrue(rp._center_loose_grip(hands, held, valid, ball, .1194, rest, bones, {}))
+        np.testing.assert_array_equal(wrist[[0, 1, 2, 5]], 0.)
+        self.assertTrue(np.all(wrist[3:5, 1] < -.04))
+        self.assertFalse(rp._center_loose_grip(hands, held, valid, ball, .1194, rest, bones, {}))
+
+        # A longer hold can still be supported by the thumb alone after
+        # the initial correction. Two adjacent short holds must stay separate.
+        held["l"][:] = True
+        wrist[:] = 0.
+        valid[0] = False
+
+        def refine():
+            return rp._center_loose_grip(hands, held, valid, ball, .1194, rest, bones, {}, refine=True)
+
+        self.assertFalse(refine())
+        valid[2] = True
+        self.assertTrue(refine())
+        np.testing.assert_array_equal(wrist[[0, 5]], 0.)
+        self.assertTrue(np.all(wrist[1:5, 1] < -.04))
+
+    def test_contested_grip_yields_only_the_free_reach(self):
+        joints = np.zeros((9, 2, len(J), 3))
+        joints[:, 0, J["l_hand"]] = [.12, 0., 0.]
+        joints[:, 0, J["r_hand"]] = [-.4, 0., 0.]
+        joints[:, 1, J["l_shoulder"]] = [.8, .12, 0.]
+        joints[:, 1, J["l_elbow"]] = [.55, -.08, 0.]
+        joints[:, 1, J["l_wrist"]] = [.29, 0., 0.]
+        joints[:, 1, J["l_hand"]] = [.19, 0., 0.]
+        joints[:, 1, J["r_hand"]] = [.6, .4, 0.]
+        original = joints.copy()
+        holder = np.full(len(joints), -1)
+        holder[4] = 0
+        holder[6] = 1
+        ball = np.zeros((len(joints), 3))
+        _protect_grip(joints, ball, holder, [1.95, 1.92], np.arange(9) >= 3, 30, .1194)
+        np.testing.assert_array_equal(joints[:, 0], original[:, 0])
+        np.testing.assert_array_equal(joints[[0, 1, 2, 6]], original[[0, 1, 2, 6]])
+        np.testing.assert_array_equal(joints[:, 1, J["r_hand"]], original[:, 1, J["r_hand"]])
+        self.assertGreater(joints[4, 1, J["l_hand"], 0], .27)
+        for a, b in (("shoulder", "elbow"), ("elbow", "wrist"), ("wrist", "hand")):
+            def length(pose):
+                return np.linalg.norm(pose[:, 1, J["l_"+a]] - pose[:, 1, J["l_"+b]], axis=1)
+            np.testing.assert_allclose(length(joints), length(original))
+
     def test_defender_yields_to_flight_without_moving_ball_or_planted_feet(self):
         pose = np.zeros((9, 1, len(J), 3))
         pose[:, 0, J["neck"], 2] = .55

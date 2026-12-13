@@ -85,7 +85,7 @@ def prepare(path):
     return float(d["height"]), shoe, torso, legs
 
 
-def seat_shoes(surfaces, height, sol, rest, joints):
+def seat_shoes(surfaces, height, sol, rest, joints, *, cuts=None, fps=30):
     """Apply the same per-frame sole seating as rig_pose._seat_soles."""
     ref, shoe, _, _ = surfaces
     scale = height / ref
@@ -105,6 +105,8 @@ def seat_shoes(surfaces, height, sol, rest, joints):
         for part in ("calf_", "foot_", "ball_"):
             rot, head, tail = sol[part + side]
             sol[part + side] = rot, head + offset, tail + offset
+    for side, lift in rp._lift_steps(sol, joints, J, height, cuts, fps).items():
+        result[side][:, :, 2] += lift[:, None]
     return result
 
 
