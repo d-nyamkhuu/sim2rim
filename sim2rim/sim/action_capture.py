@@ -1201,6 +1201,18 @@ def _protect_grip(joints, ball, holder, heights, seg, fps, radius):
                                  / np.maximum(length, 1e-8))[:, None]
             active = np.zeros(len(ball), bool)
             active[idx] = True
+            # The passer's open fingers keep moving after the ball leaves.
+            # Hold the retreat through that follow-through before easing out.
+            release = idx[idx < len(ball)-1]
+            release = release[(holder[release+1] < 0) & (seg[release] == seg[release+1])]
+            for t in release:
+                shift[t] *= 1.25
+                end = min(len(ball), t + 1 + round(.12*fps))
+                for j in range(t+1, end):
+                    if seg[j] != seg[t] or holder[j] >= 0:
+                        break
+                    shift[j] = shift[t]
+                    active[j] = True
             move = _ramped(shift, active, seg, max(2, round(.18*fps)))
             move[holder == pid] = 0.
             _move_hand(pose, side, move, np.flatnonzero(np.linalg.norm(move, axis=1) > 1e-5))

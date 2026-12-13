@@ -139,6 +139,9 @@ class TestClearancePaths(unittest.TestCase):
         np.testing.assert_array_equal(joints[[0, 1, 2, 6]], original[[0, 1, 2, 6]])
         np.testing.assert_array_equal(joints[:, 1, J["r_hand"]], original[:, 1, J["r_hand"]])
         self.assertGreater(joints[4, 1, J["l_hand"], 0], .27)
+        # The defender stays clear through the follow-through. Their own
+        # catch on frame six takes priority over the remaining withdrawal.
+        np.testing.assert_array_equal(joints[5, 1, J["l_hand"]], joints[4, 1, J["l_hand"]])
         for a, b in (("shoulder", "elbow"), ("elbow", "wrist"), ("wrist", "hand")):
             def length(pose):
                 return np.linalg.norm(pose[:, 1, J["l_"+a]] - pose[:, 1, J["l_"+b]], axis=1)
