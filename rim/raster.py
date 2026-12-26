@@ -172,3 +172,60 @@ class Raster:
                 counts.insert(0, 0)
             result["mask"] = {"size": list(mask.shape), "counts": counts}
         return result
+
+
+@lru_cache(maxsize=4)
+def basket_mesh(court):
+    """Opaque hardware from the procedural venue, excluding clear glass and cord."""
+    vertices, faces = [], []
+    corners = (
+        np.array([(x, y, z) for z in (-1, 1) for x, y in [(-1, -1), (1, -1), (1, 1), (-1, 1)]])
+        * 0.5
+    )
+
+    def box(x, y, z, w, d, h):
+        base = len(vertices)
+        vertices.extend(corners * (w, d, h) + (x, y, z))
+        for face in (
+            (0, 1, 2, 3),
+            (4, 5, 6, 7),
+            (0, 1, 5, 4),
+            (1, 2, 6, 5),
+            (2, 3, 7, 6),
+            (3, 0, 4, 7),
+        ):
+            faces.append(tuple(base + i for i in face))
+
+    h = court.rim[2]
+    for side in (-1, 1):
+        b = side * court.board
+        post = side * (court.length / 2 + 1.25)
+        for d in (-1, 1):
+            box(b, d * 0.915, h + 0.38, 0.06, 0.047, 1.09)
+            box(b, d * 0.881, h + 0.38, 0.024, 0.031, 1.05)
+            box(b, d * 0.29, h + 0.235, 0.024, 0.040, 0.46)
+            box(b, 0, h + 0.235 + d * 0.21, 0.024, 0.61, 0.04)
+            box(b, 0, h + 0.38 + d * 0.53, 0.06, 1.86, 0.045)
+        box(b, 0, h - 0.16, 0.12, 1.87, 0.12)
+        box(b - side * 0.074, 0, h - 0.02, 0.18, 0.16, 0.08)
+        box(post, 0, 1.45, 0.60, 1.04, 2.91)
+        box(post, 0, 1.9, 0.36, 0.51, 3.8)
+        box((b + post) / 2, 0, h + 0.38, abs(b - post), 0.27, 0.26)
+        base = len(vertices)
+        for i, theta in enumerate(np.arange(96) * np.pi / 48):
+            for j, phi in enumerate(np.arange(8) * np.pi / 4):
+                r = 0.2406 + 0.012 * np.cos(phi)
+                vertices.append(
+                    (
+                        side * court.rim[0] + r * np.cos(theta),
+                        r * np.sin(theta),
+                        h + 0.012 * np.sin(phi),
+                    )
+                )
+                faces.append(
+                    tuple(
+                        base + (a % 96) * 8 + k % 8
+                        for a, k in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))
+                    )
+                )
+    return np.array(vertices), triangulate(faces)

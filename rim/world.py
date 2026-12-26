@@ -8,7 +8,7 @@ import numpy as np
 
 from .camera import VIEWS, ZERO, Camera, camera_track
 from .dimensions import COURTS
-from .raster import Raster, ball_mesh, triangulate
+from .raster import Raster, ball_mesh, basket_mesh, triangulate
 from .skin import skin
 from .timeline import HZ, JOINTS, Replay
 
@@ -77,7 +77,9 @@ def annotate(
         name: camera_track(replay, fps, name, width, height, distortion=distortion, samples=samples)
         for name in views
     }
-    court = COURTS[replay.meta.get("court", "nba")].landmarks()
+    dimensions = COURTS[replay.meta.get("court", "nba")]
+    court = dimensions.landmarks()
+    hardware = basket_mesh(dimensions)
     locations = np.array(list(court.values()))
     records = {
         name: _plain(
@@ -115,6 +117,7 @@ def annotate(
         for name, master in records.items():
             camera = tracks[name][frame]
             raster = Raster(camera)
+            raster.draw(-2, *hardware)
             for i, (vertices, _) in enumerate(geometry):
                 raster.draw(i, vertices, faces[i])
             raster.draw(ball_id, sphere + ball, sphere_faces)

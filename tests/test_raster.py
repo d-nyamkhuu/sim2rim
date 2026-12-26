@@ -48,3 +48,23 @@ class RasterTests(unittest.TestCase):
         image = camera.distort_image(source)
         self.assertTrue((raster.ids[image[..., 0] == 0] == -1).all())
         self.assertGreater(np.count_nonzero(image == 0), 0)
+
+    def test_opaque_basket_support(self):
+        from rim.dimensions import COURTS
+        from rim.raster import basket_mesh
+
+        court = COURTS["nba"]
+        camera = Camera(
+            160,
+            90,
+            np.array([18.0, 0.0, 1.5]),
+            np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]]),
+            36.0,
+        )
+        raster = Raster(camera)
+        raster.draw(-2, *basket_mesh(court))
+        ball, triangles = ball_mesh()
+        center = np.array([13.0, 0.0, 1.5])
+        raster.draw(1, ball + center, triangles)
+        self.assertEqual(raster.region(1, False)["bbox"], [0] * 4)
+        self.assertEqual(raster.keypoints([center], 1, 0.13)[0][2], 1)
