@@ -271,3 +271,22 @@ class ProductionBridge(unittest.TestCase):
             self.assertEqual(frame["hand_contact"][player].sum(), 1)
             palm = frame["joints"][player, pad][frame["hand_contact"][player]][0]
             self.assertAlmostEqual(np.linalg.norm(palm - frame["ball_pos"]), result["court"].ball_radius, places=5)
+
+    def test_lob_layup_rises_from_below_rim_and_missed_hook_hits_iron(self):
+        result = simulate(3, HZ, 1, required_event="made:alley_oop_layup")
+        catch = next(e for e in result["events"] if e["type"] == "catch")
+        shot = next(e for e in result["events"] if e["type"] == "shot")
+        player = shot["player"]
+        self.assertEqual(catch["player"], player)
+        self.assertEqual(catch["attrs"]["kind"], "lob")
+        for frame in result["frames"][catch["tick"] : shot["tick"] + 1]:
+            self.assertTrue(frame["airborne"][player])
+            self.assertTrue(frame["hand_contact"][player].any())
+        release = result["frames"][shot["tick"]]
+        self.assertEqual(release["action"][player], "layup")
+        self.assertLess(release["ball_pos"][2], result["court"].rim_height)
+        self.assertGreater(release["ball_vel"][2], 0)
+        result = simulate(3, HZ, 1, required_event="miss_hook")
+        miss = next(e for e in result["events"] if e["type"] == "missed")
+        self.assertEqual(miss["attrs"]["kind"], "hook_shot")
+        self.assertIn(miss["tick"], [e["tick"] for e in result["events"] if e["type"] == "rim_hit"])

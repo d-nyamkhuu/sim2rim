@@ -1,10 +1,12 @@
 """Directed finishes for the ten-player game. Geometry faces the active rim."""
 
+import itertools
+
 import numpy as np
 
 from .physics import GRAVITY, NBA, aim, bounce_aim, flight, shot
 from .routes import curve, headings, right, unit
-from .rules import Infeasible, MOVES
+from .rules import MOVES, Infeasible
 from .strategy import sides
 from .timeline import HZ
 
@@ -107,7 +109,7 @@ def _move(game, move, destination, side):
     primary = int(side > 0)
     count = max(1, round(length/57))
     edges = np.linspace(0, length, count+1).astype(int).tolist()
-    for i, (start, stop) in enumerate(zip(edges, edges[1:])):
+    for i, (start, stop) in enumerate(itertools.pairwise(edges)):
         switch = move == "behind_back_drive" and i == 0
         k = start+12
         end_hand = 1-primary if switch else primary
@@ -142,7 +144,7 @@ def _prepare(game, start, outcome):
     if start == "outlet_break":
         xy[:4] = [[-9.8, .5], [-7., -.5], [2.4, 2.1], [1., 3.5]]
         xy[:4, 1] *= game.side
-    elif outcome in ("alley_oop", "putback"):
+    elif outcome in ("alley_oop", "alley_oop_layup", "putback"):
         xy[0] = rim[:2]-f*3.2+r*2.3
         xy[1] = xy[0]+f*1.1+r*.98
         xy[2] = rim[:2]-f*3.25-r*1.4
@@ -183,6 +185,7 @@ def _transfer(game, outcome):
     initial = game.t
     send = initial+55
     putback = outcome == "putback"
+    layup = outcome == "alley_oop_layup"
     game.advance(send, game.xy[shooter], "shoot" if putback else "pass", target=target)
     game.carry(initial, .5, .06, .91 if putback else .81)
     launch = game.ball[send]
@@ -199,7 +202,10 @@ def _transfer(game, outcome):
         game.event("miss", tick=send+hit, kind="jumper", outcome="miss_jumper")
     else:
         catch = max(94, round(HZ*np.linalg.norm(launch[:2]-rim[:2])/7.5))
-        v = aim(launch, rim-np.r_[.36*f, .19], catch)
+        # Meet the lower lob farther from the rim. The receiver needs
+        # clearance for an upward release rather than a downward dunk.
+        gap = np.r_[1.35*f, .48] if layup else np.r_[.36*f, .19]
+        v = aim(launch, rim-gap, catch)
         path = flight(launch, v, catch, court=game.court)
         game.event("pass", target=target, velocity=v.tolist(), kind="lob")
     contact = path.positions[catch]
@@ -215,6 +221,10 @@ def _transfer(game, outcome):
         lateral = (-1 if game.actors[target]["left_handed"] else 1)*right(f)
         center = rim[:2]-.39*f-.28*lateral
         speed = .93*f-.42*lateral
+        if layup:
+            reach = float(np.clip(2.76-1.04*actor_height, .48, .77))
+            center = rim[:2]-1.56*f-.23*lateral
+            speed = 1.32*f
     takeoff = receive-(26 if not putback else 20)
     plant = _rise(game, target, takeoff, release, center, speed, reach, f)
     xy = curve(np.arange(send, takeoff), [(send, game.xy[target], game.floor.velocity[target]),
@@ -236,10 +246,12 @@ def _transfer(game, outcome):
         game.event("rebound", kind="offensive", offensive=True)
     game.advance(release, center, "shoot")
     level = (rim[2]+.21-game.floor.jump[release, target])/actor_height if not putback else 1.055
+    if layup:
+        level = 1.04
     game.carry(receive, .35 if putback else .39, 0. if putback else .28, level, one=True)
     game.targets[receive:release+1, target, game.primary] = (
         game.ball[receive:release+1] - game.court.ball_radius*np.r_[f*.6, .8])
-    return "putback" if putback else "alley_oop"
+    return outcome
 
 
 def _finish(game, move, outcome):
@@ -385,14 +397,14 @@ def opening(game, start, outcome=None):
         if outcome and outcome not in (default, default.replace("make_", "miss_")):
             raise ValueError(f"{start} is incompatible with {outcome}")
         outcome = outcome or default
-    elif outcome not in ("dunk", "alley_oop", "putback", "block", "make_hook", "make_floater", "miss_floater"):
+    elif outcome not in ("dunk", "alley_oop", "putback", "block", "make_hook", "miss_hook", "alley_oop_layup", "make_floater", "miss_floater"):
         raise ValueError("Expected a signature finish")
     _prepare(game, start, outcome)
     game.event("action", kind=start)
     if start == "outlet_break":
         receiver = int(next(i for i in sides(game.handler)[0] if i != game.handler))
         game.pass_to(receiver)
-    if outcome in ("putback", "alley_oop"):
+    if outcome in ("putback", "alley_oop", "alley_oop_layup"):
         kind = _transfer(game, outcome)
     else:
         kind, contest = _finish(game, start, outcome)

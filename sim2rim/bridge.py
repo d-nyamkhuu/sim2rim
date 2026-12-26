@@ -799,7 +799,6 @@ def _request(required_event):
         "made": "make_jumper",
         "rebound:offensive": "putback",
         "rebound:defensive": "block",
-        "action:charge_fall": "tov_charge",
         "putback_attempt": "putback",
         "award": "foul_shooting",
         "steal:strip": "steal_dribble",
@@ -817,7 +816,7 @@ def _request(required_event):
         if finish:
             proposal = ("miss_" if event == "missed" else "make_") + finish
         elif event != "missed":
-            proposal = {"dunk": "dunk", "alley_oop_dunk": "alley_oop"}.get(kind, proposal)
+            proposal = {"dunk": "dunk", "alley_oop_dunk": "alley_oop", "alley_oop_layup": "alley_oop_layup"}.get(kind, proposal)
     # Try natural play before alternating interception and strip on retry.
     return start, None if required_event == "steal" else proposal
 

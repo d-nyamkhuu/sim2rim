@@ -70,6 +70,10 @@ OUTCOMES = (
 )
 
 
+# Available to directed plays without changing the public weighted distribution.
+EXTRA_FINISHES = ("miss_hook", "alley_oop_layup")
+
+
 # Relative frequencies for the public director. Overrides are sparse patches.
 DEFAULT_WEIGHTS = {
     "make_jumper": 0.10,
@@ -214,13 +218,13 @@ def _direct(game, start, outcome):
         from . import whistles
 
         return whistles.opening(game, start, outcome)
-    if outcome in OUTCOMES[6:] and start in (*SETS, *CORE[:-1], "tipoff"):
+    if outcome in (*OUTCOMES[6:], *EXTRA_FINISHES) and start in (*SETS, *CORE[:-1], "tipoff"):
         # Run the requested opening before aiming the finish from the resulting
         # possession. The handlers and rim are read from the current game state.
         staging.opening(game, start, None)
         if game.t >= game.end:
             return
-        if outcome in OUTCOMES[6:13]:
+        if outcome in (*OUTCOMES[6:13], *EXTRA_FINISHES):
             from . import signature
 
             return signature.opening(game, "halfcourt", outcome)
@@ -232,11 +236,12 @@ def _direct(game, start, outcome):
 
 def preferred_request(name):
     """Plan a compatible signal or phase only if the caller left the opening open."""
-    if name in OUTCOMES:
+    if name in (*OUTCOMES, *EXTRA_FINISHES):
         return "halfcourt", name
     start = {
         "referee_signal:timeout": "timeout",
         "referee_signal:ref_count": "inbound",
+        "action:hands_on_knees": "break",
         "referee_signal:goaltending": "goaltending",
         "referee_signal:ref_whistle": "double_dribble",
         "jump_ball": "jump_ball",
@@ -268,6 +273,8 @@ def preferred_request(name):
     outcome = {
         "referee_signal": "tov_travel",
         "referee_signal:ref_three": "make_three",
+        "turnover:offensive_foul": "tov_charge",
+        "action:charge_fall": "tov_charge",
         "referee_signal:ref_travel": "tov_travel",
         "referee_signal:ref_charge": "tov_charge",
         "referee_signal:ref_point": "tov_step_out",
@@ -311,7 +318,7 @@ def simulate(
     if not 0 <= scenario_share <= 1:
         raise ValueError("scenario_share must be a probability in [0, 1]")
     ordered = _names(outcomes)
-    unknown = set(ordered).difference(OUTCOMES)
+    unknown = set(ordered).difference(OUTCOMES, EXTRA_FINISHES)
     if unknown:
         raise ValueError(f"Unknown outcomes {sorted(unknown)}")
     if weights is not None:
