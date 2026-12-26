@@ -150,3 +150,33 @@ class ImpulseTests(unittest.TestCase):
         for prefix in ("l_", "r_"):
             span = p[:, J[prefix+"ankle"]]-p[:, J[prefix+"hip"]]
             self.assertLess(np.linalg.norm(span, axis=-1).max(), .475*h)
+
+    def test_quick_rebound_shares_one_continuous_landing_and_push(self):
+        jump = self.jump+np.maximum(0., 4.905*(self.t-180)*(240-self.t)/HZ**2)
+        pose = self.pose("jumper", jump)
+        delta = np.diff(pose.joints[:, J["pelvis"], 2], n=2)*HZ
+        self.assertLess(abs(delta).max(), .55)
+
+    def test_fractional_takeoff_keeps_the_flight_tangent(self):
+        jump = np.maximum(0., 4.905*(self.t-100.9)*(160.9-self.t)/HZ**2)
+        pose = self.pose("jumper", jump)
+        delta = np.diff(pose.joints[:, J["pelvis"], 2], n=2)*HZ
+        self.assertLess(abs(delta).max(), .4)
+
+    def test_free_foot_hands_over_smoothly_between_close_running_jumps(self):
+        self.root[:, 0] = 2.1*self.t/HZ
+        jump = self.jump+np.maximum(0., 4.905*(self.t-169)*(229-self.t)/HZ**2)
+        pose = solve(self.rig.height, self.root[:, :2], self.facing[:, :2], self.root,
+                     np.zeros((len(self.t), 2), bool), jump=jump,
+                     shots=((123, "layup", 1), (192, "layup", 1)))
+        ankle = pose.joints[155:175, J["r_ankle"]]
+        self.assertLess(np.linalg.norm(np.diff(ankle, axis=0), axis=-1).max()*HZ, 8.)
+
+    def test_running_landing_keeps_support_during_absorption(self):
+        self.root[:, 0] = 2.1*self.t/HZ
+        for phase in (.0, .3, .65, .85):
+            pose = solve(self.rig.height, self.root[:, :2], self.facing[:, :2], self.root,
+                         np.zeros((len(self.t), 2), bool), jump=self.jump, phase=phase,
+                         shots=((123, "layup", 1),))
+            self.assertTrue(pose.feet[160:190].any(axis=1).all())
+            self.assertLess(pose.stretch[160:190].max(), .001)

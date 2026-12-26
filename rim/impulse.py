@@ -116,30 +116,47 @@ def elevation(rig, jump, depth, gait, shots):
     brake = np.maximum(.024*braking_load(gait.velocity), .057*gait.retreat)
     base = (depth+brake)*h
     lowered = base.copy()
-    nearest = np.full(len(base), 50)
     t = np.arange(len(base))
-    for arc in gait.arcs:
-        for tick, direction in ((arc.first-1, -1), (arc.land, 1)):
-            if not 0 <= tick < len(base):
-                continue
-            # The initial slope equals the measured launch/impact velocity.
-            # The zero slope at the deepest point joins a longer recovery
-            # without a second bounce. Faster approaches take a shorter dip.
-            slope = jump[tick-direction]
-            peak = (16 if arc.running else 19) if direction < 0 else 16
-            depth_at_rest = .076 if arc.running and direction < 0 else .093
-            travel = np.clip(.5*slope*peak, .066*h, .125*h)
-            dip = max(depth_at_rest*h, travel)
-            d = (t-tick)*direction
-            mask = (d >= 0) & (d < nearest) & (jump == 0.)
-            nearest[mask] = d[mask]
-            # Neighbouring jumps can share a load, but not a takeoff
-            # tangent. Assign the boundaries to their nearest contact.
-            u = np.clip(d/peak, 0., 1.)
-            load = smooth(u)*dip + slope*peak*u*(1-u)**2
-            restore = smooth((d-peak)/(50-peak))
-            profile = load*(1.-restore)+base*restore
-            lowered[mask] = profile[mask]
+
+    def contact_profile(arc, direction, ticks):
+        edge = arc.first if direction < 0 else arc.land-1
+        # Extrapolate the first complete flight interval from the next
+        # two. On a fractional crossing the first height alone would
+        # underestimate launch speed and cause a one-tick hesitation.
+        slope = jump[edge]
+        if arc.land-arc.first >= 3:
+            slope = max(slope, 3*jump[edge-direction]-2*slope-jump[edge-2*direction])
+        fraction = jump[edge]/slope
+        peak = (16 if arc.running else 19) if direction < 0 else 16
+        rest = .076 if arc.running and direction < 0 else .093
+        dip = max(rest*h, np.clip(.5*slope*peak, .066*h, .125*h))
+        d = (ticks-edge)*direction - fraction
+        u = np.clip(d/peak, 0., 1.)
+        load = smooth(u)*dip + slope*peak*u*(1-u)**2
+        restore = smooth((d-peak)/(50-peak))
+        return load*(1.-restore)+base[ticks]*restore
+
+    # A rebound may start during the first landing. Share that stance
+    # continuously, preserving both contact tangents without switching
+    # between two partially loaded profiles at the middle sample.
+    arcs = gait.arcs
+    for before, after in zip((None, *arcs), (*arcs, None)):
+        a = before.land if before else 0
+        b = after.first if after else len(t)
+        if b <= a:
+            continue
+        ticks = t[a:b]
+        if before:
+            lowered[ticks] = contact_profile(before, 1, ticks)
+        if after:
+            push = contact_profile(after, -1, ticks)
+            if before:
+                # Limit blending to overlapping profiles so distant
+                # jumps keep their full load and unmodified recovery.
+                start, end = max(a, b-51), min(b-1, a+50)
+                blend = smooth((ticks-start)/max(1, end-start))
+                push = lowered[ticks]+blend*(push-lowered[ticks])
+            lowered[ticks] = push
     for tick, kind, hand in shots:
         if kind not in ("set_shot", "free_throw"):
             continue

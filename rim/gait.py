@@ -139,6 +139,13 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
                 # No time to pick up this foot during a slow pivot. Hold
                 # the existing contact through a brief phase interruption.
                 feet[a:b, i] = True
+    # The next cadence can still be out of phase after a running landing.
+    # Extend the receiving support until the first recovery foot is down.
+    for arc in arcs:
+        if arc.running and arc.land < len(t):
+            recovery = slice(arc.land, arc.land+30)
+            free = ~feet[recovery].any(1) & (jump[recovery] == 0)
+            feet[recovery, 1-arc.hand] |= free
     return feet, cycle, blur(drive, 36), load, freq
 
 
@@ -252,16 +259,21 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
             # When the free shoe leaves early or steps through the
             # landing, raise it clear until its own scheduled touchdown.
             clearance[swing] = .041*h*smooth((ticks-lo)/16)*smooth((hi-ticks)/16)
-            for flight in arcs:
-                if flight.first >= b or flight.land <= a:
+            crossing = [f for f in arcs if f.first < b and f.land > a]
+            for n, flight in enumerate(crossing):
+                leg = flight_leg(rig, flight, i, ticks, lo, hi, root, forward, left)
+                if n == 0:
+                    point, angle, weight = leg
                     continue
-                point, angle, weight = flight_leg(rig, flight, i, ticks, lo, hi, root,
-                                                  forward, left)
-                active = weight > blend[swing]
-                indices = ticks[active]
-                target[indices] = point[active]
-                pitch[indices] += (angle[active]-pitch[indices])*weight[active]
-                blend[indices] = weight[active]
+                # One foot may remain free through consecutive jumps.
+                # Pass the target continuously from landing to launch.
+                land, begin = crossing[n-1].land, flight.first-1
+                mix = smooth(.5+(ticks-.5*(land+begin))/max(16, begin-land))
+                point += mix[:, None]*(leg[0]-point)
+                angle += mix*(leg[1]-angle)
+                weight += mix*(leg[2]-weight)
+            target[swing], blend[swing] = point, weight
+            pitch[swing] += (angle-pitch[swing])*weight
         else:
             base[swing, 2] += intensity*h*arc*(.024 + .034*drive[swing])
             pitch[swing] += intensity*.44*drive[swing]*arc*(1-u)
