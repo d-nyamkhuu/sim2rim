@@ -189,7 +189,18 @@ def _clearance(pose, heights, planted, owner, fps, ball, radius):
         if correction.any():
             active = _length(correction) > 0
             correction[:] = _smooth(_ease(correction, active, width), max(.5, .012*fps))
-    feet[planted] = 0
+    # Distribute collision corrections over the swing. Simply zeroing
+    # planted samples can displace the ankle by an entire shoe width on
+    # the first free tick. Keep the derivative zero at either contact.
+    window = max(2, round(.07*fps))
+    weight = np.ones_like(planted, dtype=float)
+    weight[planted] = 0.
+    for i in range(1, window):
+        u = i/window
+        w = u*u*(3-2*u)
+        np.minimum(weight[i:], w, out=weight[i:], where=planted[:-i])
+        np.minimum(weight[:-i], w, out=weight[:-i], where=planted[i:])
+    feet *= weight[..., None]
     return root, feet
 
 
@@ -234,7 +245,7 @@ def _window(joints, ball, radius, owner, planted, heights, fps, contacts):
         # Alternate collision and contact projections. All four limbs contribute
         # their reach residual to the same pelvis translation over nearby ticks.
         clear, step = _clearance(pose, heights, planted, owner, fps, ball, radius)
-        shift += clear
+        shift += _smooth(clear, max(.5, .02*fps))
         ankle += step
         gap, normal = _pads(pose, ball, radius)
         active |= gap < 0.
@@ -267,7 +278,7 @@ def _window(joints, ball, radius, owner, planted, heights, fps, contacts):
         for s in range(2):
             path = ankle[:, :, s] - joints[:, :, HIP[s]] - shift
             over = path - _limit(path, leg_reach[:, :, s])
-            shift += np.where(planted[:, :, s, None], over, 0.)
+            shift += _ease(over, planted[:, :, s], width)
         pose = joints + shift[:, :, None]
         _chain(pose, HIP, KNEE, ANKLE, ankle, knee, legs)
         for part in (HEEL, TOE):

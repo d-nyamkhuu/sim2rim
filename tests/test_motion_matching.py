@@ -72,6 +72,26 @@ class MatchingTests(unittest.TestCase):
             for key in ("tick", "type", "player"):
                 self.assertEqual([e[key] for e in self.original["events"]], [e[key] for e in result["events"]])
 
+    def test_collision_correction_is_continuous_through_liftoff(self):
+        # A shoe overlapping a nearby actor released its entire collision
+        # correction on the tick after toe-off. A planted reach correction
+        # could also leave the pelvis abruptly as the support foot changed.
+        for start, outcome, actor, side, tick in (
+            ("fullcourt_press", None, 1, "l", 121),
+            ("halfcourt", "steal_pass", 1, "r", 177),
+            ("halfcourt", "putback", 7, "l", 488),
+        ):
+            with self.subTest(start=start, outcome=outcome):
+                options = dict(self.options, start=start, duration=6., outcomes=outcome)
+                r = simulate(**options, solve_contacts=True, fps=120)
+                p = field(r, "joints")[tick-12:tick+12, actor]
+                for part in ("knee", "ankle"):
+                    change = np.diff(p[:, J[f"{side}_{part}"]], n=2, axis=0)*120
+                    self.assertLess(np.linalg.norm(change, axis=1).max(), 18.)
+                after = r["replay_metadata"]["contacts"]["after"]
+                self.assertLess(after["hand_gap_m"], .001)
+                self.assertLess(after["grounded_slide_mps"], .025)
+
     def test_free_throw_and_contest(self):
         for start in ("free_throw", "halfcourt"):
             options = dict(self.options, start=start, duration=3.0)
