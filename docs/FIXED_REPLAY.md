@@ -54,3 +54,17 @@ print(saved.clock, video["events"][0])
 ```
 
 All new recordings use the same 120 Hz simulation and pose stages as the production bridge. The v1 sampling API rounds the frame count to the nearest integer. Continuous poses interpolate between ticks except across a cut. Each event keeps its native tick and time, and its output frame is the first sample at or after the event, clamped to the last frame for trailing events. The archive stores full precision. Only the viewer rounds display coordinates.
+
+## Trim a prepared clip
+
+The `slice` command takes a prepared clip directory containing `scene.json` and `gt.npz`. For a synchronized rig, select a view such as `out/game/views/broadcast_main`. Use a separate output directory.
+
+```sh
+python -m sim2rim slice out/game --start-frame 2 --end-frame 24 --out out/window
+```
+
+Both endpoints are inclusive, starting at frame zero. At 6 fps this keeps 23 frames and 460 native ticks. An event at source tick 42 becomes tick 2. At fractional frame rates the first native tick may follow the first frame by `clock.tick_offset_s` seconds. The event time is `tick / tick_hz + tick_offset_s`.
+
+The new scene and world retain the game and shot clock readings. A hold already in progress begins at frame zero, with the pivot and accumulated steps intact. Original frame and tick offsets, selection and full-recording diagnostics are under `replay_metadata.origin`. Events after the last visible sample remain on the native clock with `observed=false`. An event selection requires a visible sample.
+
+A prepared slice can be relabeled with `python -m sim2rim relabel out/window` using Blender. For a rendered view the slice also copies each complete RGB or ID image sequence and renumbers scoreboard annotations. A Python camera hook discards these image passes because the original pixels may no longer line up with the camera. Relabeling can regenerate an overlay from a complete RGB sequence. A missing sequence still permits geometry-only labels.

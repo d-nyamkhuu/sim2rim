@@ -229,14 +229,15 @@ def write_events(clip_dir, clip, frames) -> None:
     for e in clip["events"]:
         if e["type"] == "floor_bounce":
             continue
-        fr, visible = vis_frames.get(e["frame"]), "visible"
+        fr = vis_frames.get(e["frame"])
+        visible = "visible" if fr is not None and e.get("observed", True) else "not shown"
         if fr is not None and e.get("player") is not None:
             o = next((o for o in fr["objects"] if o["track_id"] == e["player"]), None)
             if o is not None and not o["in_view"]:
                 visible = "not shown"
         ms = int(round(e["t"] * 1000))
         ann.append(dict(gameTime=_game_clock(ms), label=e["type"], position=str(ms), frame=e["frame"],
-                        team=team_name.get(e["team"], "not applicable"), visibility=visible,
+                        team=team_name.get(e["team"], "not applicable"), visibility=visible, observed=e.get("observed", True),
                         player=e.get("player"), other=e.get("other"), xy=e.get("xy"), attributes=e.get("attrs", {})))
     _dump_json(os.path.join(d, "Labels-v2.json"), dict(UrlLocal=clip["clip_id"], annotations=ann, labels=EVENT_LABELS, fps=fps), indent=1)
     segs = []

@@ -235,6 +235,8 @@ def _interactions(frames, contest_targets, pass_targets):
         if pass_targets is not None and pass_targets[fi] >= 0 and holder in objects:
             edges[fi].add(("passing", holder, int(pass_targets[fi])))
         for event in row["events"]:
+            if not event.get("observed", True):
+                continue
             kind, src, dst = event["type"], event["player"], event["other"]
             if kind in ("whistle", "possession_change", "possession_start"):
                 passing = screen = trap = shooter = None

@@ -257,7 +257,10 @@ def main(argv=None):
         return 0
     if a.cmd == "overlay":
         from .export.viz import overlay_video
-        print(overlay_video(a.clip_dir))
+        try:
+            print(overlay_video(a.clip_dir))
+        except (ValueError, OSError, KeyError) as exc:
+            ap.error(str(exc))
         return 0
     if a.cmd == "verify":
         from .export.verify import verify_clip
@@ -269,7 +272,10 @@ def main(argv=None):
         return 0
     if a.cmd == "slice":
         from .clip import slice_clip
-        print(slice_clip(a.clip_dir, a.out, a.start_frame, a.end_frame))
+        try:
+            print(slice_clip(a.clip_dir, a.out, a.start_frame, a.end_frame))
+        except (ValueError, OSError, KeyError) as exc:
+            ap.error(str(exc))
         return 0
     if a.cmd == "prebake-humans":
         from .assets import humans
