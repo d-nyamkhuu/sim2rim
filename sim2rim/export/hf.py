@@ -24,6 +24,7 @@ import tarfile
 from ..clip import view_dirs
 from ..core.paths import clip_root_dir
 from ..world import WORLD_FILE
+from .publication import staged_dataset
 
 _SINGLE_ANNOTATION_FILES = (
     "scene.json",
@@ -262,10 +263,12 @@ def export_hf_dataset(out_dir: str | Path, manifest_rows: list[dict], *, shard_s
                       video_only: bool = False, progress=print) -> dict:
     """Export completed clips into a Hugging Face Hub-ready Hybrid layout under `<out_dir>/hf/`."""
     root = Path(out_dir)
-    hf_root = root / "hf"
-    if hf_root.is_dir():
-        shutil.rmtree(hf_root)
-    hf_root.mkdir(parents=True, exist_ok=True)
+    with staged_dataset(root / "hf") as hf_root:
+        summary = _write_hf(root, hf_root, manifest_rows, shard_size, video_only, progress)
+    return dict(root=str(root / "hf"), splits=summary)
+
+
+def _write_hf(root, hf_root, manifest_rows, shard_size, video_only, progress):
 
     by_split: dict[str, list[tuple[str, dict]]] = {}
     for row in manifest_rows:
@@ -383,4 +386,4 @@ def export_hf_dataset(out_dir: str | Path, manifest_rows: list[dict], *, shard_s
 
     if split_files:
         (hf_root / "README.md").write_text(_dataset_card(split_files, summary, table_format=table_format))
-    return dict(root=str(hf_root), splits=summary)
+    return summary

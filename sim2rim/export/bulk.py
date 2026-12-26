@@ -23,6 +23,7 @@ from ..pipeline import PHASES, ClipConfig, ENVIRONMENTS, is_clip_done, is_phase_
 from ..sim.events import event_selector
 from ..bridge import DEFENSE_SCHEMES
 from .hf import export_hf_dataset
+from .publication import staged_dataset
 
 ALL_FORMATS = ("coco", "yolo", "mot", "tracknet", "events", "ava", "court", "crops", "play_by_play")
 TASKS: dict[str, tuple[str, ...]] = {
@@ -439,6 +440,11 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
     avoids flat directories with millions of files.
     """
     root = Path(out_dir)
+    with staged_dataset(root / "splits") as splits:
+        return _write_shards(root, splits, manifest_rows, shard_size, formats, video_only)
+
+
+def _write_shards(root, splits, manifest_rows, shard_size, formats, video_only):
     by_split: dict[str, list[tuple[str, dict]]] = {}
     for row in manifest_rows:
         cdir = root / row["rel_dir"]
@@ -456,27 +462,24 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
     all_yolo: dict[str, dict[str, list[str]]] = {"detect": {}, "pose": {}, "court": {}}
     all_yolo_yaml: dict[str, str | None] = {"detect": None, "pose": None, "court": None}
     for split, items in by_split.items():
-        sroot = root / "splits" / split
-        # Shard membership depends on which clips are complete, so a resumed run re-shards from scratch: stale
-        # shards from an earlier run would otherwise repeat clips that moved to another shard.
-        for sub in ("coco", "yolo", "mot"):
-            if (sroot / sub).is_dir():
-                shutil.rmtree(sroot / sub)
+        sroot = splits / split
         sroot.mkdir(parents=True, exist_ok=True)
-        index_rows = [
-            dict(
+        index_rows = []
+        for v, row in items:
+            scene_path = Path(v, "scene.json")
+            scene = json.loads(scene_path.read_text()) if scene_path.is_file() else {}
+            video, master = Path(v, "video.mp4"), Path(v, "labels/master.jsonl")
+            index_rows.append(dict(
                 clip_id=_seq_id(v, row["split"]),
                 split=split,
                 seed=row["seed"],
                 path=os.path.relpath(v, root),
-                video=os.path.relpath(os.path.join(v, "video.mp4"), root) if os.path.isfile(os.path.join(v, "video.mp4")) else None,
-                master=os.path.relpath(os.path.join(v, "labels", "master.jsonl"), root) if os.path.isfile(os.path.join(v, "labels", "master.jsonl")) else None,
-                environment=row["config"].get("environment"),
-                camera=row["config"].get("camera"),
+                video=os.path.relpath(video, root) if video.is_file() else None,
+                master=os.path.relpath(master, root) if master.is_file() else None,
+                environment=scene.get("env", {}).get("type") or row["config"].get("environment"),
+                camera=scene.get("camera") or row["config"].get("camera"),
                 required_event=row["config"].get("required_event"),
-            )
-            for v, row in items
-        ]
+            ))
         _write_jsonl_atomic(sroot / "clips.jsonl", index_rows)
 
         n_shards = max(1, math.ceil(len(items) / shard_size))
@@ -493,7 +496,7 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
                     sp = sroot / "coco" / f"{name[:-5]}_shard_{si:04d}.json"
                     ok, *coco_off[name] = _merge_coco_shard(root, sp, cdirs, name, *coco_off[name])
                     if ok:
-                        coco_shards[name].append(os.path.relpath(sp, root))
+                        coco_shards[name].append(str(Path("splits") / sp.relative_to(splits)))
             if not video_only and "yolo" in fmt_set:
                 for sub in ("detect", "pose", "court"):
                     img_dir = sroot / "yolo" / sub / f"shard_{si:04d}" / "images"
@@ -527,7 +530,7 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
                 if dirs:
                     # Per-split YAML (val mirrors train so Ultralytics accepts it); the cross-split YAML is below.
                     (sroot / "yolo" / sub / "data.yaml").write_text(_yolo_yaml(yolo_yaml[sub], dict(train=dirs, val=dirs)))
-                    all_yolo[sub][split] = [os.path.relpath(sroot / "yolo" / sub / d, root / "splits") for d in dirs]
+                    all_yolo[sub][split] = [os.path.relpath(sroot / "yolo" / sub / d, splits) for d in dirs]
                     all_yolo_yaml[sub] = all_yolo_yaml[sub] or yolo_yaml[sub]
         if not video_only and "mot" in fmt_set:
             mdir, seqs = sroot / "mot" / split, []
@@ -558,7 +561,7 @@ def export_shards(out_dir: str | Path, manifest_rows: list[dict], *, shard_size:
         if per_split.get("train"):
             entries = dict(train=per_split["train"], val=per_split.get("val") or per_split["train"],
                            test=per_split.get("test") or [])
-            (root / "splits" / f"yolo_{sub}.yaml").write_text(_yolo_yaml(all_yolo_yaml[sub], entries))
+            (splits / f"yolo_{sub}.yaml").write_text(_yolo_yaml(all_yolo_yaml[sub], entries))
     return summary
 
 
@@ -628,7 +631,11 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
                     for (i, _), res in zip(starved, retry):
                         results[i] = res
             fail_path = root / "failures.jsonl"
-            for (row, _, _), (cdir, err) in zip(pending, results):
+            by_dir = dict(results)
+            for row, cfg, cdir in pending:
+                err = by_dir.get(cdir, "Backend did not report a result")
+                if err is None and not is_phase_done(cdir, spec.phase, cfg):
+                    err = f"Backend returned without completing phase {spec.phase!r}"
                 if err is not None:
                     failed.append(dict(clip_id=row["clip_id"], split=row["split"], seed=row["seed"],
                                        phase=spec.phase, dir=cdir, error=err))
@@ -637,11 +644,16 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
                     for item in failed:
                         f.write(json.dumps(item) + "\n")
 
-    completed_rows = [r for r in work_rows if is_phase_done(str(root / r["rel_dir"]), spec.phase, ClipConfig(**r["config"]))]
+    failed_ids = {item["clip_id"] for item in failed}
+    if shards_only:
+        completed_rows = [r for r in work_rows if is_clip_done(str(root / r["rel_dir"]), ClipConfig(**r["config"]))]
+    else:
+        completed_rows = [r for r in work_rows if r["clip_id"] not in failed_ids]
     shard_summary, hf_summary = {}, {}
     should_export = shards_only or (spec.phase in ("all", "finish") and spec.worker_slice is None)
     if should_export and (spec.merge or spec.hf_export or shards_only):
-        done_all = [r for r in rows if is_clip_done(str(root / r["rel_dir"]), ClipConfig(**r["config"]))]
+        done_all = completed_rows if spec.worker_slice is None else [
+            r for r in rows if is_clip_done(str(root / r["rel_dir"]), ClipConfig(**r["config"]))]
         if done_all:
             formats, video_only = spec.outputs()
             if spec.merge or shards_only:
@@ -666,6 +678,6 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
         hf=hf_summary,
     )
     if spec.worker_slice is None:
-        (root / "dataset_stats.json").write_text(json.dumps(stats, indent=2))
+        _write_json_atomic(root / "dataset_stats.json", stats)
     progress(f"[sim2rim/bulk] finished (phase={spec.phase}): {len(completed_rows)}/{len(work_rows)} clips ready ({len(failed)} failed)")
     return dict(dry_run=False, manifest=str(manifest_path), **stats)
