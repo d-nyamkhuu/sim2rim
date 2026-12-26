@@ -70,7 +70,7 @@ OUTCOMES = (
 )
 
 
-def sample_outcome(seed: int, weights: Mapping[str, float]) -> str:
+def sample_outcome(seed: int, weights: Mapping[str, float], possession=0) -> str:
     """Reproducible weighted sample, independent of user dictionary order."""
     if not weights or set(weights).difference(OUTCOMES):
         raise ValueError("Supply a nonempty mapping of outcome names to weights")
@@ -78,7 +78,7 @@ def sample_outcome(seed: int, weights: Mapping[str, float]) -> str:
     if p.ndim != 1 or not np.isfinite(p).all() or min(p) < 0 or max(p) <= 0:
         raise ValueError("Expected finite nonnegative weights with positive total")
     p /= max(p)
-    return str(rng(seed, "outcome").choice(OUTCOMES, p=p / p.sum()))
+    return str(rng(seed, f"outcome:{possession}").choice(OUTCOMES, p=p / p.sum()))
 
 
 def _names(values: str | Sequence[str] | None) -> tuple[str, ...]:
@@ -101,6 +101,17 @@ class EventSearchError(ValueError):
         )
 
 
+def trial_seed(seed: int, index: int) -> int:
+    """Attempt zero replays the requested seed. Retries use separate streams."""
+    if index < 0:
+        raise ValueError("Negative attempt index")
+    return (
+        seed
+        if not index
+        else int(rng(seed, f"event_attempt:{index}").integers(1, 2**63))
+    )
+
+
 def search(run, seed: int, required, limit: int):
     """Run independent simulations, retaining the complete rejection history."""
     if type(limit) is not int or limit < 1:
@@ -108,7 +119,7 @@ def search(run, seed: int, required, limit: int):
     wanted = _names(required)
     attempts = []
     for index in range(limit):
-        trial = seed + index
+        trial = trial_seed(seed, index)
         record = {"seed": trial}
         attempts.append(record)
         try:
@@ -230,7 +241,7 @@ def simulate(
             name = actual if not idx else "halfcourt"
             result = ordered[idx] if idx < len(ordered) else None
             if weights is not None:
-                result = sample_outcome(trial + idx, weights)
+                result = sample_outcome(trial, weights, idx)
             if name == "halfcourt" and result is None:
                 return
             played.append(

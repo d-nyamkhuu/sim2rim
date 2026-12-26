@@ -8,6 +8,7 @@ from rim.rules import (
     Infeasible,
     sample_outcome,
     search,
+    trial_seed,
 )
 
 
@@ -38,7 +39,7 @@ class Requests(unittest.TestCase):
             if seed == 6:
                 raise Infeasible("catch")
             events = [{"type": "pass", "kind": "bounce"}]
-            if seed == 8:
+            if seed == trial_seed(6, 2):
                 events.append(
                     {"type": "score", "kind": "layup", "outcome": "make_layup"}
                 )
@@ -46,10 +47,12 @@ class Requests(unittest.TestCase):
 
         with self.assertRaises(EventSearchError) as exhausted:
             search(trial, 6, "make_layup", 2)
-        self.assertEqual([a["seed"] for a in exhausted.exception.attempts], [6, 7])
+        self.assertEqual(
+            [a["seed"] for a in exhausted.exception.attempts], [6, trial_seed(6, 1)]
+        )
         requested = "pass:bounce,make_layup,made:layup"
         result = search(trial, 6, requested, 3)
-        self.assertEqual(result.meta["event_attempts"][-1], {"seed": 8})
+        self.assertEqual(result.meta["event_attempts"][-1], {"seed": trial_seed(6, 2)})
         with self.assertRaisesRegex(ValueError, "positive"):
             search(trial, 1, "miss", 0)
         with self.assertRaisesRegex(ValueError, "configuration"):
@@ -57,3 +60,15 @@ class Requests(unittest.TestCase):
 
     def fail_config(self):
         raise ValueError("configuration")
+
+    def test_streams_are_not_neighboring_seeds(self):
+        self.assertEqual(trial_seed(7, 0), 7)
+        draws = {trial_seed(seed, idx) for seed in range(32) for idx in range(4)}
+        self.assertEqual(len(draws), 128)
+        weights = {"make_layup": 0.5, "dunk": 0.5}
+        self.assertTrue(
+            any(
+                sample_outcome(seed + 1, weights) != sample_outcome(seed, weights, 1)
+                for seed in range(20)
+            )
+        )
