@@ -18,6 +18,29 @@ from tools.realism.audit_clip import load_rig
 
 
 class ArmMotion(unittest.TestCase):
+    def test_unobserved_tail_does_not_pin_an_early_tip_or_block(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from sim2rim.bridge import simulate as video
+
+        clip = video(duration=.975, fps=24, seed=1, hand="right", start="jump_ball")
+        event = next(e for e in clip["events"] if e["type"] == "tip")
+        self.assertFalse(event["observed"])
+        self.assertEqual(event["frame"], len(clip["frames"])-1)
+        pid = event["player"]
+        frames = clip["frames"]
+        self.assertFalse(frames[-1]["hand_contact"][pid].any())
+        joints = np.array([f["joints"][pid] for f in frames])
+        ball = np.array([f["ball_pos"] for f in frames])
+        arm = SimpleNamespace(data=SimpleNamespace(bones={}))
+        for name in ("tip", "deflection", "block"):
+            with self.subTest(name=name), patch.object(rp, "_overhead_reach", return_value=[]) as reach:
+                rp._pose_hands(arm, {}, {}, joints, J, ball, [dict(event, type=name)], 24,
+                               None, .1194, None, np.zeros(len(ball), bool))
+                # The final sample remains free to follow its native motion.
+                self.assertTrue(reach.call_args.args[4][-1])
+
     def test_mirrored_free_wrist_corrections_reduce_the_same_anatomical_roll(self):
         # With the elbow bent 90 degrees, thumb-up points back towards
         # the shoulder. The same anatomical turn has opposite world signs.

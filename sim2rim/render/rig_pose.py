@@ -448,7 +448,9 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
     blocks = {side: np.zeros(len(frames), bool) for side in swats}
     for ev in releases:
         t = int(ev["frame"])
-        if ev["type"] not in ("block", "tip", "deflection") or not 0 <= t < len(frames):
+        # A source event can be retained after the last video sample.
+        # Its clamped frame is not an observed hand contact.
+        if not ev.get("observed", True) or ev["type"] not in ("block", "tip", "deflection") or not 0 <= t < len(frames):
             continue
         side = ev.get("attrs", {}).get("hand")
         if ev["type"] != "block":
