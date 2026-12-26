@@ -100,3 +100,22 @@ COURTS = {name: court_for(name) for name in SPECS}
 def recorded_court(metadata):
     return court_for(metadata.get("court", "nba"), metadata.get("board_shape", "rect"),
                      metadata.get("environment"))
+
+
+def board_faces(court, side):
+    """Shared glass, trim and lower padding geometry for Blender and masks."""
+    profile = court.board_profile()
+    center = profile.mean(axis=0)
+    x = side*court.board
+    outer = np.column_stack((np.full(len(profile), x), profile))
+    back = outer + [side*court.backboard_thickness, 0., 0.]
+    inner = outer.copy()
+    inner[:, 1:] = center + .943*(profile-center)
+    inner[:, 0] -= side*.001
+    yield "glass", outer
+    yield "glass", back[::-1]
+    for i in range(len(profile)):
+        j = (i+1) % len(profile)
+        trim = "padding" if i == 0 else "frame"
+        yield trim, (outer[i], outer[j], back[j], back[i])
+        yield trim, (outer[i], inner[i], inner[j], outer[j])
