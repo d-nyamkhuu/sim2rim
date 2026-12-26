@@ -246,6 +246,7 @@ def _events(replay, native, times=None):
     kinds = {
         "three": "jump_shot",
         "jumper": "jump_shot",
+        "set_shot": "jump_shot",
         "hook": "hook_shot",
         "alley_oop": "alley_oop_dunk",
         "tov_charge": "offensive_charge",
@@ -455,7 +456,7 @@ def _actions(frames, events):
         if name == "shot_start":
             active[p] = k
         elif name == "shot":
-            action = mapping.get(kind, kind)
+            action = "set_shot" if e["attrs"].get("native_kind") == "set_shot" else mapping.get(kind, kind)
             for frame in frames[active.pop(p, k) : k + 1]:
                 frame["action"][p] = action
             if kind in ("putback", "alley_oop_dunk", "alley_oop_layup"):
@@ -470,6 +471,7 @@ def _actions(frames, events):
                 else {
                     "chest": "pass_chest",
                     "skip": "pass_skip",
+                    "onehand": "pass_onehand",
                     "bounce": "pass_bounce",
                     "lob": "pass_overhead",
                     "handoff": "pass_handoff",
@@ -567,7 +569,108 @@ def _dribble_phases(replay):
     return phases
 
 
-def _frames(replay, sampled, events):
+def _situational_actions(replay, ticks, frames, events):
+    """Refine generic actions only where the unretargeted play supports the label."""
+    # Native velocities span a short interval around the sampled tick. Output
+    # FPS and later wrist/foot retargeting must not change the tactical read.
+    joints = replay.joints[:, :10]
+    roots = joints[:, :, J["pelvis"]]
+    v = _velocity(roots[:, :, :2], replay.meta["cuts"])
+    for e in events:
+        if e["type"] != "catch" or not e["observed"] or e["player"] is None:
+            continue
+        p, t = e["player"], e["tick"]
+        if p >= 10 or np.linalg.norm(v[t, p]) < 3.3:
+            continue
+        start, stop = np.searchsorted(ticks, [t - 8, t + 9])
+        for f in frames[start:stop]:
+            if f["action"][p] == "catch":
+                f["action"][p] = "running_catch"
+
+    active = np.array([not (f["dead"] or f["paused"]) for f in frames])
+    owner = replay.owner[ticks]
+    i = np.flatnonzero(active & (owner >= 0) & (owner < 10))
+    if not len(i):
+        return
+    t, h = ticks[i], owner[i]
+    xy = roots[t, :, :2]
+    height = np.array([p["height"] for p in replay.actors[:10]])
+    body = roots[t, h]
+    ball = replay.ball[t]
+    reach = ball[:, :2] - body[:, :2]
+    # A protective dribble puts the handler between a close defender and
+    # the ball. A defender merely standing near the bounce is insufficient.
+    offset = xy - body[:, None, :2]
+    gap = np.linalg.norm(offset, axis=2)
+    opponent = np.arange(10) % 2 != h[:, None] % 2
+    shaded = (offset * reach[:, None]).sum(2) < -0.16 * gap
+    protect = (opponent & (gap < 1.55) & shaded).any(1)
+
+    # A triple-threat stance is stationary, crouched and squared to the
+    # basket, with both feet down and a two-hand grip near the waist.
+    hip = joints[t, h, J["l_hip"]] - joints[t, h, J["r_hip"]]
+    facing = np.column_stack((hip[:, 1], -hip[:, 0]))
+    sign = replay.meta.get("attack_sign", 1) * (1 - 2 * (h % 2))
+    rim = get_court(replay.meta["court"]).basket_x(1)
+    aim = np.column_stack((sign * rim - body[:, 0], -body[:, 1]))
+    square = (facing * aim).sum(1) > 0.75 * np.linalg.norm(facing, axis=1) * np.linalg.norm(aim, axis=1)
+    threat = (
+        square
+        & replay.feet[t, h].all(1)
+        & replay.hands[t, h].all(1)
+        & (np.linalg.norm(v[t, h], axis=1) < 0.55)
+        & (body[:, 2] < 0.53 * height[h])
+        & (ball[:, 2] > 0.47 * height[h])
+        & (ball[:, 2] < 0.74 * height[h])
+    )
+    for k, player in enumerate(h):
+        f = frames[i[k]]
+        action = f["action"]
+        if protect[k] and f["ball_state"] == "dribble" and action[player] == "dribble":
+            action[player] = "dribble_protect"
+        elif threat[k] and action[player] == "hold":
+            action[player] = "triple_threat"
+        receiver = f["pass_target"]
+        if receiver is not None and receiver < 10 and action[receiver] == "idle":
+            tick = t[k]
+            torso = joints[tick, receiver]
+            hips = torso[J["l_hip"]] - torso[J["r_hip"]]
+            front = np.array([hips[1], -hips[0]])
+            if (
+                np.linalg.norm(v[tick, receiver]) < 1.8
+                and replay.feet[tick, receiver].all()
+                and front @ -offset[k, receiver] > 0.65 * np.linalg.norm(front) * gap[k, receiver]
+            ):
+                action[receiver] = "ready"
+
+    # A closeout reduces the ball gap under the defender's own momentum.
+    # Denial requires a raised hand obstructing the direct pass to the mark.
+    marks = np.stack([frames[k]["guarding_pid"][:10] for k in i])
+    rows, d = np.nonzero((marks >= 0) & (marks < 10))
+    if not len(rows):
+        return
+    mark = marks[rows, d]
+    delta = offset[rows, d]
+    distance = gap[rows, d]
+    tick = t[rows]
+    approach = -(v[tick, d] * delta).sum(1)
+    closing = approach + (v[tick, h[rows]] * delta).sum(1)
+    closing_out = (mark == h[rows]) & (distance > 1.0) & (distance < 4.5) & (approach > 2.2 * distance) & (closing > 1.0 * distance)
+    lane = offset[rows, mark]
+    length2 = np.maximum((lane * lane).sum(1), 1.0e-6)
+    pads = joints[tick, d][:, _CONTACT[:2]]
+    relative = pads[:, :, :2] - body[rows, None, :2]
+    along = (relative * lane[:, None]).sum(2) / length2[:, None]
+    cross = np.linalg.norm(relative - along[:, :, None] * lane[:, None], axis=2)
+    obstructed = (along > 0.25) & (along < 0.9) & (cross < 0.45) & (pads[:, :, 2] > 0.53 * height[d, None])
+    denying = (mark != h[rows]) & (np.linalg.norm(delta - lane, axis=1) < 1.7) & obstructed.any(1)
+    for k in np.flatnonzero(closing_out | denying):
+        action = frames[i[rows[k]]]["action"]
+        if action[d[k]] == "defense":
+            action[d[k]] = "closeout" if closing_out[k] else "deny"
+
+
+def _frames(replay, sampled, events, reference=None):
     from .sim.footwork import GatherTracker
 
     meta = replay.meta
@@ -727,6 +830,7 @@ def _frames(replay, sampled, events):
         )
         previous = tick
     _actions(frames, events)
+    _situational_actions(reference if reference is not None else replay, ticks, frames, events)
     return frames
 
 
@@ -947,8 +1051,8 @@ def simulate(
         options["require_event"] = required_event
     replay = _record(options, required_event, cache_dir, fps)
 
-    def publish(recording):
-        result = sample(recording, fps, board_shape, required_event=required_event)
+    def publish(recording, reference=None):
+        result = sample(recording, fps, board_shape, required_event=required_event, _reference=reference)
         _roster(result, teams, n_refs)
         from .sim.game import Game
 
@@ -956,13 +1060,14 @@ def simulate(
         return result
 
     baseline = None
+    source = replay
     if motion_catalog is not None or solve_contacts:
         from .sim.motion import postprocess
 
         if keep_baseline:
             baseline = publish(replay)
         replay = postprocess(replay, motion_catalog, solve_contacts, cache_dir)
-    result = publish(replay)
+    result = publish(replay, source)
     if baseline is not None:
         result["baseline"] = baseline
     if progress:
@@ -1010,7 +1115,7 @@ def _roster(result, teams, n_refs):
                 event[key] = None
 
 
-def sample(replay, fps, board_shape=None, *, required_event=None):
+def sample(replay, fps, board_shape=None, *, required_event=None, _reference=None):
     """Adapt a native rim.game or rim.rules recording without mutating it."""
     if replay.meta.get("source") != "game":
         raise ValueError("Expected a native full-court game replay")
@@ -1027,7 +1132,7 @@ def sample(replay, fps, board_shape=None, *, required_event=None):
     events = _sampled_events(replay, sampled, keep_trailing=True)
     for e in events:
         e["observed"] = bool(e["t"] <= sampled["time"][e["frame"]] + 1e-9)
-    frames = _frames(replay, sampled, events)
+    frames = _frames(replay, sampled, events, _reference)
     people = [
         {
             "pid": a["id"],

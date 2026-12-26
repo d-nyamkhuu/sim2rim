@@ -362,3 +362,31 @@ class ProductionBridge(unittest.TestCase):
         self.assertNotIn("catch", [e.type for e in result["game"].events])
         delivery = next(e for e in result["game"].events if e.type == "pass")
         self.assertNotIn("intended_outcome", delivery.attrs)
+
+    def test_pose_and_assignment_evidence_for_situational_actions(self):
+        def examples(start, label):
+            result = simulate(4, 24, 1, start=start)
+            rows = [(f, i) for f in result["frames"] for i, action in enumerate(f["action"]) if action == label]
+            self.assertTrue(rows, label)
+            return rows
+
+        for f, p in examples("halfcourt", "ready"):
+            self.assertEqual(f["pass_target"], p)
+            self.assertTrue(f["foot_contact"][p].all())
+        for f, p in examples("halfcourt", "deny"):
+            mark = f["guarding_pid"][p]
+            self.assertNotEqual(mark, f["ball_holder"])
+            self.assertLess(np.linalg.norm(f["pos"][mark] - f["pos"][p]), 1.7)
+        for f, p in examples("post_iso", "closeout"):
+            self.assertEqual(f["guarding_pid"][p], f["ball_holder"])
+            to_handler = f["pos"][f["ball_holder"]] - f["pos"][p]
+            self.assertGreater(f["vel"][p] @ to_handler, 2.2 * np.linalg.norm(to_handler))
+        for f, p in examples("pnr", "triple_threat"):
+            self.assertTrue(f["foot_contact"][p].all() and f["hand_contact"][p].all())
+            self.assertEqual(f["ball_holder"], p)
+        for f, p in examples("outlet_break", "dribble_protect"):
+            self.assertEqual(f["ball_state"], "dribble")
+            ball = f["ball_pos"][:2] - f["pos"][p]
+            opponents = f["pos"][1 - p % 2 : 10 : 2] - f["pos"][p]
+            self.assertTrue(any(v @ ball < 0 and np.linalg.norm(v) < 1.55 for v in opponents))
+        self.assertTrue(any(np.linalg.norm(f["vel"][p]) >= 3.3 for f, p in examples("outlet", "running_catch")))
