@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _jersey_offset, _leg_swing_mask
+from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _jersey_offset, _leg_swing_mask, _waist_panel
 
 
 class UniformTests(unittest.TestCase):
@@ -28,12 +28,40 @@ class UniformTests(unittest.TestCase):
         dist = _binding_distance(v, [[i, (i + 1) % 4, 4] for i in range(4)])
         np.testing.assert_allclose(dist, [0, 0, 0, 0, 0.07 / np.sqrt(2)], atol=1e-9)
 
+    def test_waist_layers_share_bind_weights_through_hip_rotation(self):
+        names = ["pelvis", "thigh_l", "thigh_r"]
+        body = np.array([[0.18, 0.02, 1.1], [0, 0.12, 1.1], [-0.18, 0.02, 1.1]])
+        skin = np.array([[0.07, 0.09, z] for z in (1.035, 1.07, 1.11, 1.15)])
+        layers = []
+        for jersey in (True, False):
+            shell = skin.copy()
+            weights = np.tile([0.45, 0.55, 0.0], (len(skin), 1))
+            _waist_panel(shell, skin, weights, names, 1.1, 1, jersey, body)
+            # Rotate the thigh by ninety degrees and evaluate linear skinning.
+            layers.append(weights[:, 0] * shell[:, 1] + weights[:, 1] * (shell[:, 2] - 1.1))
+        self.assertTrue(np.all(layers[0] - layers[1] > 0.012))
+
     def test_shorts_join_blends_out_opposite_leg_motion(self):
         x = np.array([-0.08, -0.0175, -0.001, 0, 0.001, 0.0175, 0.08])
         left, right = _leg_swing_mask(x, 1), _leg_swing_mask(x, -1)
         np.testing.assert_allclose(left, right[::-1])
         np.testing.assert_allclose(left[[0, 3, 5, 6]], [0, 0, 0.5, 1])
         self.assertLess(np.ptp((left - right)[2:5]), 0.01)
+
+    def test_rear_waistband_bridges_the_hollow_and_damps_each_thigh(self):
+        x = np.array([-0.16, -0.08, -0.01, 0.0, 0.01, 0.08, 0.16])
+        y = np.array([0.01, 0.1, 0.08, 0.06, 0.08, 0.1, 0.01])
+        skin = np.column_stack((x, y, np.full_like(x, 1.1)))
+        for jersey in (True, False):
+            with self.subTest(jersey=jersey):
+                shell = skin.copy()
+                weights = np.tile([0.4, 0.3, 0.3], (len(x), 1))
+                _waist_panel(shell, skin, weights, ["pelvis", "thigh_l", "thigh_r"], 1.1, 1, jersey, skin)
+                self.assertTrue(np.all(np.diff(shell[:, 0]) > 0))
+                self.assertGreater(shell[3, 1], shell[1, 1])
+                self.assertGreater(shell[3, 1], shell[5, 1])
+                self.assertLess(weights[3, 1:].sum(), 0.20)
+                np.testing.assert_allclose(weights.sum(1), 1)
 
     def test_lag_tracks_acceleration_and_resets_on_cuts(self):
         x = np.r_[0:5, np.full(5, 4), 100:105].astype(float)[:, None]

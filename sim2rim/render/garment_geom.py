@@ -231,6 +231,41 @@ def _cloth_lag(points, fps, cuts):
     return lag
 
 
+def _waist_panel(verts, skin, weights, names, hip_z, scale, jersey, body):
+    """Span both hips with one panel, including the unstitched edge of the jersey."""
+    x, y, z = skin.T
+    height = (z - hip_z) / scale
+    rear = np.clip((y / scale + 0.045) / 0.085, 0, 1)
+    band = np.clip((0.18 - height) / 0.10, 0, 1)
+    band *= np.clip((height + 0.16) / 0.105, 0, 1)
+    # Detach the waistband from the thighs gradually. Retain some pull on
+    # the sides of the shorts as a knee drives up.
+    share = band * (0.45 + 0.55 * rear) * 0.95
+    for side in ("l", "r"):
+        thigh = names.index("thigh_" + side)
+        transfer = weights[:, thigh] * share
+        weights[:, thigh] -= transfer
+        weights[:, names.index("pelvis")] += transfer
+
+    # The centreline has closely spaced vertices with normals pointing
+    # at one another. Extruding those individually can invert the back panel.
+    rim = body[(abs(body[:, 2] - hip_z) < 0.060 * scale) & (body[:, 1] > 0)]
+    if not len(rim):
+        return
+    width = max(float(abs(rim[:, 0]).max()), 1e-6)
+    depth = rim[:, 1].max()
+    u = x / width
+    # Continue the same oval profile under the jersey. An independently
+    # fitted waistband pokes through the shirt when the hip turns.
+    a = np.arctan2((y + 0.025 * scale) / (depth + 0.025 * scale), u)
+    ease = scale * (0.031 + 0.004 * np.sin(7 * a + height * 8)) if jersey else 0.004 * scale
+    blend = band * np.clip((y / scale + 0.09) / 0.105, 0, 1)
+    verts[:, 0] += blend * ((width + ease) * np.cos(a) - verts[:, 0])
+    verts[:, 1] += blend * ((depth + ease + 0.033 * scale) * np.sin(a) - 0.025 * scale - verts[:, 1])
+    if jersey:
+        verts[:, 2] += blend * (z + scale * (0.022 + 0.005 * np.sin(4 * u)) - verts[:, 2])
+
+
 def _drape_jersey(verts, skin, normals, polys, clearance, hip_z, chest_z, tree):
     depth = np.clip((chest_z - skin[:, 2]) / (chest_z - hip_z), 0, 1)
     amount = np.clip(1 - abs(skin[:, 0]) / max(0.55 * abs(skin[:, 0]).max(), 1e-9), 0, 1) * np.clip(depth * 4, 0, 1)
@@ -337,13 +372,17 @@ def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, kn
         # Loose panels break into long, oblique flutes around each thigh.
         angle = np.arctan2(radial[leg, 1], sign * radial[leg, 0])
         phase = 4 * fit + sign * depth[leg] * 2.7
-        gap += scale * (0.011 * np.cos(5 * angle + phase) + 0.007 * np.sin(3 * angle - phase))
-        gap = np.minimum(gap * (1 - 0.50 * inward ** 2), np.maximum(abs(skin[leg, 0]) - 0.005 * scale, 0) / np.maximum(inward, 1e-9))
+        gap += scale * (0.013 * np.cos(5 * angle + phase) + 0.008 * np.sin(3 * angle - phase) - 0.006)
+        gap = np.minimum(np.maximum(gap, 0.008 * scale) * (1 - 0.50 * inward ** 2), np.maximum(abs(skin[leg, 0]) - 0.005 * scale, 0) / np.maximum(inward, 1e-9))
         verts[leg] += t[:, None] * (skin[leg] + radial[leg] * gap[:, None] - verts[leg])
         tuck[leg] = np.minimum(0.011 * scale, 0.48 * gap)
         near = np.flatnonzero(leg & (skin[:, 2] < mean_z + 0.10 * scale))
         closest = loop[np.argmax(radial[near] @ radial[loop].T, axis=1)]
         verts[near, 2] += np.clip(1 - (skin[near, 2] - skin[closest, 2]) / (0.10 * scale), 0, 1) * (mean_z - skin[closest, 2])
+        # Keep a small uneven break where the lower edge hangs away
+        # from the quadriceps. The turned-in hem uses the same offset.
+        break_z = 0.009 * np.cos(3 * angle + sign * fit) + 0.006 * np.sin(5 * angle - fit)
+        verts[leg, 2] += scale * break_z * np.clip((depth[leg] - 0.5) / 0.3, 0, 1)
     _bridge_hollows(verts, polys, radial, np.clip(depth * 2, 0, 1))
     # Span the centre back instead of tracing the anatomical cleft.
     across = np.zeros_like(verts)
@@ -379,10 +418,13 @@ def _shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_wei
     verts, weights = _fit_shell_edges(V, N, used, polys, off_v, surface, skin_weights, cuff_bones, uniform_ease)
     seam_ease = uniform_ease[used] if uniform_ease is not None else None
     if jersey_torso is not None:
-        _drape_jersey(verts, V[used], N[used], polys, off_v * seam_ease, *jersey_torso, surface[0])
+        hip_z, chest_z, scale = jersey_torso
+        _drape_jersey(verts, V[used], N[used], polys, off_v * seam_ease, hip_z, chest_z, surface[0])
+        _waist_panel(verts, V[used], weights, names, hip_z, scale, True, V)
     if shorts_hem is not None:
         weights = _shorts_weights(weights, names)
         verts, weights, seam_ease = _flare_shorts(verts, N[used], polys, fu, weights, seam_ease, off_v, *shorts_hem)
+        _waist_panel(verts[:len(used)], V[used], weights[:len(used)], names, shorts_hem[0], shorts_hem[2], False, V)
     skin_patch = None
     if len(strip_ids):
         extra = [fv[starts[f]:starts[f] + counts[f]] for f in strip_ids]

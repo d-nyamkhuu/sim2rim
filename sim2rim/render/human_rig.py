@@ -10,7 +10,7 @@ from mathutils.bvhtree import BVHTree
 
 from sim2rim.render import faces as facial
 from sim2rim.render.body_profile import fit_build
-from sim2rim.render.bl_dsl import bind_vertex_weights, fill_mesh
+from sim2rim.render.bl_dsl import ShaderGraph, bind_vertex_weights, fill_mesh
 from sim2rim.render.garment_geom import (
     _Regions, _body_geometry, _boundary_edges, _face_landmarks,
     _jersey_offset, _sew_uniform, _shell_geometry, _triangulate, _vertex_normals,
@@ -86,7 +86,11 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
         reg["socks"] = (d["reg_socks"], 0.004 * s, materials["sock"])
         if len(d["reg_socks"]):
             R.fit_sock_limits(V[np.concatenate([faces[f] for f in d["reg_socks"]])])
+    undershirt = None
     for ai, a in enumerate(p.get("acc") or ()):
+        if a["t"] == "undershirt":
+            undershirt = a
+            continue
         if a["t"] == "headband":
             sh = parts.get("hair") if p.get("hair_style") in ("short01", "short02", "short04") else None
             if (band := _headband(f"p{p['pid']}_headband", V, faces, lm, a["color"], col, sh)) is not None:
@@ -108,7 +112,7 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
             V, N, counts, fv, fuv, uvs, fids, off, surface, skin_weights, names,
             [(R.heads[b], R.tails[b]) for b in cuff_bones.get(nm, ())],
             ease if nm in ("jersey", "shorts") else None, (hip_z, knee_z, s, shorts_fit) if nm == "shorts" else None,
-            (hip_z, chest_z) if nm == "jersey" else None, strip_ids if nm == "jersey" else (),
+            (hip_z, chest_z, s) if nm == "jersey" else None, strip_ids if nm == "jersey" else (),
         )
         if nm == "jersey":
             skin_patch = patch
@@ -140,6 +144,26 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
     me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.concatenate(body_uv).astype(np.float32).ravel())
     for m in (materials["skin"], materials["eye"]):
         me.materials.append(m)
+    if undershirt:
+        # The compression tee meets the exact cut of the two jersey
+        # armholes. An offset shell here would poke through the binding.
+        coverage = np.full(len(verts), -1.0)
+        for side, sign in (("l", 1), ("r", -1)):
+            bone = "upperarm_" + side
+            head, axis = R.heads[bone], R.tails[bone] - R.heads[bone]
+            t = (verts - head) @ axis / max(axis @ axis, 1e-12)
+            upper = np.minimum(verts[:, 0] * sign - abs(head[0]) * 0.51, verts[:, 2] - chest_z)
+            upper = np.minimum(upper, head[2] + 0.135 * s - verts[:, 2])
+            coverage = np.maximum(coverage, np.minimum(upper, (undershirt.get("to", 0.5) - t) * np.linalg.norm(axis)))
+        me.attributes.new("sleeve", "FLOAT", "POINT").data.foreach_set("value", coverage.astype(np.float32))
+        sg = ShaderGraph(materials["skin"])
+        tee = sg.node("ShaderNodeBsdfDiffuse")
+        tee.inputs["Color"].default_value = (*undershirt.get("color", (0.02, 0.02, 0.02))[:3], 1.0)
+        mix = sg.node("ShaderNodeMixShader")
+        sg.link(sg.math("GREATER_THAN", sg.node("ShaderNodeAttribute", attribute_name="sleeve").outputs["Fac"], 0), mix.inputs[0])
+        sg.link(sg.bsdf.outputs[0], mix.inputs[1])
+        sg.link(tee.outputs[0], mix.inputs[2])
+        sg.link(mix.outputs[0], sg.output.inputs["Surface"])
     me.polygons.foreach_set("material_index", body_mats.astype(np.int32))
     me.shade_smooth()
     body = bpy.data.objects.new(f"p{p['pid']}_body", me)
