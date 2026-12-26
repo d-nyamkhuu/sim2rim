@@ -116,7 +116,7 @@ class OffBallTests(unittest.TestCase):
         from rim.game import Game
 
         game = Game("live", 1, 4., 1., "right", "man", "nba", warmup=.6)
-        staging.opening(game, "halfcourt", "miss_jumper")
+        staging.opening(game, "halfcourt", "miss_layup")
         game.end = game.t
         box = game.floor.boxouts[0]
         start, end, guard, cutter = box
@@ -142,6 +142,8 @@ class OffBallTests(unittest.TestCase):
         # The cutter wins the ball instead of the predicted chaser. Even
         # a crop ending mid-approach has to respect that commitment.
         stop = game.floor.pursuit_end[start]
+        self.assertLessEqual(stop-end, 25)
+        game.hands[stop] = False
         game.owner[stop] = cutter
         game.hands[stop, cutter, 0] = True
         game.end = stop
