@@ -285,6 +285,8 @@ def main(argv=None):
         from .assets import humans
         from .pipeline import _mpfb_cmd
         bcmd = None if a.no_mpfb else _mpfb_cmd(ClipConfig(blender_cmd=a.blender, mpfb=True, render=True))
+        if not a.no_mpfb and bcmd is None:
+            print("sim2rim: MPFB baking unavailable, prebaking NumPy variants (see tools/mpfb/setup.sh)")
         kw = {"out_dir": a.out} if a.out else {}
         humans.prebake_all_variants(blender_cmd=bcmd, include_female=not a.male_only, **kw)
         return 0

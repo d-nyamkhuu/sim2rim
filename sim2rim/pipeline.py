@@ -288,6 +288,7 @@ def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
         kits = kits[::-1]
 
     people, female = [], (game.c.name == "wnba")
+    bake_cmd = _mpfb_cmd(cfg)
     for p in game.people:
         race = RACES[int(rng.integers(len(RACES)))]
         lo, hi = RACE_SKIN[race]
@@ -296,7 +297,7 @@ def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
         has_hair = bool(rng.random() < (0.97 if fem else 0.8))
         buzz = (not has_hair) and bool(rng.random() < 0.5)
         human = human_variant(rng, female=fem, race=race, kind=p.kind, role=p.role,
-                              blender_cmd=_mpfb_cmd(cfg), allow_missing=not cfg.render, prefer_mpfb=cfg.mpfb)
+                              blender_cmd=bake_cmd, allow_missing=not cfg.render, prefer_mpfb=cfg.mpfb)
         tex_skin, tint = skin_texture(rng, race, fem, p.kind, skin) if cfg.mpfb else (None, (1.0, 1.0, 1.0))
         look = dict(skin_texture=tex_skin, skin_tint=tint, eye_texture=eye_texture(rng, skin), buzz=buzz,
                     **pick_extras(rng, human, has_hair))
@@ -315,6 +316,9 @@ def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
                            sock_color=srgb2lin(kit["body"] if rng.random() < 0.5 else (0.95, 0.95, 0.95)),
                            hair_color=srgb2lin(HAIR[int(rng.integers(len(HAIR)))]),
                            sleeves=bool(rng.random() < 0.08), long_socks=bool(rng.random() < 0.15), kit=kit))
+
+    if cfg.render and cfg.mpfb and bake_cmd is None:
+        _report_body_selection(people)
 
     br = np.random.default_rng([int(cfg.seed), 998])
     bstyle = tx.pick_ball_design(br, outdoor=env_type == "outdoor")
@@ -439,6 +443,20 @@ def pick_hdri(cfg, rng, env_type):
     return os.path.join(sub, files[int(rng.integers(len(files)))]) if files else None
 
 
+def _report_body_selection(people):
+    """Baking can be unavailable even when every actor has a cached MPFB body."""
+    from .assets import humans
+
+    names = [os.path.basename(p["human_npz"]) for p in people if p["human_npz"]]
+    cached = sum(name.startswith(f"v{humans.VERSION}x_") for name in names)
+    fallback = sum(name.startswith(f"v{humans.VERSION}n_") for name in names)
+    if cached or fallback:
+        report = f"sim2rim: body selection by actor: {cached} cached MPFB, {fallback} NumPy"
+        if fallback:
+            report += " (MPFB baking unavailable for cache misses, see tools/mpfb/setup.sh)"
+        print(report)
+
+
 _MPFB_OK = {}
 
 
@@ -458,9 +476,6 @@ def _mpfb_cmd(cfg):
             _MPFB_OK[cmd] = "MPFB_PRESENT" in subprocess.run(probe, capture_output=True, text=True, timeout=120).stdout
         except Exception:
             _MPFB_OK[cmd] = False
-        if not _MPFB_OK[cmd]:
-            print("sim2rim: MPFB extension not found in Blender -> numpy bodies without hair cards / skin textures "
-                  "(install with tools/mpfb/setup.sh)")
     return list(cmd) if _MPFB_OK[cmd] else None
 
 

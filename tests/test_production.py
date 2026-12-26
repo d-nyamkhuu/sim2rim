@@ -70,6 +70,50 @@ class ProductionTest(unittest.TestCase):
                                  "camera/cameras.json", "play_by_play.json"):
                         self.assertTrue((view / "labels" / path).is_file(), path)
 
+    def test_mpfb_report_describes_selected_bodies_even_without_extension(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from sim2rim import pipeline
+        from sim2rim.assets import humans
+
+        cfg = pipeline.ClipConfig(seed=1, start="reverse_layup", duration=0.1, blender_cmd="test-blender")
+        with TemporaryDirectory() as root:
+            variant = Path(root) / f"v{humans.VERSION}x_m_body.npz"
+            np.savez(variant)
+            output = StringIO()
+            with (patch.dict(pipeline._MPFB_OK, clear=True),
+                  patch.object(pipeline.subprocess, "run") as probe,
+                  patch.object(pipeline, "human_variant", return_value=str(variant)),
+                  redirect_stdout(output)):
+                probe.return_value.stdout = "MPFB_MISSING"
+                pipeline.prepare_clip(cfg, root, progress=lambda _: None)
+            self.assertIn("13 cached MPFB, 0 NumPy", output.getvalue())
+            self.assertNotIn("without hair", output.getvalue())
+            self.assertNotIn("setup.sh", output.getvalue())
+
+            mixed = StringIO()
+            with redirect_stdout(mixed):
+                pipeline._report_body_selection([dict(human_npz=variant),
+                                                 dict(human_npz=f"v{humans.VERSION}n_m_body.npz")])
+            self.assertIn("1 cached MPFB, 1 NumPy", mixed.getvalue())
+            self.assertIn("setup.sh", mixed.getvalue())
+
+    def test_prebake_reports_only_unrequested_numpy_fallback(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from sim2rim import cli
+        from sim2rim.assets import humans
+
+        for args in ([], ["--no-mpfb"]):
+            output = StringIO()
+            with (self.subTest(args=args), patch("sim2rim.pipeline._mpfb_cmd", return_value=None),
+                  patch.object(humans, "prebake_all_variants") as bake, redirect_stdout(output)):
+                self.assertEqual(cli.main(["prebake-humans", *args]), 0)
+                self.assertIsNone(bake.call_args.kwargs["blender_cmd"])
+                self.assertEqual("prebaking NumPy" in output.getvalue(), not args)
+
     def test_pivot_from_simultaneous_plant(self):
         from sim2rim.sim.footwork import GatherTracker
         tracker = GatherTracker()
