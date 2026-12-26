@@ -793,7 +793,10 @@ class Game:
             targets = _roll_grip(ball, self.hands[:context, i], targets, self.court.ball_radius)
             look = ball.copy()
             shots = []
+            reversals = []
             for e in events:
+                if e["actor"] == i and e["type"] == "stepback":
+                    reversals.append(e["tick"]+self.preroll)
                 if e["actor"] == i and e["type"] == "release":
                     tick, kind = e["tick"], e["kind"]
                     if kind == "jumper" and floor.jump[tick, i] == 0:
@@ -812,7 +815,7 @@ class Game:
                            phase=self.style[i, 0], cadence=self.style[i, 1],
                            defender=stance[:, i], side=-1 if person["left_handed"] else 1,
                            targets=targets, focus=focus, ball_radius=self.court.ball_radius,
-                           shots=shots)
+                           shots=shots, reversals=reversals)
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
 

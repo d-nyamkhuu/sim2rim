@@ -44,6 +44,7 @@ class Steps:
     running_jump: np.ndarray
     in_flight: np.ndarray
     retreat: np.ndarray
+    reversal: np.ndarray
 
 
 def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
@@ -149,7 +150,45 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
     return feet, cycle, blur(drive, 36), load, freq
 
 
-def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws):
+def _stepback(feet, root, forward, jump, hand, height, pivot, anchors):
+    """Brake on the outside leg, drive back and gather in two supports.
+
+    Fix each contact in the court frame. The trunk opens obliquely on
+    entry, so the line of travel gives a more stable axis than yaw.
+    """
+    approach = root[pivot]-root[max(0, pivot-31)]
+    axis = unit(approach, forward[pivot])
+    left = np.cross([0., 0., 1.], axis)
+    front, rear = 1-hand, hand
+    # The last two supports are determined by the actual retreat, which
+    # varies with the arc and approach. The retiring foot catches the
+    # body, then the front foot steps into the final shooting stance.
+    launch = np.flatnonzero(jump[pivot:] > 0)
+    end = pivot+launch[0] if len(launch) else min(len(root), pivot+109)
+    if end-pivot < 73 or pivot < 34 or jump[pivot-34:pivot].any():
+        return
+    travel = (root[pivot]-root[pivot:end]) @ axis
+    receive = pivot+int(np.searchsorted(np.maximum.accumulate(travel), .58*height))
+    receive = min(end-25, max(receive, pivot+45))
+    reach = pivot-34
+    plant = pivot-12
+    catch = pivot+19
+    leave = catch+3
+    feet[max(0, reach-8):end] = True
+    feet[max(0, reach):max(0, plant), front] = False
+    feet[pivot+3:catch, rear] = False
+    feet[leave:receive, front] = False
+    feet[receive+2:receive+23, rear] = False
+
+    def pin(i, tick, along, width, push=False):
+        center = root[pivot]+height*(along*axis + (1-2*i)*width*left)
+        anchors[i].append((tick, center, push))
+
+    pin(front, pivot, .134, .10, True)
+    pin(rear, pivot, -.23, .096)
+
+
+def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws, anchors):
     h = rig.height
     sign = 1 - 2*i
     # A modest toe-out and yaw towards travel for cutting and shuffling.
@@ -190,6 +229,10 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
             anchor += setback*h*forward[b-1]
         if a in landings:
             anchor += (.036+landings[a].stagger(i))*h*forward[a]
+        push_off = False
+        for tick, center, push in anchors:
+            if a <= tick < b:
+                anchor, push_off = center, push
         base[a:b] = anchor
         # During a pivot, aim along the middle of the hip excursion so
         # internal and external rotation share the turn. Leave the usual
@@ -208,6 +251,11 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
         roll = smooth((b-a-1)/(.12*HZ))
         pitch[a:b] = roll*abs(along)*(.38*smooth((progress-.61)/.39)
                                        - .105*smooth(1-progress/.27))
+        if push_off:
+            # Brake heel first and press the forefoot into the court as
+            # the loaded knee straightens to drive the hips backwards.
+            u = np.arange(b-a)
+            pitch[a:b] = -.125*smooth(1-u/8)+.18*smooth((u-(b-a-15))/14)
         # A clipped push-off or another jump immediately after landing
         # can also leave too little time for the usual toe rise.
         push = smooth((b-a-1)/(.06*HZ))
@@ -518,7 +566,7 @@ def _turn_shoe(shoe, pivot, direction, yaw, rock):
         point[:, 1] += s*x+(c-1)*y
 
 
-def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None, shots=()):
+def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None, shots=(), reversals=()):
     velocity = blur(rate(root), 8)
     yaw = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
     turn_rate = blur(abs(rate(yaw)), 8)
@@ -538,12 +586,18 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     retreat = retreat_load(velocity, forward, arcs)
     width += .048*retreat
     throws = [(tick, hand) for tick, kind, hand in shots if kind in ("free_throw", "set_shot")]
+    anchors = ([], [])
+    reversal = np.zeros(len(jump))
     if feet is None:
         feet = scheduled
+        for pivot in reversals:
+            _stepback(feet, root, forward, jump, int(side > 0), rig.height, pivot, anchors)
+            dt = np.arange(len(jump))-pivot
+            reversal = np.maximum(reversal, smooth((dt+32)/28)*smooth((82-dt)/75))
         for tick, hand in throws:
             plant_throw(feet, root, jump, rig.height, tick, hand)
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
-                   velocity, drive, arcs, width, throws) for i in (0, 1)]
+                   velocity, drive, arcs, width, throws, anchors[i]) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
     _separate(tracks, feet, left, rig.height, ball, root)
-    return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots), retreat)
+    return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots), retreat, reversal)

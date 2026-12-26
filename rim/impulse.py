@@ -114,7 +114,9 @@ def elevation(rig, jump, depth, gait, shots):
     # Flex the hip and knee before a braking plant. The explicit launch
     # and landing profiles take over for the jump itself.
     brake = np.maximum(.024*braking_load(gait.velocity), .057*gait.retreat)
-    base = (depth+brake)*h
+    # Keep the hips low as weight shifts onto the retreating foot.
+    # Stride bob otherwise lifts the pelvis in the middle of the push.
+    base = ((depth+brake)*(1.-gait.reversal)+.131*gait.reversal)*h
     lowered = base.copy()
     t = np.arange(len(base))
 

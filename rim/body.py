@@ -304,7 +304,7 @@ def _balance(p, feet):
 
 def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
           defender=False, feet=None, targets=None, side=1, focus=None, ball_radius=None,
-          shots=()):
+          shots=(), reversals=()):
     """Solve a T-tick candidate. All arrays use metres and left/right order.
 
     XY is the pelvis path, facing is a horizontal forward vector, jump is
@@ -313,6 +313,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     on the ball to give the wrist room. Reach and stretch are residuals
     in metres after fitting those contacts.
     Shots are (release tick, kind, shooting hand index) triples.
+    Reversals are ticks of maximum forward travel on a stepback.
     Defender is a scalar or a [T] blend between attacking and guarding.
     The caller owns acceptance and the ball. No motion inputs are modified.
     """
@@ -347,7 +348,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
         feet = track(feet, (2,), bool)
     if targets is not None:
         targets = track(targets, (2, 3))
-    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side, ball, shots)
+    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side, ball, shots, reversals)
     p = np.empty((n, len(JOINTS), 3))
     # Anticipate short hand contacts and keep a stable stance across
     # dribble gaps. Breathing and weight shifts fade out during movement.

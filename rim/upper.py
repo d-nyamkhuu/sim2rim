@@ -52,7 +52,7 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
     lean += .022*np.minimum(speed, 6.) + .24*load + .16*low
     # Counter inertial braking without double-counting the forward
     # acceleration term below. Ease out deep flexion over a hard plant.
-    lean += (.17 + .02*handling)*plant
+    lean += (.17 + .02*handling)*plant + .315*gait.reversal
     excess = np.maximum(0., lean-.51)
     lean += .19*np.tanh(excess/.19)-excess
     side = .031*sway + .033*weight - .085*carry*low

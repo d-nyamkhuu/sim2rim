@@ -151,6 +151,37 @@ class ImpulseTests(unittest.TestCase):
             span = p[:, J[prefix+"ankle"]]-p[:, J[prefix+"hip"]]
             self.assertLess(np.linalg.norm(span, axis=-1).max(), .475*h)
 
+    def test_stepback_brakes_on_the_opposite_foot_then_transfers_once(self):
+        from sim2rim.bridge import simulate
+
+        for hand, front in (("left", 1), ("right", 0)):
+            with self.subTest(hand=hand):
+                shot = simulate(start="stepback_three", seed=1, hand=hand, duration=6., fps=HZ)
+                pivot = next(e["tick"] for e in shot["events"] if e["type"] == "stepback")
+                frames = shot["frames"]
+                h = shot["people"][0]["height"]
+                p = np.stack([f["joints"][0] for f in frames])
+                support = np.stack([f["foot_contact"][0] for f in frames])
+                hip = p[:, J["pelvis"]]
+                direction = hip[pivot, :2]-hip[0, :2]
+                direction /= np.linalg.norm(direction)
+                ankle = p[pivot, [J["l_ankle"], J["r_ankle"]], :2]
+                split = (ankle-hip[pivot, :2]) @ direction
+                self.assertGreater(split[front], .11*h)
+                self.assertLess(split[1-front], -.18*h)
+                self.assertLess(hip[pivot, 2], .415*h)
+                self.assertTrue(support[pivot-9:pivot+20, front].all())
+                self.assertTrue(support[pivot:pivot+85].any(1).all())
+                for i, prefix in enumerate(("l_", "r_")):
+                    stance = support[:pivot+85, i]
+                    self.assertLessEqual(np.count_nonzero(np.diff(stance)), 4)
+                    drift = []
+                    for name in ("heel", "toe"):
+                        step = np.diff(p[:len(stance), J[prefix+name]], axis=0)
+                        drift.append(np.linalg.norm(step, axis=-1))
+                    pinned = np.minimum(*drift)[stance[1:] & stance[:-1]]
+                    self.assertLess(pinned.max(), 1.e-6)
+
     def test_quick_rebound_shares_one_continuous_landing_and_push(self):
         jump = self.jump+np.maximum(0., 4.905*(self.t-180)*(240-self.t)/HZ**2)
         pose = self.pose("jumper", jump)
