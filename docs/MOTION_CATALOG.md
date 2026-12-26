@@ -1,6 +1,8 @@
 # Synthetic basketball motion v3
 
-The library contains **88 base movements and 88 left/right reflections**. Each clip follows one 1.94 m actor at 120 Hz. The 176 files contain 28,732 pose samples. The library covers all 59 actions in `sim2rim.export.master.ACTION_MAP` and all eight locomotion labels in `sim2rim.export.master.MOVE_LABELS`. It also includes 17 variations and four additional crowd poses. The crowd renderer's fifth pose, `stand`, appears under Footwork.
+The library contains **89 base movements and 89 left/right reflections**. Each clip follows one 1.94 m actor at 120 Hz. The 178 files contain 29,022 pose samples. The library covers all 60 actions in `sim2rim.export.master.ACTION_MAP` and all eight locomotion labels in `sim2rim.export.master.MOVE_LABELS`. It also includes 17 variations and four additional crowd poses. The crowd renderer's fifth pose, `stand`, appears under Footwork.
+
+The original 176-clip v3 catalog still works with `--motion-catalog`. Rebuild in a new directory for the `ref_timeout` gesture and its reflection. The preview times below use the expanded catalog.
 
 ## Preview and coverage
 
@@ -15,8 +17,8 @@ Open `preview.mp4` to see each base movement at half speed from two angles. Use 
 | 02:11.3 | Passing (11) | `pass_chest`, `pass_bounce`, `pass_onehand`, `pass_overhead`, `pass_skip`, `inbound_pass`, `pass_handoff`, `catch`, `running_catch`, `pickup`, `rebound` |
 | 02:37.9 | Defense (11) | `defense`, `deny`, `box_out`, `closeout`, `contest`, `block`, `rim_swat`, `steal_reach`, `deflect`, `jump_ball`, `charge_fall` |
 | 03:09.6 | Off ball (10) | `idle`, `ready`, `screen`, `post_up`, `call_for_ball`, `hands_on_knees`, `handshake`, `clap`, `celebrate`, `fist_pump` |
-| 03:33.9 | Officials (7) | `ref_whistle`, `ref_point`, `ref_count`, `ref_three`, `ref_foul`, `ref_charge`, `ref_travel` |
-| 03:50.9 | Spectators (4) | `sit`, `sit_fwd`, `sit_arms`, `stand_clap` |
+| 03:33.9 | Officials (8) | `ref_whistle`, `ref_point`, `ref_count`, `ref_timeout`, `ref_three`, `ref_foul`, `ref_charge`, `ref_travel` |
+| 03:53.4 | Spectators (4) | `sit`, `sit_fwd`, `sit_arms`, `stand_clap` |
 
 The library represents individual actions within plays. For example, a pick and roll uses `screen`, `roll`, a pass and a catch. The clips do not coordinate multiple actors or model every transition, violation or game outcome. A handoff shows the passer's side. A handshake shows one participant. The spectator poses include small reactions.
 

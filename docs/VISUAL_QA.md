@@ -67,7 +67,7 @@ blender -b --factory-startup -P tools/debug_human.py -- out/smoke 0 1 out/person
 blender -b --factory-startup -P tools/arm_stretch.py -- out/smoke
 ```
 
-Omit `GALLERY_ONLY` from both commands to see all 88 base motions in
+Omit `GALLERY_ONLY` from both commands to see all 89 base motions in
 front and side views. Change the portrait mode to `face` for face and
 whole-body images. The body inspector reports bone alignment and eye
 positions. The stretch check compares animated bones with rest lengths.

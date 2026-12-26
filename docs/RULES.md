@@ -16,13 +16,17 @@ play.save("out/horns.npz")
 
 ## Directing a clip
 
-`STARTS` and `OUTCOMES` in `rim.rules` list the 38 starts and 23 possession requests. Use `start="random"` for seeded selection. Its `scenario_share` gives the probability of choosing one of the six game phases. Other draws use the five core openings, with halfcourt twice as likely as each other opening. A directed outcome or weights with a random start selects halfcourt. The native preview openings `layup`, `stepback`, `outlet` and `live` are also accepted without outcomes. Positive finite pace values change action timings while leaving gravity and the 120 Hz recording clock unchanged. The game bounds timing adjustments to 0.6–1.8. Omitting defense in the native interface chooses man (55%), zone 2–3 (20%), zone 3–2 (12%) or press (13%). A prescribed switch or zone set can change this choice.
+`STARTS` and `OUTCOMES` in `rim.rules` list the 38 starts and 23 weighted possession outcomes. To direct a missed hook or lob layup, pass `miss_hook` or `alley_oop_layup` in `outcomes`. Those extra finishes are outside the weighted distribution.
+
+Use `start="random"` for seeded selection. Its `scenario_share` gives the probability of choosing one of the six game phases. Other draws use the five core openings, with halfcourt twice as likely as each other opening. With ordered outcomes or weights, the random opening comes from the five core starts and skips phase draws. With `autonomous=True`, a random opening defaults to halfcourt. A required event can select a specific start first. The native preview openings `layup`, `stepback`, `outlet` and `live` are also accepted without outcomes.
+
+Positive finite pace values change action timings while leaving gravity and the 120 Hz recording clock unchanged. The game bounds timing adjustments to 0.6–1.8. Omitting defense in the native interface chooses man (55%), zone 2–3 (20%), zone 3–2 (12%) or press (13%). A prescribed switch or zone set can change this choice.
 
 | Start | Supported first possession |
 | --- | --- |
 | `halfcourt` | All outcomes or the live decision loop |
 | `jump_ball`, `tipoff`, `inbound`, `transition` and the eight tactical sets | All 23 outcomes, applied after the opening action |
-| `free_throw` | One made free throw and an inbound by default, or request `missed:free_throw` for a rebound |
+| `free_throw` | One made free throw and an inbound by default, or request `missed:free_throw` for a rebound. A planned field goal or turnover waits for the next possession. |
 | `pregame_warmup`, `break`, `timeout`, `period_end`, `game_end` | The phase itself |
 | `onehand_dunk` | Dunk |
 | `stepback_three` | Made or missed three |
