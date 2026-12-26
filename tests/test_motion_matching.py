@@ -96,7 +96,11 @@ class MatchingTests(unittest.TestCase):
         options = dict(self.options, start="euro_step", duration=6.)
         result = simulate(**options, solve_contacts=True, fps=120)
         pose = field(result, "joints")[95:113, 1]
-        self.assertFalse(field(result, "foot_contact")[99:107, 1, 1].any())
+        # The defender's new closeout shifts toe-off by one tick. Anchor
+        # the same eight unsupported samples to the actual transition.
+        right = field(result, "foot_contact")[:, 1, 1]
+        liftoff, = np.flatnonzero(right[94:104] & ~right[95:105])+95
+        self.assertFalse(right[liftoff:liftoff+8].any())
         velocity = np.diff(pose[:, J["r_knee"]], axis=0)*120
         self.assertLess(np.linalg.norm(velocity, axis=-1).max(), 16.)
         self.assertLess(np.linalg.norm(np.diff(velocity, axis=0), axis=-1).max(), 8.)
