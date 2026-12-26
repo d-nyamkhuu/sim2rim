@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -30,12 +31,15 @@ def crowd_material(team_cols, dim: float = 1.0, team_share: float = 0.14):
     luma = sg.node("ShaderNodeRGBToBW")
     sg.link(at.outputs["Color"], luma.inputs["Color"])
     shade = sg.math("ADD", sg.math("SQRT", luma.outputs[0]), 0.26)
-    tc = sg.mix_rgba(1.0, tc, shade, blend_type="MULTIPLY")
+    tc = sg.mix_rgba(1.0, tc, sg.math("MINIMUM", shade, 1.0), blend_type="MULTIPLY")
     fan = sg.mix_rgba(sg.math("LESS_THAN", sg.math("FRACT", sg.math("MULTIPLY", r, 3.77)), team_share), hsv.outputs["Color"], tc)
     out = sg.mix_rgba(at.outputs["Alpha"], at.outputs["Color"], fan)
     if dim != 1.0:
         out = sg.mix_rgba(1.0, out, (dim, dim, dim, 1.0), blend_type="MULTIPLY")
-    sg.link(out, sg.bsdf.inputs["Base Color"])
+    cap = sg.node("ShaderNodeVectorMath", operation="MINIMUM")
+    sg.link(out, cap.inputs[0])
+    cap.inputs[1].default_value = (0.9, 0.9, 0.9)
+    sg.link(cap.outputs[0], sg.bsdf.inputs["Base Color"])
     return sg.mat
 
 
@@ -135,6 +139,7 @@ def _gn_crowd_tree(protos: dict[str, list]):
     pcol = bpy.data.collections.new(col_name)
     for i, me in enumerate(all_meshes):
         pob = bpy.data.objects.new(f"crowd_proto_{i:03d}", me)
+        set_ray_visibility(pob, camera_cull=True)
         pcol.objects.link(pob)
     ng = bpy.data.node_groups.new(ng_name, "GeometryNodeTree")
     ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
@@ -257,7 +262,7 @@ class CrowdController:
 def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
           lively=False, far=False, cast_shadow=True, glossy=True, crowd: CrowdController | None = None):
     n = len(pos)
-    if n == 0 or not protos["sit"]:
+    if n == 0:
         return 0
     rng, ctrl = np.random.default_rng(int(rng.integers(1 << 30))), (crowd or CrowdController())
     if far and ctrl.labels_only:
@@ -268,7 +273,8 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
         protos = protos.get("far", protos)
     seated = _seated_pool(protos, stand_frac, tag)
     standing = [me for me in protos["stand"] if me["crowd_pose"] == "stand"] if kind == "coach" else protos["stand"]
-    if (kind == "coach" and not standing) or not seated:
+    if not (standing if kind in ("stand", "coach") else seated):
+        warnings.warn(f"No compatible spectator in the active crowd for {tag} ({kind})", stacklevel=2)
         return 0
     mat_ov = (ctrl.team_mats[0] if tag in ("sp_bench-1", "sp_bench2-1") and ctrl.team_mats else
               ctrl.team_mats[-1] if tag in ("sp_bench1", "sp_bench21") and ctrl.team_mats else
@@ -306,5 +312,13 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
                     rock = resp if rock is None else rock + resp
             if rock is not None:
                 ob.rotation_mode = "XYZ"
-                animate(ob, extra={("rotation_euler", 1): rock}, cuts=ctrl.cuts)
+                if me["crowd_pose"].startswith("sit"):
+                    # Pitch around the origin under the pelvis would drive
+                    # the shoes through the tread. Swivel within the row's
+                    # original yaw allowance, preserving both contact planes.
+                    turn = angle - yaw[k]
+                    swivel = np.clip(turn - math.copysign(0.16, turn) * rock, -0.035, 0.035)
+                    animate(ob, extra={("rotation_euler", 2): yaw[k] + swivel}, cuts=ctrl.cuts)
+                else:
+                    animate(ob, extra={("rotation_euler", 1): rock}, cuts=ctrl.cuts)
     return n

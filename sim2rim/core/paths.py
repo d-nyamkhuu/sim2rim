@@ -32,6 +32,9 @@ def current_assets_dir() -> str:
     return os.path.abspath(os.environ["SIM2RIM_ASSETS_DIR"]) if os.environ.get("SIM2RIM_ASSETS_DIR") else ASSETS_DIR
 
 
+_LEGACY_CROWD_SHA256 = "7a067b450ea7c129c9f21b21d08e642c05cc117fb47b8ed58d86b23d07fe154e"
+
+
 def spectator_files(root: str = ROOT) -> tuple[Path, ...]:
     """Prefer a custom crowd, upgrading only an exact copy of the old stock library."""
     bundled = _DEFAULT_ASSETS / "crowd"
@@ -45,7 +48,7 @@ def spectator_files(root: str = ROOT) -> tuple[Path, ...]:
         digest = hashlib.sha256()
         for path in files:
             digest.update(path.read_bytes())
-        if digest.hexdigest() == "7a067b450ea7c129c9f21b21d08e642c05cc117fb47b8ed58d86b23d07fe154e":
+        if digest.hexdigest() == _LEGACY_CROWD_SHA256:
             return tuple(sorted(bundled.glob("c*.npz"))) or files
     return files or tuple(sorted(bundled.glob("c*.npz")))
 

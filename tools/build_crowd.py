@@ -15,6 +15,7 @@ No textures or alpha at render time: spectators stay cheap (opaque, one material
 import math
 import os
 import sys
+import tempfile
 
 import bpy
 import numpy as np
@@ -177,7 +178,7 @@ def eval_tris(ob, tex, alpha_cut=None, clothes=False):
     return V[tri[keep]], (rgba[keep, :, :3] * 255).astype(np.uint8), mask[keep].astype(np.uint8)
 
 
-def build(i, rng):
+def build(i, rng, destination):
     for o in list(bpy.data.objects):
         bpy.data.objects.remove(o)
     female = bool(rng.random() < 0.45)
@@ -266,8 +267,13 @@ def build(i, rng):
         vs, fs, cs, ms = zip(*levels)
         offsets = np.cumsum([0] + [len(v) for v in vs[:-1]])
         V = np.concatenate(vs) * scale
-        # Allow for small yaw and sway within a 60 cm row pitch.
-        V[:, 1] *= min(1.0, 0.267 / np.abs(V[:, 1]).max())
+        # Keep the torso and head at their natural width. Taper only
+        # outlying limbs into a 60 cm row, leaving room for yaw and sway.
+        side = np.abs(V[:, 1])
+        half_width = side.max()
+        if half_width > 0.267:
+            reach = np.maximum(side - 0.16, 0)
+            V[:, 1] -= np.sign(V[:, 1]) * reach * ((half_width - 0.267) / (half_width - 0.16))
         F = np.concatenate([f + off for f, off in zip(fs, offsets)]).astype(np.int32)
         V[:, 2] -= V[:, 2].min()
         if pose.startswith("sit"):
@@ -277,7 +283,7 @@ def build(i, rng):
             V[:, 2] += (0.439 - seat) * np.clip((V[:, 2] - 0.08) / (seat - 0.08), 0, 1)
         for key, data in zip(("V", "F", "C", "M"), (V, F, np.concatenate(cs), np.concatenate(ms))):
             arrays[prefix + key] = data
-    np.savez_compressed(os.path.join(OUT, f"c{VERSION}_{i:02d}.npz"), **arrays, pose=pose, female=female)
+    np.savez_compressed(os.path.join(destination, f"c{VERSION}_{i:02d}.npz"), **arrays, pose=pose, female=female)
     print(f"CROWD_OK {i} {pose} {suit} {hair} tris {len(arrays['F'])} {len(F)} height {V[:, 2].max():.2f}")
     return tuple(arrays[key] for key in ("V", "F", "C", "M"))
 
@@ -356,9 +362,16 @@ def preview(models, path):
 
 if __name__ == "__main__":
     models = []
-    for i in range(N):
-        models.append(build(i, np.random.default_rng([20261117, i])))
-        bpy.data.orphans_purge(do_recursive=True)
+    # Preserve the previous set if MPFB fails midway. Refuse a partial
+    # refresh over a larger stock set, leaving custom files untouched.
+    if os.path.isfile(os.path.join(OUT, f"c{VERSION}_{N:02d}.npz")):
+        raise ValueError("For a smaller preview bake, use a separate assets directory")
+    with tempfile.TemporaryDirectory(dir=OUT) as staging:
+        for i in range(N):
+            models.append(build(i, np.random.default_rng([20261117, i]), staging))
+            bpy.data.orphans_purge(do_recursive=True)
+        for name in sorted(os.listdir(staging)):
+            os.replace(os.path.join(staging, name), os.path.join(OUT, name))
     if PREVIEW and models:
         preview(models, PREVIEW)
     print("CROWD_DONE", len(models))
