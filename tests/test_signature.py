@@ -73,3 +73,21 @@ class SignatureTests(unittest.TestCase):
         path = g.floor.xy[transition:catch["tick"], catch["actor"]]
         self.assertLess(np.linalg.norm(np.diff(path, axis=0), axis=1).max()*120, 8.)
         self.assertEqual(g.score, [2, 2])
+
+    def test_transfer_turn_and_airborne_head_clearance(self):
+        from rim.timeline import HZ, J
+        for finish in ("dunk", "putback", "alley_oop"):
+            for hand in ("left", "right"):
+                with self.subTest(finish=finish, hand=hand):
+                    g = Game("live", 1, 4., 1., hand, "man", "nba", warmup=.6)
+                    opening(g, "halfcourt", finish)
+                    score = next(e for e in g.events if e["type"] == "score")
+                    actor = score["actor"]
+                    land = next(e["tick"] for e in g.events
+                                if e["type"] == "land" and e["actor"] == actor)
+                    g.end = land
+                    r = g.replay()
+                    hands = r.joints[:, actor, [J["r_hand"], J["l_hand"]]]
+                    self.assertLess(np.linalg.norm(np.diff(hands, axis=0), axis=2).max()*HZ, 25.)
+                    center = r.joints[:, actor, J["head"]]
+                    self.assertGreater(np.linalg.norm(r.ball-center, axis=1).min(), .24)

@@ -3,7 +3,7 @@
 import numpy as np
 
 from .physics import GRAVITY, NBA, aim, bounce_aim, flight, shot
-from .routes import curve, right, unit
+from .routes import curve, headings, right, unit
 from .rules import Infeasible, MOVES
 from .strategy import sides
 from .timeline import HZ
@@ -144,7 +144,7 @@ def _prepare(game, start, outcome):
         xy[:4, 1] *= game.side
     elif outcome in ("alley_oop", "putback"):
         xy[0] = rim[:2]-f*3.2+r*2.3
-        xy[1] = xy[0]+f*.9+r*.55
+        xy[1] = xy[0]+f*1.1+r*.98
         xy[2] = rim[:2]-f*3.25-r*1.4
         xy[3] = xy[2]+f*.12-r*1.
     else:
@@ -199,7 +199,7 @@ def _transfer(game, outcome):
         game.event("miss", tick=send+hit, kind="jumper", outcome="miss_jumper")
     else:
         catch = max(94, round(HZ*np.linalg.norm(launch[:2]-rim[:2])/7.5))
-        v = aim(launch, rim-np.r_[.49*f, .25], catch)
+        v = aim(launch, rim-np.r_[.36*f, .19], catch)
         path = flight(launch, v, catch, court=game.court)
         game.event("pass", target=target, velocity=v.tolist(), kind="lob")
     contact = path.positions[catch]
@@ -208,28 +208,35 @@ def _transfer(game, outcome):
     actor_height = game.actors[target]["height"]
     reach = (rim[2]+.21-1.123*actor_height if not putback else .63)
     center = contact[:2]-.32*f
+    speed = 1.08*f
     if not putback:
-        center = rim[:2]-.35*f
-    speed = (2.12 if not putback else 1.08)*f
+        # Lead with the shooting shoulder, leaving the falling ball a clear
+        # column alongside the head during the descent.
+        lateral = (-1 if game.actors[target]["left_handed"] else 1)*right(f)
+        center = rim[:2]-.39*f-.28*lateral
+        speed = .93*f-.42*lateral
     takeoff = receive-(26 if not putback else 20)
     plant = _rise(game, target, takeoff, release, center, speed, reach, f)
     xy = curve(np.arange(send, takeoff), [(send, game.xy[target], game.floor.velocity[target]),
                                           (takeoff, plant, speed)])
     # Keep the jump lock while extending its approach backward to the pass.
     game.floor.xy[send:takeoff, target] = xy
-    game.floor.facing[send:takeoff, target] = f
+    game.floor.facing[send:takeoff, target] = headings(
+        np.arange(send, takeoff), [(send, game.floor.facing[send, target]), (takeoff, f)])
     game.advance(receive, game.xy[shooter], "pass", target=target)
     game._trace(path, send, receive)
     game.owner[send:receive] = -1
     game.give(target)
     game.event("catch", kind="offensive" if putback else "lob")
+    if not putback:
+        game.hands[receive, target, 1-game.primary] = False
     if putback:
         game.shot_clock = game.court.shot_clock_reset
         game.drives = game.passes = 0
         game.event("rebound", kind="offensive", offensive=True)
     game.advance(release, center, "shoot")
     level = (rim[2]+.21-game.floor.jump[release, target])/actor_height if not putback else 1.055
-    game.carry(receive, .35, 0., level, one=True)
+    game.carry(receive, .35 if putback else .39, 0. if putback else .28, level, one=True)
     game.targets[receive:release+1, target, game.primary] = (
         game.ball[receive:release+1] - game.court.ball_radius*np.r_[f*.6, .8])
     return "putback" if putback else "alley_oop"
@@ -245,12 +252,12 @@ def _finish(game, move, outcome):
     if outcome == "block":
         kind = "jumper"
     depth = {"three": game.court.arc+.59, "floater": 3.57, "hook": 2.36,
-             "jumper": 3.09, "dunk": .34}.get(kind, 1.6)
+             "jumper": 3.09, "dunk": .39}.get(kind, 1.6)
     lateral = .85
     if move == "reverse_layup":
         depth, lateral = .12, -1.18
     elif kind == "dunk":
-        lateral = -.15
+        lateral = -.28
     elif move == "running_bank":
         depth, lateral = 2.75, 1.8
     goal = rim[:2] - depth*front + lateral*across
@@ -263,6 +270,8 @@ def _finish(game, move, outcome):
     lift = rim[2]+.21-1.123*height if dunk else .37
     rise = round(HZ*np.sqrt(2*lift/GRAVITY)) if dunk else 24
     speed = f*(1.41 if kind not in ("three", "hook", "jumper") else -.16)
+    if dunk:
+        speed = .76*front - .4*across
     if move == "reverse_layup":
         speed = -2.41*across
     # Set the end of the drive at the final plant, allowing forward momentum
@@ -294,6 +303,8 @@ def _finish(game, move, outcome):
     level = {"hook": 1.09, "floater": 1.083, "dunk": 1.123}.get(kind, 1.04)
     reach = .52 if move in ("finger_roll", "reverse_layup") else .35
     across_hand = -.26 if kind == "hook" else .15
+    if dunk:
+        reach, across_hand = .39, .28
     game.carry(takeoff, reach, across_hand, level)
     game.hands[release-13:release+1, actor, 1-game.primary] = False
     offset = unit(np.r_[-.53*release_facing, -1.])
