@@ -134,6 +134,16 @@ class GameTests(unittest.TestCase):
         np.testing.assert_allclose(velocity[:, 0], .2)
         np.testing.assert_allclose(np.diff(g.floor.jump[:55, 1], n=2)*HZ**2, -9.81)
 
+    def test_palm_rolls_between_grips(self):
+        for scenario in ("layup", "outlet", "live"):
+            r = simulate(scenario, 1, 6.)
+            palms = r.joints[:, :, [J["l_hand"], J["r_hand"]]]
+            relative = palms-r.ball[:, None, None]
+            active = r.hands[1:] & r.hands[:-1]
+            speed = np.linalg.norm(np.diff(relative, axis=0), axis=-1)*HZ
+            self.assertLess(speed[active].max(), 6.)
+            self.assertLess(abs(palm_distance(r)[r.hands]).max(), .04)
+
     def test_invalid_inputs(self):
         for kw in (dict(scenario="unknown"), dict(duration=0), dict(court="fake"),
                    dict(pace=.2), dict(hand="either"), dict(defense="none")):

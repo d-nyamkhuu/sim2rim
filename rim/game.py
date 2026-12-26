@@ -11,7 +11,7 @@ import numpy as np
 from . import physics
 from .body import solve
 from .dimensions import COURTS
-from .gait import blur
+from .gait import blur, runs
 from .play import plan, request
 from .possession import propose
 from .official import out_bounce, shot_points
@@ -24,6 +24,26 @@ from .timeline import HZ, JOINTS, Replay, rng
 
 def _ease(t):
     return t*t*(3.-2.*t)
+
+
+def _roll_grip(ball, active, targets):
+    """Turn the supporting palm around the sphere without changing ball flight.
+
+    Switching between a two-hand catch and the top of a dribble can instantly
+    change the requested surface normal. Interpolate over a tenth of a second
+    within the same uninterrupted contact. Leave all isolated touches alone.
+    """
+    offsets = targets-ball[:, None]
+    for hand in range(2):
+        for start, stop in runs(active[:, hand]):
+            radial = offsets[start:stop, hand]
+            jumps = np.flatnonzero(np.linalg.norm(np.diff(radial, axis=0), axis=1) > .055)
+            for change in jumps:
+                a = max(0, min(change-5, len(radial)-13))
+                b = min(len(radial)-1, a+12)
+                u = _ease(np.linspace(0., 1., b-a+1))[:, None]
+                radial[a:b+1] = physics.RADIUS*unit((1.-u)*radial[a] + u*radial[b])
+    return ball[:, None] + offsets
 
 
 class Game:
@@ -558,6 +578,7 @@ class Game:
             radial = right(face)[:, None]*np.array([-1., 1.])[None, :, None]-.58*face[:, None]
             support = unit(np.concatenate((radial, np.full((*radial.shape[:2], 1), -.25)), axis=2))
             targets = np.where(np.isnan(palms), ball[:, None]+physics.RADIUS*support, palms)
+            targets = _roll_grip(ball, self.hands[:context, i], targets)
             look = ball.copy()
             for e in events:
                 if e["actor"] == i and e["type"] == "release":
