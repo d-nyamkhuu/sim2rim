@@ -1,0 +1,149 @@
+"""Blender-side regressions. Run by smoke_render.py with a freshly generated clip."""
+
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import bpy
+import numpy as np
+
+ROOT = str(Path(__file__).resolve().parents[1])
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from sim2rim.core.skeleton import J
+from sim2rim.render import blender_main as bm
+from sim2rim.render import passes
+from sim2rim.render.context import RenderContext
+
+clip = Path(sys.argv[sys.argv.index("--") + 1])
+bpy.ops.wm.open_mainfile(filepath=str(clip / "scene.blend"))
+sequence_count = 0
+for image in bpy.data.images:
+    if image.source in ("FILE", "SEQUENCE") and image.filepath and not image.packed_file:
+        assert image.filepath.startswith("//"), image.filepath
+        assert Path(bpy.path.abspath(image.filepath)).is_file(), image.filepath
+        sequence_count += image.source == "SEQUENCE"
+
+ctx = RenderContext.from_dir(str(clip))
+if ctx.cfg["env"].get("display_frames"):
+    assert sequence_count > 0, "Missing scoreboard image sequence"
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+bpy.ops.object.camera_add()
+scene.camera = bpy.context.object
+scene.render.resolution_x = scene.render.resolution_y = 64
+scene.render.resolution_percentage = 100
+scene.frame_start = scene.frame_end = 1
+scene.view_settings.view_transform = "AgX"
+scene.view_settings.look = "AgX - Medium High Contrast"
+scene.view_settings.exposure = 0.75
+scene.view_settings.gamma = 1.1
+original = (
+    scene.view_settings.look,
+    scene.render.dither_intensity,
+    scene.view_settings.exposure,
+    scene.view_settings.gamma,
+    scene.render.image_settings.file_format,
+    scene.render.filepath,
+)
+bpy.ops.mesh.primitive_cube_add(size=0.02, location=(0, 0, 2.02))
+person = bpy.context.object
+person.hide_render = True
+with tempfile.TemporaryDirectory() as directory:
+    for fail in (False, True):
+        render_ops = SimpleNamespace(render=Mock(side_effect=RuntimeError("interrupted"))) if fail else bpy.ops.render
+        try:
+            with patch.object(passes, "bpy", SimpleNamespace(context=bpy.context, ops=SimpleNamespace(render=render_ops))):
+                passes.render_id_pass(directory, [person])
+        except RuntimeError:
+            if not fail:
+                raise
+        else:
+            assert not fail, "Injected render failure should propagate"
+        assert original == (
+            scene.view_settings.look,
+            scene.render.dither_intensity,
+            scene.view_settings.exposure,
+            scene.view_settings.gamma,
+            scene.render.image_settings.file_format,
+            scene.render.filepath,
+        )
+        assert person.hide_render
+
+person.hide_render = False
+bpy.ops.mesh.primitive_uv_sphere_add(radius=0.045, location=(0, 0, 1.96))
+ball = bpy.context.object
+count = 2
+joints = np.tile([0.0, 0.0, 2.02], (count, 1, len(J), 1))
+joints[:, 0, J["r_toe"]] = [0.0, 0.0, -1.0]
+K = np.array([[70.0, 0, 32], [0, 70, 32], [0, 0, 1]])
+
+
+class CountingArchive(dict):
+    def __getitem__(self, key):
+        reads[key] += 1
+        return super().__getitem__(key)
+
+
+reads = Counter()
+gt = CountingArchive(joints=joints, cam_K=[K] * count, cam_R=[np.eye(3)] * count, cam_t=np.zeros((count, 3)), cam_pos=np.zeros((count, 3)))
+cast = Mock(wraps=scene.ray_cast)
+scene_proxy = SimpleNamespace(ray_cast=cast, frame_set=scene.frame_set)
+context = SimpleNamespace(scene=scene_proxy, evaluated_depsgraph_get=bpy.context.evaluated_depsgraph_get)
+label_ctx = SimpleNamespace(
+    clip_dir=str(clip),
+    cfg={"width": 64, "height": 64},
+    gt=gt,
+    n_frames=count,
+    frame_start=None,
+    frame_end=None,
+    glass=set(),
+    log=lambda *a: None,
+)
+with patch.object(passes, "bpy", SimpleNamespace(context=context, data=bpy.data)):
+    records = passes.label_pass(label_ctx, [{"pid": 0, "objs": [person]}], ball, {})
+for record in records:
+    person_record = record["objects"]["person_0"]
+    assert person_record["kp_vis"][J["l_hip"]] == 1, person_record
+    assert person_record["kp_vis"][J["r_toe"]] == 0, person_record
+    assert person_record["occlusion"] == 1.0, person_record
+assert all(call.args[2][2] > 0 for call in cast.call_args_list), "Off-screen toe triggered a ray cast"
+assert reads["joints"] == reads["cam_pos"] == 1, reads
+
+render = Mock(wraps=bpy.ops.render.render)
+scene.render.engine = "CYCLES"
+scene.cycles.samples = 1
+with tempfile.TemporaryDirectory() as scratch:
+    meter_ctx = SimpleNamespace(
+        clip_dir=scratch, n_frames=1, cfg={"render": {"exposure_target": 1.5}, "env": {"type": "gym"}}, log=lambda *a: None
+    )
+    with patch.object(passes, "bpy", SimpleNamespace(ops=SimpleNamespace(render=SimpleNamespace(render=render)), data=bpy.data)):
+        passes.auto_exposure(meter_ctx, scene)
+    assert render.call_count == 1
+    assert not list(Path(scratch).glob("_meter*.png"))
+assert scene.cycles.samples == 1 and scene.render.resolution_percentage == 100
+
+for config, scale in (({"quality": "preview"}, 0.35), ({"quality": "draft"}, 0.35), ({}, 0.5)):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    cfg = dict(ctx.cfg, render=dict(ctx.cfg["render"], engine="eevee"), clip_config=config)
+    setup_ctx = RenderContext(
+        clip_dir=ctx.clip_dir,
+        cfg=cfg,
+        gt=ctx.gt,
+        court=ctx.court,
+        n_frames=ctx.n_frames,
+        rig_positions=ctx.rig_positions,
+        game_cuts=ctx.game_cuts,
+        camera_cuts=ctx.camera_cuts,
+        cuts=ctx.cuts,
+        stage="labels",
+    )
+    bm.setup_render(setup_ctx)
+    assert np.isclose(bpy.context.scene.eevee.shadow_resolution_scale, scale)
+ctx.close()
+print("Verified blend assets, render settings, exposure reuse, occlusion identities and trajectory reads.")
