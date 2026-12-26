@@ -177,8 +177,15 @@ def finish(game, outcome, *, set_shot=False):
     # The layup spot is a release location. Approach along the side of
     # the lane so momentum carries the scorer clear of the net on landing.
     velocity = np.zeros(2)
+    cycle = 15 + round(47.0 / np.sqrt(game.pace))
     if kind == "layup":
-        velocity = 2.05 * direction
+        speed = 2.05
+        if game.t:
+            # A catch already inside the paint can leave less than a
+            # stride of runway. Shorten the steps instead of reversing.
+            runway = max(0., (goal - game.xy[game.handler]) @ direction)
+            speed = min(speed, runway * HZ / (shot_ticks(game.pace) + cycle * .5))
+        velocity = speed * direction
         goal = goal - velocity * shot_ticks(game.pace) / HZ
     if not game.floor.t:
         lead = 1.20 if kind == "layup" else 0.50
@@ -189,7 +196,6 @@ def finish(game, outcome, *, set_shot=False):
     else:
         here = game.floor.xy[game.floor.t, game.handler]
         # A steering goal alone can be missed under defensive pressure.
-        cycle = 15 + round(47.0 / np.sqrt(game.pace))
         distance = np.linalg.norm(here - goal)
         count = max(1, int(np.ceil(1.5 * distance * HZ / (5.6 * cycle))))
         route(game, game.handler, count * cycle, goal, velocity=velocity)

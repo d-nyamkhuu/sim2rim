@@ -102,7 +102,8 @@ def _move(game, move, destination, side, exit_velocity):
     if move == "behind_back_drive":
         # Sell the outside lane before turning the shoulders back into
         # the seam as the bounce crosses behind the hips.
-        yaw += side*np.interp(t/length, [0., .26, .62, 1.], [0., -.51, .21, 0.])
+        yaw += side*curve(t, [(0, [0.], [0.]), (round(.26*length), [-.51], [0.]),
+                              (round(.62*length), [.21], [0.]), (length, [0.], [0.])])[:, 0]
     if move == "spin_move":
         u = t/length
         yaw += side*2*np.pi*u*u*(3.-2*u)

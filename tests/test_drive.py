@@ -80,3 +80,13 @@ class DriveTests(unittest.TestCase):
         # Clear through tick 30, but their paths meet after touchdown.
         self.assertFalse(game._jump(1, 53, against=0))
         self.assertFalse(game.floor.jump[:, 1].any())
+
+    def test_short_paint_catch_leaves_no_backward_loop_before_gather(self):
+        game = Game("live", 1, 5., 1., "right", "man", "nba")
+        staging.formation(game, p0=(10.2, .64), p1=(11.4, -.7))
+        game.hold(8)
+        start = game.t
+        staging.finish(game, "make_layup")
+        velocity = np.diff(game.floor.xy[start:tick(game, "release"), 0, 0])*HZ
+        self.assertGreaterEqual(velocity.min(), -1e-6)
+        self.assertGreater(velocity[-1], 1.)
