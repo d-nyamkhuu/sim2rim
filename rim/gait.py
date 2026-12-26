@@ -151,7 +151,9 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
         pitch[a:b] = abs(along)*(.38*smooth((progress-.61)/.39)
                                   - .105*smooth(1-progress/.27))
         if b < len(jump) and jump[b] > 0:
-            pitch[a:b] += .21*smooth(np.linspace(-1, 1, b-a))
+            pitch[a:b] += .3*smooth(np.linspace(-1, 1, b-a))
+        if a > 0 and jump[a-1] > 0:
+            pitch[a:b] += .3*smooth(np.linspace(1, -1, b-a))
     for a, b in runs(~ground):
         lo, hi = max(a-1, 0), min(b, len(root)-1)
         # In an incomplete first/last step the unseen end of the stride

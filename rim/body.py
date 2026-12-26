@@ -20,17 +20,26 @@ class Motion:
 
 def _lower(rig, p, root, f, left, jump, gait, defender):
     h = rig.height
-    # Leave enough knee flexion for load transfer. At takeoff and landing,
-    # match the airborne trajectory supplied by the planner.
-    t = np.arange(len(p))
-    extension = np.zeros(len(p))
-    for start, stop in runs(jump > 0):
-        extension = np.maximum(extension, smooth(1-np.maximum.reduce(
-            (start-1-t, t-stop, np.zeros(len(p))))/14))
     bob = np.cos(4*np.pi*gait.cycle)*gait.drive
     depth = .032 + .028*defender + .011*bob + .057*gait.load
     pelvis = root.copy()
-    pelvis[:, 2] = rig.hip + jump - h*depth*(1-extension)
+    pelvis[:, 2] = rig.hip + jump - h*depth
+    # Interpolate between the loaded stance and the airborne arc. At the
+    # floor boundary match the vertical speed of the first/last flight
+    # interval, without moving any airborne samples or changing takeoff time.
+    for start, stop in runs(jump > 0):
+        pelvis[start:stop, 2] = rig.hip + jump[start:stop]
+        for k, sign in ((start-1, -1), (stop, 1)):
+            if not 0 <= k < len(p):
+                continue
+            distance = np.arange(15)
+            ix = k+sign*distance
+            ix = ix[(ix >= 0) & (ix < len(p))]
+            ix = ix[jump[ix] == 0]
+            u = abs(ix-k)/14
+            tangent = jump[k-sign]*14
+            loaded = max(h*depth[ix[-1]], tangent/3)
+            pelvis[ix, 2] = rig.hip - loaded*smooth(u) - tangent*u*(1-u)**2
     offset = .053*h*left[:, None]*np.array([1., -1.])[None, :, None]
     # The lower of the two feasible hip heights bounds the pelvis. Smooth
     # the adjustment in both directions without crossing the stance limit.

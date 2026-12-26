@@ -139,3 +139,15 @@ class Body(unittest.TestCase):
                 with self.subTest(name=name, value=value):
                     with self.assertRaisesRegex(ValueError, name):
                         solve(1.94, *inputs(12), **{name: value})
+
+    def test_jump_velocity_matches_the_airborne_arc_at_contact(self):
+        xy, f, ball, hands = inputs(240, 0.)
+        f[:] = [1., 0.]
+        hands[:] = False
+        t = np.arange(len(xy))/HZ
+        jump = np.maximum(0., 4.905*(t-.75)*(1.25-t))
+        for defender in (False, True):
+            motion = solve(1.94, xy, f, ball, hands, jump=jump, defender=defender)
+            vz = np.diff(motion.joints[:, J["pelvis"], 2])*HZ
+            self.assertLess(abs(np.diff(vz)[[89, 149]]).max(), .4)
+            self.assertLess(motion.stretch.max(), 1.e-9)
