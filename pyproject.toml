@@ -25,7 +25,8 @@ rim = "rim.__main__:main"
 sim2rim = "sim2rim.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["rim", "rim.*", "sim2rim", "sim2rim.*"]
+include = ["rim", "rim.*", "sim2rim", "sim2rim.*", "tools", "tools.realism"]
 
 [tool.setuptools.package-data]
+"sim2rim" = ["replay_viewer.html"]
 "sim2rim.assets" = ["fonts/*"]

@@ -1,0 +1,1275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SIM2RIM · Replay inspector</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f6f7f8;
+        --surface: #fff;
+        --ink: #101722;
+        --muted: #657083;
+        --border: #c9d1dc;
+        --blue: #0647ad;
+        --rust: #a64210;
+        --selected: #dcecff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+      header {
+        height: 66px;
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        padding: 0 28px;
+        background: white;
+        border-bottom: 1px solid var(--border);
+      }
+      .brand {
+        font-size: 29px;
+        font-weight: 850;
+        letter-spacing: -1.5px;
+      }
+      .subtitle {
+        font-size: 19px;
+        font-weight: 600;
+        color: var(--muted);
+        border-left: 1px solid #9da8b7;
+        padding-left: 22px;
+      }
+      #rate {
+        margin-left: auto;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 318px;
+        gap: 18px;
+        margin: 22px 20px 0;
+        height: calc(100dvh - 134px);
+        min-height: 550px;
+      }
+      .viewer,
+      aside {
+        border: 1px solid #adb9c9;
+        border-radius: 6px;
+        background: white;
+        overflow: hidden;
+      }
+      .viewer {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+      }
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        flex-wrap: wrap;
+        padding: 10px 17px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
+      }
+      h1 {
+        font-size: 21px;
+        letter-spacing: -0.5px;
+        margin: 0 auto 0 0;
+        line-height: 1.2;
+        font-weight: 700;
+      }
+      button,
+      select {
+        font: inherit;
+        color: var(--ink);
+        background: #fff;
+        border: 1px solid #aebaca;
+        border-radius: 4px;
+        min-height: 34px;
+        padding: 5px 11px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #edf3fa;
+        border-color: #7f99ba;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible {
+        outline: 3px solid #77a9ed;
+        outline-offset: 3px;
+      }
+      button[aria-pressed="true"] {
+        background: var(--selected);
+        border-color: var(--blue);
+        color: var(--blue);
+      }
+      .stage {
+        position: relative;
+        min-height: 0;
+        background: #e9edf1;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+        cursor: grab;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      .track {
+        position: absolute;
+        top: 12px;
+        left: 14px;
+        text-align: left;
+        font-size: 12px;
+        font-weight: 650;
+        padding: 4px 9px;
+        max-width: calc(50% - 24px);
+      }
+      .track small {
+        display: block;
+        font-weight: 400;
+        font-size: 11px;
+      }
+      #baseline {
+        left: calc(50% + 14px);
+      }
+      .comparing .legend {
+        inset: auto 12px 12px auto;
+      }
+      .comparing .stage::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 0;
+        bottom: 0;
+        border-left: 1px solid #adb9c9;
+        pointer-events: none;
+      }
+      .legend,
+      #scene-note {
+        background: rgba(245, 248, 252, 0.92);
+        padding: 3px 7px;
+        border-radius: 3px;
+      }
+      .legend {
+        position: absolute;
+        top: 14px;
+        left: 17px;
+        display: flex;
+        gap: 16px;
+        color: var(--muted);
+        font-size: 11px;
+        pointer-events: none;
+      }
+      .legend span {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .legend i {
+        width: 7px;
+        height: 7px;
+        display: inline-block;
+        border-radius: 50%;
+      }
+      #scene-note {
+        position: absolute;
+        left: 17px;
+        bottom: 13px;
+        color: #68768a;
+        font-size: 11px;
+        pointer-events: none;
+      }
+      .transport {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 13px 17px;
+        border-top: 1px solid var(--border);
+        background: #fafbfc;
+      }
+      .transport button {
+        flex-shrink: 0;
+        width: 36px;
+        padding: 0;
+        font-size: 18px;
+      }
+      #play {
+        height: 44px;
+        width: 44px;
+        border-radius: 50%;
+        background: var(--blue);
+        color: white;
+        border: 0;
+        font-size: 19px;
+      }
+      #time {
+        flex-shrink: 0;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+        padding-left: 8px;
+        min-width: 136px;
+      }
+      #scrub {
+        width: 100%;
+        min-width: 40px;
+        accent-color: #0b55bd;
+        cursor: pointer;
+      }
+      #speed {
+        min-width: 78px;
+      }
+      aside {
+        display: flex;
+        flex-direction: column;
+      }
+      aside h2 {
+        font-size: 20px;
+        margin: 0 0 14px;
+        font-weight: 700;
+        letter-spacing: -0.3px;
+      }
+      .event-panel {
+        padding: 15px 10px 10px;
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .event-panel h2 {
+        padding: 0 8px;
+      }
+      .event-tabs {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 0 8px 12px;
+      }
+      .event-tabs button {
+        font-size: 12px;
+        min-height: 29px;
+        padding: 3px 6px;
+      }
+      #events {
+        overflow: auto;
+        min-height: 0;
+        scrollbar-width: thin;
+      }
+      .event {
+        border: 0;
+        border-radius: 4px;
+        display: grid;
+        grid-template-columns: 65px minmax(0, 1fr);
+        text-align: left;
+        width: 100%;
+        padding: 8px 8px;
+        min-height: 36px;
+        font-size: 12px;
+        background: transparent;
+        line-height: 1.45;
+      }
+      .event time {
+        font-variant-numeric: tabular-nums;
+        color: #536176;
+      }
+      .event.active {
+        background: var(--selected);
+        font-weight: 650;
+        color: #10356a;
+      }
+      #events:empty::before {
+        display: block;
+        padding: 10px;
+        color: var(--muted);
+        font-size: 13px;
+        content: attr(data-empty);
+      }
+      .event span {
+        overflow-wrap: anywhere;
+      }
+      .event small {
+        display: block;
+        font-weight: 400;
+        color: #68778b;
+      }
+      .details {
+        padding: 16px 18px 18px;
+        border-top: 1px solid var(--border);
+      }
+      dl {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        margin: 0;
+        font-size: 12px;
+      }
+      dt,
+      dd {
+        margin: 0;
+        padding: 7px 0;
+        border-bottom: 1px solid #dde2e9;
+      }
+      dt {
+        color: #536176;
+      }
+      dd {
+        overflow-wrap: anywhere;
+        font-variant-numeric: tabular-nums;
+      }
+      footer {
+        padding: 12px 28px;
+        font-size: 12px;
+        color: var(--muted);
+        display: flex;
+        justify-content: space-between;
+        gap: 20px;
+      }
+      #status {
+        color: #7c8999;
+        text-align: right;
+      }
+      @media (max-width: 1000px) {
+        main {
+          grid-template-columns: minmax(0, 1fr) 260px;
+          margin: 14px 12px 0;
+          gap: 12px;
+        }
+        .toolbar {
+          padding: 10px;
+          gap: 6px;
+        }
+        .toolbar button {
+          padding: 5px 8px;
+          font-size: 12px;
+        }
+        h1 {
+          font-size: 18px;
+        }
+        .transport {
+          gap: 7px;
+          padding: 12px 10px;
+        }
+        #time {
+          min-width: 112px;
+          font-size: 12px;
+        }
+      }
+      @media (max-width: 740px) {
+        header {
+          height: 58px;
+          padding: 0 16px;
+          gap: 14px;
+        }
+        .brand {
+          font-size: 23px;
+        }
+        .subtitle {
+          font-size: 14px;
+          padding-left: 14px;
+        }
+        #rate {
+          font-size: 12px;
+        }
+        main {
+          display: block;
+          height: auto;
+          min-height: 0;
+          margin: 12px;
+        }
+        .viewer {
+          height: 66dvh;
+          min-height: 440px;
+        }
+        .toolbar {
+          flex-wrap: wrap;
+          height: auto;
+        }
+        .toolbar h1 {
+          width: 100%;
+          font-size: 18px;
+        }
+        .viewer {
+          grid-template-rows: auto minmax(0, 1fr) auto;
+        }
+        .toolbar button {
+          min-height: 29px;
+        }
+        .transport {
+          flex-wrap: wrap;
+          gap: 9px;
+        }
+        #scrub {
+          order: 1;
+          flex-basis: 100%;
+        }
+        #speed {
+          margin-left: auto;
+        }
+        aside {
+          margin-top: 12px;
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          height: 270px;
+        }
+        .details {
+          border-top: 0;
+          border-left: 1px solid var(--border);
+          padding: 15px 12px;
+        }
+        .details h2,
+        aside h2 {
+          font-size: 17px;
+        }
+        .event {
+          grid-template-columns: 50px minmax(0, 1fr);
+          font-size: 11px;
+        }
+        footer {
+          padding: 2px 15px 15px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          font-size: 11px;
+        }
+        #status {
+          text-align: left;
+          margin-top: 7px;
+        }
+        .legend {
+          gap: 10px;
+          font-size: 10px;
+        }
+      }
+      @media (max-width: 1050px) {
+        .comparing .legend {
+          gap: 7px;
+          font-size: 10px;
+        }
+        .comparing #scene-note {
+          font-size: 10px;
+        }
+      }
+      @media (max-width: 560px) {
+        .comparing .viewer {
+          height: 77dvh;
+          min-height: 570px;
+        }
+        .comparing .stage::after {
+          left: 0;
+          right: 0;
+          top: 50%;
+          bottom: auto;
+          border-top: 1px solid #adb9c9;
+          border-left: 0;
+        }
+        #baseline {
+          top: calc(50% + 7px);
+          left: 8px;
+        }
+        .track {
+          top: 7px;
+          left: 8px;
+          font-size: 11px;
+          padding: 3px 6px;
+        }
+        .track small {
+          display: none;
+        }
+        .comparing #scene-note {
+          display: none;
+        }
+        .comparing .legend {
+          bottom: 4px;
+        }
+        aside {
+          display: flex;
+          height: auto;
+        }
+        .event-panel {
+          flex: none;
+          height: 240px;
+        }
+        .details {
+          border-left: 0;
+          border-top: 1px solid var(--border);
+        }
+        .toolbar button {
+          padding: 5px 7px;
+        }
+        .transport {
+          gap: 6px;
+        }
+      }
+      @media (max-width: 375px) {
+        .subtitle {
+          padding-left: 8px;
+          font-size: 12px;
+        }
+        .brand {
+          font-size: 20px;
+        }
+        header {
+          gap: 8px;
+        }
+        .toolbar {
+          gap: 4px;
+        }
+        .toolbar button {
+          font-size: 11px;
+          padding: 4px;
+        }
+        #time {
+          order: 2;
+          margin: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="brand">SIM2RIM</span><span class="subtitle">Replay inspector</span><span id="rate"></span>
+    </header>
+    <main>
+      <section class="viewer" aria-label="3D replay viewer">
+        <div class="toolbar">
+          <h1 id="title">Simulation replay</h1>
+          <button id="court" aria-pressed="false">Court</button
+          ><button id="follow" aria-pressed="false">Follow ball</button
+          ><button id="volumes" aria-pressed="false" title="Show collision spheres and deepest overlaps">
+            Volumes
+          </button>
+          <button id="reset">Reset view</button>
+        </div>
+        <div class="stage">
+          <canvas id="scene" aria-label="Orbitable 3D skeleton replay" tabindex="0"></canvas>
+          <button id="current" class="track" hidden aria-pressed="true" title="Inspect this replay"></button>
+          <button id="baseline" class="track" hidden aria-pressed="false" title="Inspect the baseline"></button>
+          <div class="legend">
+            <span><i style="background: #0758b5"></i>Team 0</span><span><i style="background: #a64210"></i>Team 1</span
+            ><span><i style="background: #1f9d79"></i>Foot contact</span>
+            <span id="overlap-key" style="display: none"><i style="background: #be245f"></i>Overlap</span>
+          </div>
+          <div id="scene-note"></div>
+        </div>
+        <div class="transport">
+          <button id="previous" title="Previous tick (left arrow)" aria-label="Previous tick">⏮</button
+          ><button id="play" title="Play or pause (space)" aria-label="Play">▶</button
+          ><button id="next" title="Next tick (right arrow)" aria-label="Next tick">⏭</button
+          ><output id="time" aria-live="off"></output
+          ><input id="scrub" type="range" min="0" value="0" step="1" aria-label="Replay tick" /><select
+            id="speed"
+            aria-label="Playback speed"
+          >
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.50×</option>
+            <option value="1" selected>1.00×</option>
+            <option value="2">2.00×</option>
+          </select>
+        </div>
+      </section>
+      <aside>
+        <section class="event-panel">
+          <h2 id="timeline">Timeline</h2>
+          <div class="event-tabs">
+            <button id="show-events" aria-pressed="true">Events</button
+            ><button id="show-checks" aria-pressed="false">Checks</button>
+            <button id="show-scorecard" aria-pressed="false">Scorecard</button>
+            <button id="show-audit" aria-pressed="false" hidden>Pose audit</button>
+          </div>
+          <div id="events" aria-label="Jump to a tick"></div>
+        </section>
+        <section class="details">
+          <h2>Frame details</h2>
+          <dl>
+            <dt>Tick</dt>
+            <dd id="tick"></dd>
+            <dt>Ball state</dt>
+            <dd id="ball-state"></dd>
+            <dt>Holder</dt>
+            <dd id="holder"></dd>
+            <dt>Score</dt>
+            <dd id="score"></dd>
+            <dt>Shot clock</dt>
+            <dd id="shot-clock"></dd>
+            <dt>Seed</dt>
+            <dd id="seed"></dd>
+          </dl>
+        </section>
+      </aside>
+    </main>
+    <footer><span>Drag to orbit · Scroll to zoom · Space to play · ← → to step</span><span id="status"></span></footer>
+    <script id="replay-data" type="application/json">
+      __REPLAY_JSON__
+    </script>
+    <script>
+      "use strict";
+      (() => {
+        const data = JSON.parse(document.querySelector("#replay-data").textContent);
+        const $ = (id) => document.getElementById(id),
+          canvas = $("scene"),
+          ctx = canvas.getContext("2d");
+        const tracks = data.baseline ? [data, data.baseline] : [data];
+        const frames = data.frames || [],
+          hz = data.fps || 120,
+          names = data.joints || [],
+          J = Object.fromEntries(names.map((n, i) => [n, i]));
+        const edges = (data.bones || []).map(([a, b]) => [
+          typeof a === "number" ? a : J[a],
+          typeof b === "number" ? b : J[b],
+        ]);
+        const people = data.people || [],
+          c = data.court || {},
+          L = c.length || 28.65,
+          W = c.width || 15.24,
+          rimX = L / 2 - (c.basket_from_baseline || 1.6),
+          rimZ = c.rim_height || 3.048;
+        const tabs = { events: "events", checks: "issues", scorecard: "scorecard", audit: "audit" };
+        let selected = data,
+          tab = "events",
+          selectedActor = null;
+        const stacked = window.matchMedia("(max-width: 560px)");
+        const defaultZoom = () => (data.baseline ? (stacked.matches ? 3.2 : 3.7) : 2.05);
+        let index = 0,
+          playing = false,
+          speed = 1,
+          angle = 0.78,
+          elevation = 0.36,
+          zoom = defaultZoom(),
+          center = [0, 0, 0.8],
+          focus = [0, 0, 0.8],
+          follow = true,
+          fullCourt = false,
+          width = 1,
+          height = 1,
+          last = 0,
+          accumulator = 0,
+          drag = null;
+        const format = (s) =>
+            Number(s || 0)
+              .toFixed(2)
+              .padStart(5, "0"),
+          pretty = (s) =>
+            String(s ?? "—")
+              .replace(/_/g, " ")
+              .replace(/^./, (ch) => ch.toUpperCase());
+        const eventTime = (e) => e.t ?? e.tick / hz;
+        let activeButton = -1;
+        const shot = data.events.find((e) => e.type === "shot");
+        if (shot) index = shot.tick;
+        const opening = frames[index];
+        if (opening?.ball_pos)
+          focus = [Math.sign(opening.ball_pos[0] || 1) * Math.min(rimX - 1.8, Math.abs(opening.ball_pos[0])), 0, 0.9];
+        let defaultAngle = 0.78;
+        if (shot?.player != null && opening?.joints) {
+          const shooterIndex = people.findIndex((p) => p.pid === shot.player),
+            shooter = opening.joints[shooterIndex]?.[J.pelvis ?? 0];
+          const defenders = people
+            .map((p, i) => ({ p, j: opening.joints[i]?.[J.pelvis ?? 0] }))
+            .filter((o) => o.j && o.p.kind === "player" && o.p.team !== shot.team && o.p.team != null);
+          defenders.sort(
+            (a, b) =>
+              Math.hypot(a.j[0] - shooter?.[0], a.j[1] - shooter?.[1]) -
+              Math.hypot(b.j[0] - shooter?.[0], b.j[1] - shooter?.[1]),
+          );
+          if (shooter && defenders.length) {
+            const d = defenders[0].j;
+            defaultAngle = Math.PI + Math.atan2(shooter[1] - d[1], d[0] - shooter[0]);
+          }
+        }
+        angle = defaultAngle;
+        center = [...focus];
+        $("follow").setAttribute("aria-pressed", "true");
+        $("rate").textContent = `${hz} Hz`;
+        $("scrub").max = Math.max(0, frames.length - 1);
+        let eventButtons = [];
+        const items = () => selected[tabs[tab]] || [];
+        function selectTrack(track) {
+          selected = track;
+          $("title").textContent = track.title || pretty(track.start || "Simulation replay");
+          $("seed").textContent = track.seed;
+          $("status").textContent =
+            `${frames.length.toLocaleString()} ticks · ${(frames.length / hz).toFixed(2)} s · ${track.people.length} actors`;
+          $("show-audit").hidden = !track.audit;
+          if (tab === "audit" && !track.audit) tab = "events";
+          if (data.baseline) {
+            $("current").setAttribute("aria-pressed", String(track === data));
+            $("baseline").setAttribute("aria-pressed", String(track !== data));
+            $("timeline").textContent = track === data ? "Timeline · Replay" : "Timeline · Baseline";
+          }
+          renderEvents();
+          draw();
+        }
+        if (data.baseline) {
+          document.body.classList.add("comparing");
+          tracks.forEach((track, i) => {
+            const button = $(i ? "baseline" : "current");
+            button.hidden = false;
+            const mode = track.matched
+              ? track.solved
+                ? "Matched + solved"
+                : "Matched"
+              : track.solved
+                ? "Solved"
+                : "Procedural";
+            button.textContent = (i ? "Baseline" : "Replay") + " · " + mode;
+            const note = document.createElement("small");
+            note.textContent = `${pretty(track.start)} · Seed ${track.seed}`;
+            button.append(note);
+            button.addEventListener("click", () => selectTrack(track));
+          });
+        }
+        function renderEvents() {
+          for (const key in tabs) $("show-" + key).setAttribute("aria-pressed", String(tab === key));
+          const panel = $("events");
+          panel.replaceChildren();
+          panel.dataset.empty = {
+            events: "No recorded events",
+            checks: "No checks recorded",
+            scorecard: "No failed scorecard gates",
+            audit: "No flagged pose rules",
+          }[tab];
+          eventButtons = items().map((e, i) => {
+            const button = document.createElement("button");
+            button.className = "event";
+            button.dataset.index = String(i);
+            button.dataset.tick = e.tick;
+            const time = document.createElement("time");
+            time.textContent = `${format(eventTime(e))} s`;
+            const label = document.createElement("span");
+            label.textContent = e.label || pretty(e.type);
+            const actor = selected.people.find((p) => p.pid === e.player);
+            const kind =
+              tab !== "events" && actor
+                ? actor.kind === "referee"
+                  ? "Referee"
+                  : "Team " + actor.team + " · #" + (actor.number ?? actor.pid)
+                : e.attrs?.kind;
+            const side = { l: "Left", r: "Right" }[e.side];
+            if (kind) {
+              const note = document.createElement("small");
+              note.textContent = [pretty(kind), e.action && pretty(e.action), side].filter(Boolean).join(" · ");
+              label.append(note);
+            }
+            if (e.description) {
+              button.title = e.description;
+              const description = document.createElement("small");
+              description.textContent = pretty(e.model ? e.description.split(" · ")[0] : e.description);
+              label.append(description);
+            }
+            button.append(time, label);
+            button.addEventListener("click", () => {
+              pause();
+              selectedActor = null;
+              if (tab !== "events" && actor && !["hand_overlap", "hand_gap"].includes(e.type)) {
+                selectedActor = e.player;
+                focus = [...selected.frames[e.tick].joints[selected.people.indexOf(actor)][J.pelvis]];
+                fullCourt = false;
+                follow = false;
+                zoom = defaultZoom();
+                $("court").setAttribute("aria-pressed", "false");
+                $("follow").setAttribute("aria-pressed", "false");
+                if (e.type === "body_overlap") showVolumes(true);
+              } else if (!follow && !fullCourt) {
+                follow = true;
+                $("follow").setAttribute("aria-pressed", "true");
+              }
+              seek(e.tick, i);
+            });
+            panel.append(button);
+            return button;
+          });
+          activeButton = -1;
+          update();
+        }
+        for (const key in tabs)
+          $("show-" + key).addEventListener("click", () => {
+            tab = key;
+            renderEvents();
+          });
+        function pause() {
+          playing = false;
+          $("play").textContent = "▶";
+          $("play").setAttribute("aria-label", "Play");
+        }
+        function seek(n, clicked) {
+          index = Math.max(0, Math.min(frames.length - 1, Math.round(n)));
+          accumulator = 0;
+          update(clicked);
+          draw();
+        }
+        function update(clicked) {
+          const f = selected.frames[index];
+          if (!f) return;
+          $("scrub").value = index;
+          $("time").textContent = `${format(index / hz)} / ${format((frames.length - 1) / hz)} s`;
+          $("tick").textContent = String(index);
+          $("ball-state").textContent = pretty(f.ball_state);
+          const holder = selected.people.find((p) => p.pid === f.ball_holder);
+          $("holder").textContent = !holder
+            ? "Free ball"
+            : holder.kind === "referee"
+              ? "Referee"
+              : `Team ${holder.team} · #${holder.number ?? holder.pid}`;
+          $("score").textContent = (f.score || []).join(" — ") || "—";
+          $("shot-clock").textContent = f.shot_clock == null ? "—" : `${Math.max(0, f.shot_clock).toFixed(1)} s`;
+          $("scene-note").textContent = f.cut
+            ? "Recorded scene cut"
+            : `Tick ${index} · ${String(c.name || "court").toUpperCase()} · metres`;
+          let active = -1,
+            activeTick = -Infinity;
+          items().forEach((e, i) => {
+            if ((tab === "events" ? e.tick <= index : e.tick === index) && e.tick >= activeTick) {
+              active = i;
+              activeTick = e.tick;
+            }
+          });
+          if (clicked != null) active = clicked;
+          eventButtons.forEach((button, i) => {
+            button.classList.toggle("active", i === active);
+            button.setAttribute("aria-current", i === active ? "true" : "false");
+          });
+          if (active !== activeButton && active >= 0) {
+            const button = eventButtons[active],
+              panel = $("events");
+            const { top, bottom } = button.getBoundingClientRect();
+            const bounds = panel.getBoundingClientRect();
+            if (top < bounds.top) panel.scrollTop += top - bounds.top;
+            else if (bottom > bounds.bottom) panel.scrollTop += bottom - bounds.bottom;
+          }
+          activeButton = active;
+        }
+        function projection(p) {
+          const x = p[0] - center[0],
+            y = p[1] - center[1],
+            z = p[2] - center[2],
+            co = Math.cos(angle),
+            si = Math.sin(angle),
+            ce = Math.cos(elevation),
+            se = Math.sin(elevation);
+          const side = co * x - si * y,
+            depth = si * x + co * y,
+            vertical = ce * z + se * depth,
+            distance = 27;
+          const factor = distance / Math.max(5, distance + ce * depth - se * z),
+            scale = Math.min(width / 20, height / 12) * zoom;
+          return [width * 0.5 + side * scale * factor, height * 0.54 - vertical * scale * factor, factor, depth];
+        }
+        function path(points, color = "#aab3bf", lineWidth = 1, closed = false, fill = null) {
+          if (!points.length) return;
+          ctx.beginPath();
+          points.forEach((p, i) => {
+            const q = projection(p);
+            i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]);
+          });
+          if (closed) ctx.closePath();
+          if (fill) {
+            ctx.fillStyle = fill;
+            ctx.fill();
+          }
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+        }
+        function circle(x, y, z, r, color, lineWidth = 1, start = 0, end = Math.PI * 2) {
+          path(
+            Array.from({ length: 73 }, (_, i) => {
+              const a = start + ((end - start) * i) / 72;
+              return [x + r * Math.cos(a), y + r * Math.sin(a), z];
+            }),
+            color,
+            lineWidth,
+          );
+        }
+        function court() {
+          const gx = L / 2 + 2,
+            gy = W / 2 + 2;
+          for (let x = -Math.ceil(gx); x <= gx; x++)
+            path(
+              [
+                [x, -gy, 0],
+                [x, gy, 0],
+              ],
+              "#dce1e7",
+              0.6,
+            );
+          for (let y = -Math.ceil(gy); y <= gy; y++)
+            path(
+              [
+                [-gx, y, 0],
+                [gx, y, 0],
+              ],
+              "#dce1e7",
+              0.6,
+            );
+          path(
+            [
+              [-L / 2, -W / 2, 0],
+              [L / 2, -W / 2, 0],
+              [L / 2, W / 2, 0],
+              [-L / 2, W / 2, 0],
+            ],
+            "#939fac",
+            1.3,
+            true,
+            "rgba(246,248,250,.45)",
+          );
+          path(
+            [
+              [0, -W / 2, 0],
+              [0, W / 2, 0],
+            ],
+            "#9ba6b2",
+          );
+          circle(0, 0, 0, c.center_circle_radius || 1.83, "#9ba6b2");
+          for (const side of [-1, 1]) {
+            const b = (side * L) / 2,
+              rx = side * rimX,
+              ft = side * (L / 2 - (c.ft_line_from_baseline || 5.79)),
+              lane = (c.lane_width || 4.88) / 2;
+            path(
+              [
+                [b, -lane, 0],
+                [ft, -lane, 0],
+                [ft, lane, 0],
+                [b, lane, 0],
+              ],
+              "#9ba6b2",
+              1.2,
+            );
+            circle(ft, 0, 0, c.ft_circle_radius || 1.83, "#9ba6b2");
+            circle(
+              rx,
+              0,
+              0,
+              c.restricted_radius || 1.22,
+              "#afb8c2",
+              1,
+              side > 0 ? Math.PI / 2 : -Math.PI / 2,
+              side > 0 ? Math.PI * 1.5 : Math.PI / 2,
+            );
+            const radius = c.three_radius || 7.24,
+              corner = c.three_corner_dist || 6.706,
+              theta = Math.asin(Math.min(1, corner / radius)),
+              endx = rx - side * Math.sqrt(Math.max(0, radius ** 2 - corner ** 2));
+            for (const y of [-corner, corner])
+              path(
+                [
+                  [b, y, 0],
+                  [endx, y, 0],
+                ],
+                "#9ba6b2",
+                1.15,
+              );
+            circle(
+              rx,
+              0,
+              0,
+              radius,
+              "#9ba6b2",
+              1.15,
+              side > 0 ? Math.PI - theta : -theta,
+              side > 0 ? Math.PI + theta : theta,
+            );
+            const board = side * (L / 2 - (c.backboard_from_baseline || 1.22)),
+              bw = (c.backboard_width || 1.83) / 2,
+              bottom = c.backboard_bottom || 2.896,
+              top = bottom + (c.backboard_height || 1.067);
+            path(
+              [
+                [board, -bw, bottom],
+                [board, bw, bottom],
+                [board, bw, top],
+                [board, -bw, top],
+              ],
+              "#82909f",
+              1.4,
+              true,
+              "rgba(255,255,255,.24)",
+            );
+            path(
+              [
+                [board, 0, top],
+                [board + side * 1.4, 0, top],
+                [board + side * 1.4, 0, 0.1],
+              ],
+              "#b0b9c3",
+              2,
+            );
+            circle(rx, 0, rimZ, c.rim_radius || 0.229, "#b66d36", 2);
+            circle(rx, 0, rimZ - 0.42, 0.13, "#b3bdc6", 0.8);
+            for (let k = 0; k < 12; k++) {
+              const a = (k * Math.PI) / 6;
+              path(
+                [
+                  [rx + 0.229 * Math.cos(a), 0.229 * Math.sin(a), rimZ],
+                  [rx + 0.13 * Math.cos(a + 0.5), 0.13 * Math.sin(a + 0.5), rimZ - 0.42],
+                ],
+                "#c2c9d0",
+                0.65,
+              );
+            }
+          }
+        }
+        function dot(p, r, color, stroke = null) {
+          const q = projection(p);
+          ctx.beginPath();
+          ctx.arc(q[0], q[1], Math.max(1, r * q[2]), 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          if (stroke) {
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = 1.3;
+            ctx.stroke();
+          }
+        }
+        let volumes = false;
+        function showVolumes(value) {
+          volumes = value;
+          $("volumes").setAttribute("aria-pressed", String(value));
+          $("overlap-key").style.display = value ? "flex" : "none";
+          draw();
+        }
+        $("volumes").addEventListener("click", () => showVolumes(!volumes));
+        // Use the solver's height-scaled sphere chains, including its exact sample order.
+        function collisionShape(joints, person, size, color, overlaps, hits) {
+          let sample = 0;
+          for (const [a, b, radii] of data.volumes) {
+            const start = joints[J[a]],
+              end = joints[J[b]];
+            radii.forEach((radius, i) => {
+              const u = i / Math.max(1, radii.length - 1);
+              const center = start.map((x, k) => x + (end[k] - x) * u);
+              const hit = overlaps?.some(([actor, index]) => actor === person.pid && index === sample);
+              const scale = person.height * size * radius;
+              if (hit) hits.push([center, scale]);
+              else dot(center, scale, color + "26", color + "66");
+              sample++;
+            });
+          }
+        }
+        function actor(joints, person, contact, overlaps, hits) {
+          const size = Math.min(width / 20, height / 12) * zoom;
+          const color = person?.kind === "referee" ? "#738195" : person?.team === 1 ? "#a64210" : "#0758b5";
+          const pelvis = joints[J.pelvis ?? 0];
+          if (!pelvis) return;
+          const ground = projection([pelvis[0], pelvis[1], 0.01]);
+          ctx.fillStyle = "rgba(85,102,124,.09)";
+          ctx.beginPath();
+          ctx.ellipse(ground[0], ground[1], 0.24 * size * ground[2], 0.075 * size * ground[2], 0, 0, Math.PI * 2);
+          ctx.fill();
+          if (volumes) collisionShape(joints, person, size, color, overlaps, hits);
+          if (person.pid === selectedActor) {
+            circle(pelvis[0], pelvis[1], 0.01, 0.48, "#465467", 1.8);
+            const [x, y] = projection(joints[J.pelvis]);
+            ctx.font = "bold 12px sans-serif";
+            const text = "#" + (person.number ?? person.pid);
+            const labelX = x + size * 0.34 + 10;
+            ctx.fillStyle = "#ffffffeb";
+            ctx.fillRect(labelX - 14, y - 9, 28, 18);
+            ctx.fillStyle = color;
+            ctx.textAlign = "center";
+            ctx.fillText(text, labelX, y + 4);
+          }
+          for (const [a, b] of edges) {
+            if (a == null || b == null || !joints[a] || !joints[b]) continue;
+            path([joints[a], joints[b]], color, Math.max(1.5, 0.051 * size));
+          }
+          for (const n of ["l_shoulder", "r_shoulder", "l_elbow", "r_elbow", "l_knee", "r_knee", "l_ankle", "r_ankle"])
+            if (joints[J[n]]) dot(joints[J[n]], 0.047 * size, "#f3f6fa", color);
+          if (joints[J.head]) dot(joints[J.head], 0.1 * size, "#f4f6f9", color);
+          for (const [k, side] of ["l", "r"].entries()) {
+            const ankle = joints[J[side + "_ankle"]],
+              heel = joints[J[side + "_heel"]],
+              toe = joints[J[side + "_toe"]];
+            if (contact?.[k] && ankle) {
+              circle(ankle[0], ankle[1], 0.015, 0.15, "#24aa85", 2);
+              if (heel && toe) path([heel, toe], "#1f9d79", 0.057 * size);
+            }
+          }
+        }
+        function draw() {
+          const f = selected.frames[index];
+          center = fullCourt ? [0, 0, 0] : follow && f.ball_pos ? [f.ball_pos[0], f.ball_pos[1], 1.55] : [...focus];
+          tracks.forEach((track, i) => {
+            ctx.save();
+            ctx.translate(stacked.matches ? 0 : i * width, stacked.matches ? i * height : 0);
+            ctx.beginPath();
+            ctx.rect(0, 0, width, height);
+            ctx.clip();
+            ctx.clearRect(0, 0, width, height);
+            drawTrack(track);
+            ctx.restore();
+          });
+        }
+        function drawTrack({ frames, people }) {
+          const f = frames[index];
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          court();
+          const trail = [];
+          for (let k = Math.max(0, index - Math.round(hz * 0.65)); k <= index; k++) {
+            if (k > 0 && frames[k].cut) trail.length = 0;
+            if (frames[k].ball_pos && k % 2 === 0) trail.push(frames[k].ball_pos);
+          }
+          path(trail, "rgba(205,126,48,.52)", 1.8);
+          const hits = [];
+          (f.joints || [])
+            .map((j, i) => ({ j, i, depth: projection(j[J.pelvis ?? 0])[3] }))
+            .sort((a, b) => b.depth - a.depth)
+            .forEach(({ j, i }) => actor(j, people[i], f.foot_contact?.[i], f.overlaps, hits));
+          // An intervening actor can obscure the collision under review.
+          for (const [position, radius] of hits) dot(position, radius, "#be245f99", "#be245f");
+          if (f.ball_pos) {
+            const radius = (c.ball_radius || 0.1194) * Math.min(width / 20, height / 12) * zoom;
+            dot(f.ball_pos, Math.max(2, radius), "#e99135", "#a85a1b");
+            const p = projection(f.ball_pos);
+            ctx.strokeStyle = "#995314";
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.arc(p[0], p[1], Math.max(1, radius * 0.76 * p[2]), -0.9, 1.9);
+            ctx.stroke();
+          }
+        }
+        function resize() {
+          const rect = canvas.getBoundingClientRect(),
+            dpr = Math.min(2, window.devicePixelRatio || 1);
+          width = rect.width / (stacked.matches ? 1 : tracks.length);
+          height = rect.height / (stacked.matches ? tracks.length : 1);
+          canvas.width = Math.round(rect.width * dpr);
+          canvas.height = Math.round(rect.height * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          activeButton = -1;
+          update();
+          draw();
+        }
+        $("play").addEventListener("click", () => {
+          if (!frames.length) return;
+          playing = !playing;
+          if (playing && index === frames.length - 1) seek(0);
+          $("play").textContent = playing ? "Ⅱ" : "▶";
+          $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
+        });
+        $("previous").addEventListener("click", () => {
+          pause();
+          seek(index - 1);
+        });
+        $("next").addEventListener("click", () => {
+          pause();
+          seek(index + 1);
+        });
+        $("scrub").addEventListener("input", (e) => {
+          pause();
+          seek(Number(e.target.value));
+        });
+        $("speed").addEventListener("change", (e) => (speed = Number(e.target.value)));
+        $("follow").addEventListener("click", () => {
+          selectedActor = null;
+          if (follow) focus = [...center];
+          if (fullCourt) zoom = defaultZoom();
+          follow = !follow;
+          fullCourt = false;
+          $("follow").setAttribute("aria-pressed", String(follow));
+          $("court").setAttribute("aria-pressed", "false");
+          draw();
+        });
+        $("court").addEventListener("click", () => {
+          selectedActor = null;
+          fullCourt = !fullCourt;
+          follow = false;
+          zoom = fullCourt ? 0.46 : defaultZoom();
+          $("court").setAttribute("aria-pressed", String(fullCourt));
+          $("follow").setAttribute("aria-pressed", "false");
+          draw();
+        });
+        $("reset").addEventListener("click", () => {
+          selectedActor = null;
+          angle = defaultAngle;
+          elevation = 0.36;
+          zoom = defaultZoom();
+          follow = true;
+          fullCourt = false;
+          $("follow").setAttribute("aria-pressed", "true");
+          $("court").setAttribute("aria-pressed", "false");
+          draw();
+        });
+        canvas.addEventListener("pointerdown", (e) => {
+          drag = [e.clientX, e.clientY];
+          canvas.setPointerCapture(e.pointerId);
+        });
+        canvas.addEventListener("pointermove", (e) => {
+          if (!drag) return;
+          angle -= (e.clientX - drag[0]) * 0.008;
+          elevation = Math.max(0.08, Math.min(1.48, elevation + (e.clientY - drag[1]) * 0.006));
+          drag = [e.clientX, e.clientY];
+          draw();
+        });
+        canvas.addEventListener("pointerup", () => (drag = null));
+        canvas.addEventListener("pointercancel", () => (drag = null));
+        canvas.addEventListener(
+          "wheel",
+          (e) => {
+            e.preventDefault();
+            zoom = Math.max(0.35, Math.min(4, zoom * Math.exp(-e.deltaY * 0.001)));
+            draw();
+          },
+          { passive: false },
+        );
+        document.addEventListener("keydown", (e) => {
+          if (["INPUT", "SELECT"].includes(e.target.tagName)) return;
+          if (e.code === "Space") {
+            e.preventDefault();
+            $("play").click();
+          } else if (e.code === "ArrowLeft") {
+            e.preventDefault();
+            pause();
+            seek(index - 1);
+          } else if (e.code === "ArrowRight") {
+            e.preventDefault();
+            pause();
+            seek(index + 1);
+          }
+        });
+        function animate(now) {
+          const elapsed = last ? Math.min(0.2, (now - last) / 1000) : 0;
+          last = now;
+          if (playing) {
+            accumulator += elapsed * hz * speed;
+            const step = Math.floor(accumulator);
+            if (step) {
+              accumulator -= step;
+              index = Math.min(frames.length - 1, index + step);
+              if (index === frames.length - 1) pause();
+              update();
+              draw();
+            }
+          }
+          requestAnimationFrame(animate);
+        }
+        stacked.addEventListener("change", () => {
+          if (!fullCourt) zoom = defaultZoom();
+          resize();
+        });
+        new ResizeObserver(resize).observe(canvas);
+        selectTrack(data);
+        resize();
+        requestAnimationFrame(animate);
+      })();
+    </script>
+  </body>
+</html>

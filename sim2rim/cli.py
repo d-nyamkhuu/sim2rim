@@ -4,6 +4,7 @@
   python -m sim2rim dataset  --out datasets/run1 --n 20 --duration 6 --quality preview
   python -m sim2rim bulk     --out datasets/hoops_10h --hours 10 --tasks detect,pose,track --env-mix arena=0.5,gym=0.3,outdoor=0.2
   python -m sim2rim simulate --out out/sim1 --duration 20          (engine only: 3D ground truth, no render)
+  python -m sim2rim replay --out out/replays/layup --start horns_split --seed 1 --duration 6 --outcomes make_layup
   python -m sim2rim overlay  out/clip1 | verify | relabel | slice | list
 """
 from __future__ import annotations
@@ -20,11 +21,17 @@ from .sim.events import EVENT_LABELS, EventNotFound, event_selector
 from .bridge import DEFENSE_SCHEMES, OUTCOMES, START_MODES as STARTS
 
 _CAM_CHOICES = CAMERA_TYPES + ["director"]
-_COMMON_ARGS = [
+_REPLAY_STAGES = [
+    ("--motion-catalog", dict(metavar="PATH", help="match poses using the synthetic v3 catalog at 120 Hz")),
+    ("--solve-contacts", dict(action="store_true", help="refine body, ball and foot contacts at 120 Hz")),
     ("--autonomous", dict(action="store_true", help="enable autonomous decisions at 120 Hz unless a plan or event is requested")),
-    ("--cache-dir", dict(metavar="PATH", help="reuse simulation recordings across clips")),
+    ("--cache-dir", dict(metavar="PATH", help="reuse 120 Hz simulation, matching and contact stages across clips")),
+]
+_COMMON_ARGS = [
+    *_REPLAY_STAGES,
     ("--seed", dict(type=int, default=0)), ("--duration", dict(type=float, default=8.0)),
     ("--fps", dict(type=float, default=30.0)), ("--court", dict(choices=["nba", "wnba", "ncaa", "fiba"])),
+    ("--fixed-clock", dict(action="store_true", default=True, help="use the native 120 Hz clock (always enabled)")),
     ("--start", dict(choices=STARTS)), ("--outcomes", dict(help="comma list of forced possession outcomes (see `list`)")),
     ("--weights", dict(help='JSON dict of outcome weights, e.g. \'{"block": 0.3}\'')),
     ("--defense", dict(choices=DEFENSE_SCHEMES)),
@@ -95,6 +102,7 @@ def _cfg(a, **over):
         video_only=getattr(a, "video_only", False), id_pass=not a.no_id_pass,
         required_event=a.require_event, max_event_attempts=a.max_event_attempts,
         autonomous=a.autonomous, cache_dir=a.cache_dir,
+        motion_catalog=a.motion_catalog, solve_contacts=a.solve_contacts, fixed_clock=a.fixed_clock,
     )
     kw.update(over)
     return ClipConfig(**kw)
@@ -107,6 +115,7 @@ def _backend_opts(a) -> dict:
 # CLI dest -> ClipConfig field for flags that map onto a bulk recipe's base clip config.
 _BASE_FIELDS = {
     "duration": "duration", "fps": "fps", "court": "court", "start": "start", "outcomes": "outcomes",
+    "motion_catalog": "motion_catalog", "solve_contacts": "solve_contacts", "fixed_clock": "fixed_clock",
     "autonomous": "autonomous", "cache_dir": "cache_dir",
     "weights": "outcome_weights", "defense": "defense", "camera": "camera", "cameras": "cameras", "env": "environment",
     "require_event": "required_event", "max_event_attempts": "max_event_attempts", "renderer": "renderer",
@@ -128,6 +137,18 @@ def _explicit_dests(parser: argparse.ArgumentParser, argv: list[str]) -> set[str
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sim2rim", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    replay = sub.add_parser("replay", help="record or reopen a 120 Hz possession in an offline 3D viewer", allow_abbrev=False)
+    replay.add_argument("--out", required=True, help="output directory for index.html and new recordings")
+    replay.add_argument("--load", help="reopen an existing replay.npz without simulating")
+    replay.add_argument("--compare", metavar="PATH", help="compare against a saved baseline replay.npz")
+    replay.add_argument("--pose-audit", metavar="DIR", help="pose audit results for the main replay")
+    replay.add_argument("--baseline-pose-audit", metavar="DIR", help="pose audit results for the baseline")
+    replay_flags = {"--seed", "--duration", "--start", "--court", "--outcomes", "--weights", "--defense",
+                    "--require-event", "--max-event-attempts"}
+    replay_flags.update(flag for flag, _ in _REPLAY_STAGES)
+    for flag, kwargs in _COMMON_ARGS:
+        if flag in replay_flags:
+            replay.add_argument(flag, **kwargs)
     subparsers = {}
     for name, hlp, extra in (
         ("generate", "render one clip + labels", [
@@ -168,7 +189,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     a = ap.parse_args(argv)
 
-    if a.cmd in ("generate", "simulate", "dataset", "bulk"):
+    if a.cmd in ("generate", "simulate", "dataset", "bulk", "replay"):
         if a.weights:
             try:
                 if not isinstance(json.loads(a.weights), dict):
@@ -184,6 +205,45 @@ def main(argv=None):
                 event_selector(a.require_event)
             except ValueError as exc:
                 ap.error(str(exc))
+
+    if a.cmd == "replay":
+        from pathlib import Path
+
+        from .sim.replay import Replay, record
+        from .viewer import write_viewer
+
+        out = Path(a.out)
+        display_options = {"out", "load", "compare", "pose_audit", "baseline_pose_audit"}
+        if a.load and _explicit_dests(replay, argv) - display_options:
+            ap.error("--load takes a saved replay and cannot change simulation options")
+        try:
+            def same_input(path, dest):
+                return path and dest.exists() and Path(path).samefile(dest)
+
+            if any(same_input(path, out / "index.html") for path in (a.load, a.compare)):
+                ap.error("Viewer output would overwrite an input file")
+            if not a.load and same_input(a.compare, out / "replay.npz"):
+                ap.error("Recording would overwrite --compare. Choose a different output directory")
+            recording = Replay.load(a.load) if a.load else record(
+                duration=a.duration, seed=a.seed, start=a.start, court=a.court or "nba", defense=a.defense or "man",
+                outcomes=a.outcomes.split(",") if a.outcomes else None, weights=json.loads(a.weights) if a.weights else None,
+                required_event=a.require_event, max_event_attempts=a.max_event_attempts,
+                motion_catalog=a.motion_catalog, solve_contacts=a.solve_contacts,
+                autonomous=a.autonomous, cache_dir=a.cache_dir, keep_baseline=not a.compare)
+            baseline = Replay.load(a.compare) if a.compare else recording.baseline
+            if a.baseline_pose_audit and not baseline:
+                ap.error("--baseline-pose-audit requires a comparison replay")
+            out.mkdir(parents=True, exist_ok=True)
+            write_viewer(recording, out / "index.html", baseline=baseline, pose_audit=a.pose_audit,
+                         baseline_pose_audit=a.baseline_pose_audit)
+            if not a.load:
+                recording.save(out / "replay.npz")
+                if baseline and not same_input(a.compare, out / "baseline.npz"):
+                    baseline.save(out / "baseline.npz")
+        except (ValueError, OSError, KeyError) as exc:
+            ap.error(str(exc))
+        print(f"{len(recording.frames)} ticks at {recording.clock['tick_hz']} Hz. Open {(out / 'index.html').resolve()}")
+        return 0
 
     if a.cmd == "list":
         for k, vals in (
