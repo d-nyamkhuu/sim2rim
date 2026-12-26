@@ -45,3 +45,32 @@ class BallTests(unittest.TestCase):
         self.assertAlmostEqual(e["velocity"][2], FLOOR_RESTITUTION * GRAVITY * e["contact_tick"] / HZ)
         np.testing.assert_allclose(trace.positions[e["tick"]],
                                    ballistic(e["position"], e["velocity"], e["tick"] - e["contact_tick"]))
+
+
+class ShotTests(unittest.TestCase):
+    def test_clean_score_net_and_floor(self):
+        from rim.physics import shot
+        a, b = [6., 0., 2.6], [12.7254, 0., 3.048]
+        v = aim(a, b, 138)
+        trace = shot(a, v, 300, b)
+        self.assertEqual([e["type"] for e in trace.events][:3], ["score", "net", "bounce"])
+        np.testing.assert_allclose(trace.positions[:139], ballistic(a, v, np.arange(139)))
+        self.assertTrue((trace.positions[:, 2] >= RADIUS).all())
+        self.assertLess(trace.events[1]["velocity"][0], .25*v[0])
+
+    def test_board_and_ring_deflections(self):
+        from rim.physics import shot
+        for sign in (1, -1):
+            rim = np.array([sign*12.7254, 0, 3.048])
+            center = rim + [-sign*1.5, 0, .5]
+            hit = shot(center, [sign*6., 0., 1.35], 45, rim)
+            self.assertEqual(hit.events[0]["type"], "board_hit")
+            self.assertLess(hit.events[0]["velocity"][0]*sign, 0.)
+            edge = rim + [-sign*.2376, 0, .6]
+            tip = shot(edge, [0, 0, -1.], 40, rim)
+            self.assertEqual(tip.events[0]["type"], "rim_hit")
+            self.assertGreater(tip.events[0]["velocity"][2], 0.)
+            for trace in (hit, tip):
+                e = trace.events[0]
+                at_tick = ballistic(e["position"], e["velocity"], e["tick"] - e["contact_tick"])
+                np.testing.assert_allclose(trace.positions[e["tick"]], at_tick)

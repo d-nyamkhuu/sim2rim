@@ -127,3 +127,106 @@ def bounce_aim(start, target, ticks):
         raise ValueError("No rising bounce reception")
     horizontal = np.subtract(target[:2], start[:2]) / (before + .93 * after)
     return np.r_[horizontal, vz]
+
+
+def _obstacle_offset(position, rim, ring):
+    """Vector from the nearest point on the hoop centreline or board."""
+    offset = position - rim
+    if ring:
+        flat = offset[..., :2]
+        radius = np.linalg.norm(flat, axis=-1, keepdims=True)
+        direction = np.where(radius < 1e-12, [1., 0.], flat/np.maximum(radius, 1e-12))
+        flat -= (RING_RADIUS + .009)*direction
+    else:
+        offset[..., 0] -= np.copysign(.381, rim[0])
+        offset[..., 1] -= np.clip(offset[..., 1], -.915, .915)
+        offset[..., 2] -= np.clip(offset[..., 2], -.155, .915)
+    return offset
+
+
+def _first_hit(point, velocity, duration, rim):
+    """Bracket contacts at sub-tick resolution, bisect to the sphere surface."""
+    times = np.linspace(0., duration, int(np.ceil(duration*8))+1)
+    samples = ballistic(point, velocity, times)
+    hits = []
+    for ring, radius in ((True, RADIUS+.009), (False, RADIUS)):
+        offsets = _obstacle_offset(samples, rim, ring)
+        inside = np.linalg.norm(offsets, axis=-1) < radius - 1e-9
+        entries = np.flatnonzero(inside[1:] & ~inside[:-1])
+        if not len(entries):
+            continue
+        k = entries[0]
+        lo, hi = times[k:k+2]
+        for _ in range(26):
+            middle = (lo+hi)*.5
+            offset = _obstacle_offset(ballistic(point, velocity, middle), rim, ring)
+            if np.linalg.norm(offset) < radius:
+                hi = middle
+            else:
+                lo = middle
+        hits.append((lo, "rim_hit" if ring else "board_hit", offset/np.linalg.norm(offset)))
+    return min(hits, default=(np.inf, None, None))
+
+
+def shot(start, velocity, intervals, rim):
+    """Resolve rim and board rebounds, net drag and subsequent floor bounces.
+
+    Contact normals use the tube of the rim and rectangular board, including
+    its edges. The net is a dissipative impulse below a made basket. Each
+    impulse records the outgoing velocity at its fractional contact tick.
+    """
+    point, v, rim = (np.asarray(x, float) for x in (start, velocity, rim))
+    if intervals < 0 or point[2] < RADIUS:
+        raise ValueError("Invalid start of shot")
+    path = np.empty((intervals+1, 3))
+    events = []
+    elapsed = 0.
+    scored = net = grounded = False
+    for _ in range(128):
+        remaining = intervals-elapsed
+        floor = downward_time(point[2], v[2], RADIUS)*HZ
+        if point[2] == RADIUS and v[2] <= 0:
+            floor = 0.
+        dt, kind, normal = _first_hit(point, v, min(floor, remaining), rim)
+        if floor < dt:
+            dt, kind = floor, "bounce"
+        if not grounded and not scored:
+            crossing = downward_time(point[2], v[2], rim[2])*HZ
+            if crossing <= min(remaining, dt)+1e-9:
+                location = ballistic(point, v, crossing)
+                if np.linalg.norm(location[:2]-rim[:2]) <= RING_RADIUS-RADIUS:
+                    scored = True
+                    events.append(dict(tick=int(np.ceil(elapsed+crossing-1e-9)), type="score"))
+        if scored and not net:
+            drag = downward_time(point[2], v[2], rim[2]-.17)*HZ
+            if drag < dt:
+                dt, kind = drag, "net"
+
+        first = int(np.ceil(elapsed))
+        end = int(np.floor(elapsed+min(remaining, dt)))
+        path[first:end+1] = ballistic(point, v, np.arange(first, end+1)-elapsed)
+        if dt > remaining:
+            return Flight(path, events)
+        point = ballistic(point, v, dt)
+        v = v + _G*dt/HZ
+        elapsed += dt
+        if kind == "bounce":
+            grounded = True
+            point[2] = RADIUS
+            v *= [.93, .93, -FLOOR_RESTITUTION]
+            if v[2] < .1:
+                v[:] = 0.
+        elif kind == "net":
+            net = True
+            v *= [.18, .18, .7]
+        else:
+            restitution = .68 if kind == "rim_hit" else .76
+            radial = np.dot(v, normal)*normal
+            v = .95*(v-radial) - restitution*radial
+        tick = int(np.ceil(elapsed))
+        events.append(dict(type=kind, tick=tick, contact_tick=float(elapsed),
+                           position=point.tolist(), velocity=v.tolist()))
+        if kind == "bounce" and v[2] == 0:
+            path[tick:] = point
+            return Flight(path, events)
+    raise ValueError("Too many repeated contacts during shot")

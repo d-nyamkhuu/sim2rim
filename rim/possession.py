@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import numpy as np
 
-from .physics import GRAVITY, RADIUS, aim, bounce_aim, flight
+from .physics import GRAVITY, RADIUS, aim, bounce_aim, flight, shot as simulate_shot
 from .routes import curve, right, unit
 from .timeline import HZ
 
@@ -46,8 +46,8 @@ def propose(req, choice, tracks, compact=0.):
         if np.linalg.norm(velocity) > (24 if kind == "pass" else 16):
             raise ValueError(f"Excessive {kind} speed")
         end = n-1 if shot else b
-        trace = flight(ball[a], velocity, max(end, b+18 if shot else b)-a,
-                       rim=req["rim"] if shot else None)
+        trace = (simulate_shot(ball[a], velocity, max(end, b+18)-a, req["rim"])
+                 if shot else flight(ball[a], velocity, b-a))
         if shot and not any(e["type"] == "score" for e in trace.events):
             raise ValueError("Requested clean shot missed")
         if not shot and np.linalg.norm(trace.positions[-1]-destination) > 1e-6:
