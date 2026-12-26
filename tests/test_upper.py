@@ -104,6 +104,16 @@ class UpperBody(unittest.TestCase):
             reversed_order = solve(*route, off_ball=True, opponents=opponents[:, ::-1])
             np.testing.assert_array_equal(reversed_order.joints, p)
 
+    def test_opponents_behind_the_back_do_not_trigger_a_front_guard(self):
+        xy, f, ball, hands = inputs()
+        ball[:] = [5., 2., 5.6]
+        ball[:, 2] -= 3.2*np.clip((np.arange(len(xy))-87)/90, 0., 1.)
+        behind = np.tile([[-1.2, 0.], [-1.6, 1.], [-1.6, -1.]], (len(xy), 1, 1))
+        args = (1.94, xy, f, ball, hands)
+        clear = solve(*args, off_ball=True)
+        trailing = solve(*args, off_ball=True, opponents=behind)
+        np.testing.assert_array_equal(trailing.joints, clear.joints)
+
     def test_only_the_open_wing_reaches_for_an_outlet_as_the_shot_drops(self):
         xy, f, ball, hands = inputs()
         ball[:] = [5., 2., 5.6]

@@ -31,7 +31,7 @@ def _carry(hands, ball, pelvis, h):
     return blur(control, 64)
 
 
-def _marking(root, left, gait, opponents, side):
+def _marking(root, f, left, gait, opponents, side):
     """Read which shoulder needs to protect space, without reaching for contact."""
     if opponents is None or not gait.free.any():
         return np.zeros((len(root), 2))
@@ -40,7 +40,10 @@ def _marking(root, left, gait, opponents, side):
     lateral = (gap*left[:, None, :2]).sum(2)
     # Blend threats on each side. A nearest-player switch must not
     # snap an elbow across the chest. Break ties with the lead hand.
-    near = smooth((3.05-distance)/1.72)
+    # A player behind the back cannot draw a front shield. Fade
+    # pressure as a cutter passes behind the shoulder line.
+    ahead = (gap*f[:, None, :2]).sum(2)
+    near = smooth((3.05-distance)/1.72)*smooth((ahead+1.1)/.92)
     toward = smooth(.5+(lateral-.23*side)/1.08)
     pressure = np.column_stack(((near*toward).max(1), (near*(1.-toward)).max(1)))
     seen = pressure[np.maximum(0, np.arange(len(root))-gait.delay)]
@@ -322,7 +325,9 @@ def _free_carriage(p, f, left, gait, ball, defender, guarding):
     brace = guarding[np.maximum(0, t-7)]
     # Only an unmarked player is free to offer an outlet. Under
     # pressure the inside arm stays loaded until the opponent clears.
-    open_lane = 1.-smooth(brace.max(1)/.29)
+    # Reserve the wide outlet gesture for wings outside the scrum.
+    outside = smooth((norm(ray[:, :2])-2.65)/1.75)
+    open_lane = (1.-smooth(brace.max(1)/.29))*blur(outside, 52)
     for i, sign in enumerate((1., -1.)):
         outward = sign*left
         stride = sign*np.sin(2*np.pi*gait.cycle)*gait.drive*np.tanh(along)

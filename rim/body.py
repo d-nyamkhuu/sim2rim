@@ -396,7 +396,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     breath = (1-ready)*np.sin(rhythm)
     sway = (1-ready)*np.sin(.76*rhythm+phase)
     stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots)
-    guarding = _marking(root, left, gait, opponents, side)
+    guarding = _marking(root, f, left, gait, opponents, side)
     _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding, shots=shots, ball=ball)
     reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side, guarding)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))
