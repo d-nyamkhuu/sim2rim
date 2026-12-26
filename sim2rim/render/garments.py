@@ -15,7 +15,7 @@ from sim2rim.core.paths import resolve_asset_tex
 from sim2rim.render.bl_dsl import (
     ShaderGraph, add_batched_weights, bind_vertex_weights, fill_mesh, get_verts, link_shape_key_action,
 )
-from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _compact_vertices, _leg_swing_mask, _nrm, _shoe_weights, _sock_cuff_faces
+from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _compact_vertices, _leg_swing_mask, _nrm, _shoe_weights, _shorts_relaxation, _sock_cuff_faces
 
 _CAP_UNDER = ("short01", "short02", "short04", "cortu_short_messy_hair")
 _CARD_ROUGH = {"hair": 0.55, "eyebrows": 0.7, "eyelashes": 0.6}
@@ -197,8 +197,13 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
             waist = height - 0.038 + 0.30 * (x - 0.08)
             fold("Waist " + side, 0.003 * flank * np.exp(-(waist / 0.043) ** 2) * np.cos(110 * waist), comp)
         else:
-            crease = height + 0.055 - 0.40 * (x - 0.07)
-            fold("Hip flex " + side, 0.005 * flank * np.exp(-(crease / 0.059) ** 2) * np.cos(94 * crease), comp)
+            # A lifted thigh draws the side panel taut. Save the diagonal
+            # compression folds for the front, away from the loaded seat.
+            crease = height + 0.055 - 0.55 * (x - 0.07)
+            front = np.clip(-rest[:, 1] / (0.06 * H), 0, 1)
+            fold("Hip flex " + side, 0.0025 * flank * front * np.exp(-(crease / 0.059) ** 2) * np.cos(94 * crease), comp)
+            side_pull = np.clip((x - 0.056) / 0.037, 0, 1) * np.exp(-((height + 0.035) / 0.04) ** 2)
+            fold("Hip tension " + side, 0.008 * side_pull * np.clip(-height / 0.022, 0, 1), comp)
             shin = _nrm(joints[:, J[side + "_ankle"]] - joints[:, J[side + "_knee"]])
             knee, leg = R.heads["calf_" + side], rest[:, 0] * sign > 0
             hem_z = rest[leg, 2].min()
@@ -242,6 +247,15 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
             swing = _cloth_lag(joints[:, J[side + "_knee"]] - pelvis, fps, cuts)
             shift("Leg swing " + side, hem * _leg_swing_mask(lateral, sign), [0, -0.72, 0.33], (swing * forward).sum(1) / 1.5)
     animate(ob.data.shape_keys, extra=curves)
+
+
+def _relax_shorts(ob, hip_z, scale):
+    """Redistribute compression after the thighs rotate away from the pelvis."""
+    depth = (hip_z - get_verts(ob.data)[:, 2]) / scale
+    group = ob.vertex_groups.new(name="Upper shorts")
+    add_batched_weights(group, np.arange(len(depth)), _shorts_relaxation(depth))
+    mod = ob.modifiers.new("Seat drape", "SMOOTH")
+    mod.vertex_group, mod.factor, mod.iterations = group.name, 0.65, 12
 
 
 def _garment_shading(p, shells, s, micro_bump=True):

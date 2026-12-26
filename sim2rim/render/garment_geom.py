@@ -371,6 +371,29 @@ def _shorts_weights(weights, names):
     return weights / np.maximum(weights.sum(1, keepdims=True), 1e-12)
 
 
+def _drape_shorts_join(verts, hip_z, scale):
+    """Span the crotch with a dropped panel between the two flared legs."""
+    x, y, z = verts.T
+    depth = (hip_z - z) / scale
+    belt = y[(depth > -0.03) & (depth < 0.04)]
+    if not len(belt):
+        return
+    # Ease the front panel down and forward. Using a monotone remap
+    # through the depth keeps the inner faces in order and the seat taut.
+    span = np.ptp(belt)
+    u = np.clip((y - belt.min()) / max(span, 1e-6), 0, 1)
+    join = np.clip(1 - abs(x) / (0.19 * scale), 0, 1)
+    join *= np.clip(depth / 0.095, 0, 1) * np.clip((0.28 - depth) / 0.15, 0, 1)
+    join = join ** 2 * (3 - 2 * join)
+    y += join * span * (u / (1 + 12 * (1 - u) ** 4) - u)
+    z -= join * (0.05 * (1 - u)) * scale
+
+
+def _shorts_relaxation(depth):
+    """Leave the waistband and leg openings pinned while the seat bends."""
+    return np.clip((depth + 0.015) / 0.070, 0, 1) * np.clip((0.22 - depth) / 0.08, 0, 1)
+
+
 def _blend_seat(verts, weights, polys, hip_z, scale):
     """Ease the turn from the waist into each moving thigh, leaving cuffs and belt fixed."""
     depth = (hip_z - verts[:, 2]) / scale
@@ -472,6 +495,7 @@ def _shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_wei
         verts, weights, seam_ease = _flare_shorts(verts, N[used], polys, fu, weights, seam_ease, off_v, *shorts_hem)
         _waist_panel(verts[:len(used)], V[used], weights[:len(used)], names, shorts_hem[0], shorts_hem[2], False, hips)
         _blend_seat(verts, weights, polys, shorts_hem[0], shorts_hem[2])
+        _drape_shorts_join(verts, shorts_hem[0], shorts_hem[2])
     skin_patch = None
     if len(strip_ids):
         extra = [fv[starts[f]:starts[f] + counts[f]] for f in strip_ids]

@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from sim2rim.render.garment_geom import _binding_distance, _blend_seat, _cloth_lag, _jersey_offset, _leg_swing_mask, _waist_panel
+from sim2rim.render.garment_geom import _binding_distance, _blend_seat, _cloth_lag, _drape_shorts_join, _jersey_offset, _leg_swing_mask, _shorts_relaxation, _waist_panel
 
 
 class UniformTests(unittest.TestCase):
@@ -109,6 +109,28 @@ class UniformTests(unittest.TestCase):
             self.assertLess(travel[0], 0.010)
             if not jersey:
                 self.assertGreater(weights[1, 1], 0.35)
+
+    def test_shorts_join_spans_the_thighs_without_bulging_at_the_back(self):
+        belt = np.array([[0., -0.15, 0.], [0., 0.10, 0.]])
+        section = np.array([[0., y, -0.11] for y in np.linspace(-0.15, 0.10, 51)])
+        fixed = np.array([[0.20, -0.06, -0.11], [0.02, -0.07, -0.29]])
+        points = np.vstack((belt, section, fixed))
+        for scale in (0.85, 1.15):
+            verts = (points + [0., 0., 1.1]) * scale
+            _drape_shorts_join(verts, 1.1 * scale, scale)
+            fitted = verts / scale - [0., 0., 1.1]
+            panel = fitted[2:-2]
+            np.testing.assert_allclose(fitted[[0, 1, -2, -1]], points[[0, 1, -2, -1]], atol=1e-12)
+            self.assertTrue(np.all(np.diff(panel[:, 1]) > 0))
+            self.assertLess(panel[10, 1], -0.13)
+            self.assertLess(np.max(abs(panel[-6:, 1] - section[-6:, 1])), 0.005)
+            self.assertLess(panel[10, 2], -0.14)
+            self.assertAlmostEqual(panel[-1, 2], section[-1, 2])
+            self.assertTrue(np.all(np.diff(panel[:, 2]) >= 0))
+
+    def test_seat_relaxation_preserves_the_belt_and_cuffs(self):
+        depth = np.array([-0.08, -0.015, 0.02, 0.08, 0.14, 0.18, 0.22, 0.30])
+        np.testing.assert_allclose(_shorts_relaxation(depth), [0., 0., 0.5, 1., 1., 0.5, 0., 0.])
 
     def test_bending_thigh_pulls_gradually_below_the_belt(self):
         depth = np.linspace(-0.04, 0.24, 15)

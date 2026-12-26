@@ -17,7 +17,7 @@ from sim2rim.render.garment_geom import (
 )
 from sim2rim.render.garments import (
     _CAP_UNDER, _cloth_folds, _flat_mat, _garment_shading, _headband,
-    _merge_skinned, _mpfb_extras, _mpfb_shoes, _number_decals, _shell,
+    _merge_skinned, _mpfb_extras, _mpfb_shoes, _number_decals, _relax_shorts, _shell,
 )
 from sim2rim.render.rig_pose import BONE_MAP, helper_joints, pose_bones, solve_pose
 
@@ -210,6 +210,8 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
         else:
             mod = ob.modifiers.new("arm", "ARMATURE")
             mod.object, mod.use_deform_preserve_volume = arm, False
+            if ob.name.endswith("_shorts"):
+                _relax_shorts(ob, hip_z, s)
 
     c_lm = lambda n: V[lm[n]].mean(0)
     s_r = c_lm("l_ear") - c_lm("r_ear")
