@@ -128,6 +128,11 @@ def routes(req, choice):
         events.extend([dict(type="takeoff", actor=0, tick=takeoff),
                        dict(type="land", actor=0, tick=land)])
         zero = np.zeros(2)
+        delay = choice["reaction"]
+        challenge = takeoff + delay
+        recover = land + delay - 8
+        if recover >= last:
+            raise ValueError("Defender landing outside clip")
         if scenario == "layup":
             c = timing["catch"]
             # Cut to the strong side. Approach the return pass with the
@@ -141,9 +146,10 @@ def routes(req, choice):
             turn = unit(look) + 1.15*f
             orient = [(max(1, c-8), turn), (takeoff+3, unit(rim-plant))]
             mark = plant + f*.53 - r*1.04
-            end = mark + .77*f + .07*r
-            opposition = [(takeoff, mark, f*.98), (land, end, .54*f),
-                          (last, end + .27*f, zero)]
+            # Land beside the hoop, leaving the downward scoring column clear.
+            drift = .42*f - .1*r
+            opposition = [(takeoff, mark, .98*f)]
+            mark = mark + delay*.7*f/HZ
         else:
             gather = timing["gather"]
             plant = x - f*(1.06+step) + .25*r
@@ -152,16 +158,18 @@ def routes(req, choice):
             approach = [(gather-34, drive, zero), (gather, .55*plant+.45*drive, -3.35*f)]
             orient = [(gather-32, f+.27*r), (takeoff, f)]
             mark = plant + f*1.31 - r*.18
-            opposition = [(gather-28, drive + f*1.03, zero),
-                          (takeoff, mark, -.55*f), (last, mark - .27*f, zero)]
+            drift = -.55*f
+            opposition = [(gather-28, drive + f*1.03, zero)]
+        end = mark + drift*(recover-challenge)/HZ
+        opposition.extend([(challenge, mark, drift), (recover, end, drift),
+                           (min(last, recover+48), end + drift*.15, zero)])
         touch = plant + launch_v*airborne/HZ
         recovery = min(last, land+55)
         xy = curve(t, [(0, x, v), *approach, (takeoff, plant, launch_v),
                        (land, touch, launch_v),
                        (recovery, touch + launch_v*(recovery-land)/HZ*.45, zero)])
         facing = headings(t, [(0, p["facing"]), *orient, (last, unit(rim - xy[-1]))])
-        delay = choice["reaction"]
-        contest = np.maximum(0., .5*GRAVITY*(t-takeoff-delay)*(land+delay-8-t)/HZ**2)
+        contest = np.maximum(0., .5*GRAVITY*(t-challenge)*(recover-t)/HZ**2)
 
     defender_xy = curve(t, [(0, d["xy"], d["velocity"]), *opposition])
     defender_facing = unit(xy - defender_xy)

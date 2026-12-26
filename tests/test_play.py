@@ -96,3 +96,16 @@ class PlannerTests(unittest.TestCase):
         next_run = plan(req, attempts=1)
         self.assertAlmostEqual((next_run.ball[1, 2]-first.ball[1, 2])*HZ,
                                .5*(1.-1./13)**2)
+
+    def test_contest_momentum_and_recovery(self):
+        from rim.play import plan
+        from rim.timeline import J
+        for pace in (1., 1.5):
+            req = request("layup", seed=11, pace=pace)
+            r = plan(req)
+            chosen = next(c for c in r.meta["attempts"] if c.get("committed"))
+            defender = routes(req, chosen)[0][1]
+            air = defender.jump > 0.
+            np.testing.assert_allclose(np.diff(defender.xy[air], n=2, axis=0), 0., atol=1e-12)
+            chest = r.joints[:, 1, J["chest"]]
+            self.assertGreater(np.linalg.norm(chest-r.ball, axis=1).min(), .31)
