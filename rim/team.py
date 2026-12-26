@@ -6,6 +6,7 @@ from .strategy import distance, sides
 from .timeline import HZ, rng
 
 CONTEST_GAP = .86
+MAX_ACCELERATION = 10.8
 
 
 def lineup(seed, core=(), hand="right"):
@@ -210,7 +211,39 @@ class Floor:
         stance[defense[self.jump[self.t, defense] > 0.]] = 1.
         return stance
 
-    def _goals(self, handler, goal, action, target, focus, chase, crossing=None, shot_tick=None):
+    def _watch_shot(self, handler, chase, shot_tick):
+        """Finish the current stride, then take a step toward rebounding position."""
+        # Airborne contesters brake from their committed landing, not
+        # from the spot they passed over on the release frame.
+        players = np.arange(10)
+        tick = np.maximum(shot_tick, self.locked[:10])
+        start = self.xy[tick, players]
+        elapsed = np.minimum(4, tick)
+        velocity = (start-self.xy[tick-elapsed, players])*HZ/np.maximum(1, elapsed[:, None])
+        # A moving wing needs a longer braking step than a planted corner.
+        speed = np.linalg.norm(velocity, axis=1)
+        stop = start + velocity*np.maximum(.14, speed/(2*MAX_ACCELERATION))[:, None]
+        hoop = self.hoop(handler)
+        depth = distance(stop, hoop)
+        # The low players step in first. Keep the weak-side corner spaced
+        # for a long rebound, with a high guard available to get back.
+        step = np.clip((7.7-depth)*.25, 0., 1.)*np.clip(depth-2., 0., 1.)
+        lane = step[:, None]*unit(hoop-stop)
+        attack, _ = sides(handler)
+        high = attack[np.argmin(start[attack, 0]*np.sign(hoop[0]))]
+        # A deep shooter already gets back after their landing in _goals.
+        if high != handler:
+            lane[high, 0] -= np.sign(hoop[0])*np.clip((depth[high]-6.)*.9, 0., 2.)
+        # Keep committed landings and active rebounders on their routes.
+        watching = depth > 2.25
+        watching[handler] = False
+        if chase >= 0:
+            watching[chase] = False
+        watch = np.flatnonzero(watching)
+        return watch, stop[watch], lane[watch]
+
+    def _goals(self, handler, goal, action, target, focus, chase, crossing=None, shot_tick=None,
+               watching=None):
         t = self.t
         attack, defense = sides(handler)
         now = self.xy[t]
@@ -279,6 +312,9 @@ class Floor:
                     retreat = np.clip((t-shot_tick-wait)/(.36*HZ), 0., 1.)
                     targets[handler] = now[handler]
                 targets[attack, 0] -= 5.5*sign*retreat
+                if watching is not None:
+                    watch, spots, react = watching
+                    targets[watch] = spots + react*(targets[watch]-spots)
         targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
         if chase >= 0:
             # Leave room for the forward head lean and the horizontal travel
@@ -382,8 +418,12 @@ class Floor:
         return min(pairs)[1:] if pairs else None
 
     def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1,
-             crossing=None, shot_tick=None):
-        """Commit the next route through stop, leaving earlier ticks untouched."""
+             crossing=None, shot_tick=None, flight=None):
+        """Commit the next route through stop, leaving earlier ticks untouched.
+
+        flight contains XY samples from shot_tick through the first result,
+        inclusive. Only the initial live pursuit follows the shot.
+        """
         stop = int(stop)
         if action != "shoot":
             self.closeout = None
@@ -399,6 +439,15 @@ class Floor:
             rim = self.hoop(handler)
             seal_depth = distance(rim, self.xy[self.t, guard])+.29
             self.boxouts.append((engage, release, guard, threat))
+        watching = None
+        if flight is not None:
+            watch, brake, stride = self._watch_shot(handler, chase, shot_tick)
+            delay = self.delay[watch//2]
+            delay += np.where(watch%2 == handler%2, 8, 0)
+            # The perimeter can turn back as soon as the ball drops.
+            # The inside players finish their rebounding step first.
+            depth = distance(brake, self.hoop(handler))
+            turn_delay = np.clip(delay + 5.*(4.-depth), 8, 36)
         while self.t < stop:
             t = self.t
             fixed = self.locked > t
@@ -407,7 +456,16 @@ class Floor:
                 step = min(step, int(self.locked[fixed].min()-t))
             end, dt = t+step, step/HZ
             now, v = self.xy[t], self.velocity
-            targets, defense = self._goals(handler, goal, action, target, focus, chase, crossing, shot_tick)
+            if flight is not None:
+                # Defenders initiate the seal first. Attackers take another
+                # beat to read it. Wait for the basket before leaking out.
+                age = t-shot_tick
+                react = np.clip((age-(len(flight)-1)-delay)/(.36*HZ), 0., 1.)[:, None]
+                read = np.clip((age-delay)/(.65*HZ), 0., 1.)[:, None]
+                turn = np.clip((age-(len(flight)-1)-turn_delay)/(.27*HZ), 0., 1.)[:, None]
+                watching = (watch, brake+read*stride, turn**2)
+            targets, defense = self._goals(handler, goal, action, target, focus, chase,
+                                            crossing, shot_tick, watching)
             seal = pair and engage <= t < release
             if seal:
                 # The attacker crashes. The defender pivots to face the rim
@@ -433,7 +491,7 @@ class Floor:
                     speed[threat] = min(speed[threat], .95+2.2*max(0., forward-.81))
             desired = cap(3.35*(targets-now), speed)
             desired = cap(self._avoid(desired, fixed), speed)
-            acceleration = cap((desired-v)*6.2, 10.8)
+            acceleration = cap((desired-v)*6.2, MAX_ACCELERATION)
             air = self.jump[t] > 0
             acceleration[air] = 0.
             next_v = v + dt*acceleration
@@ -455,6 +513,11 @@ class Floor:
             carry = np.clip(np.linalg.norm(next_v, axis=1)/5., 0., 1.)[:, None]
             gaze = unit(look-now)
             gaze[defense] = unit(.8*gaze[defense] + .2*unit(now[handler]-now[defense]))
+            if watching is not None:
+                # Track the rising shot instead of pivoting straight to an
+                # eventual catch point on the release frame.
+                seen = flight[np.clip(age-delay, 0, len(flight)-1)]
+                gaze[watch] = unit((1.-react)*unit(seen-now[watch]) + react*gaze[watch])
             travel = unit(next_v)
             if action in ("drive", "shoot"):
                 # Slide and keep the chest on the ball through a short
@@ -478,6 +541,9 @@ class Floor:
             self.facing[nxt, ~fixed] = np.stack((np.cos(yaw), np.sin(yaw)), -1)[:, ~fixed]
             self.xy[nxt, ~fixed] = (now + u[:, :, None]*(next_xy-now))[:, ~fixed]
             stance = self._stance(handler, defense, action, focus)
+            if watching is not None and action == "retrieve":
+                ready = self._stance(handler, defense, "rebound", flight[min(age, len(flight)-1)])
+                stance[watch] += (1.-react[:, 0])*(ready[watch]-stance[watch])
             if seal:
                 stance[guard] = 1.
             self.defend[t:end] = stance

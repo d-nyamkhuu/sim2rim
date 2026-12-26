@@ -87,3 +87,58 @@ class TeamTests(unittest.TestCase):
         self.assertFalse(stance[::2].any())
         floor.move(72, 0, floor.xy[36, 0], "retrieve", chase=9, focus=floor.hoop(0))
         self.assertLess(np.max(floor.defend[66]), .3)
+
+    def test_wings_read_the_jumper_while_the_low_guard_steps_in(self):
+        from rim import staging
+        from rim.game import Game
+
+        game = Game("live", 13, 4., 1., "right", "man", "nba")
+        staging.opening(game, "halfcourt", "make_jumper")
+        start, end = [e["tick"] for e in game.events if e["type"] in ("release", "score")]
+        floor = game.floor
+        wings = [2, 4, 8]
+        offset = floor.xy[start:end+1, wings] - floor.xy[start, wings]
+        self.assertLess(np.linalg.norm(offset, axis=2).max(), .8)
+        # The nearest low help defender steps in but the corner stays home.
+        depth = np.linalg.norm(floor.xy[[start, end]]-floor.hoop(0), axis=2)
+        self.assertGreater(depth[0, 9]-depth[1, 9], .7)
+        self.assertLess(abs(depth[0, 4]-depth[1, 4]), .2)
+        # One high player gets back as the shot comes down.
+        self.assertLess(floor.xy[end, 6, 0], floor.xy[end-30, 6, 0]-.5)
+
+    def test_stepback_wings_follow_the_shot_before_turning_upcourt(self):
+        from rim import signature
+        from rim.game import Game
+
+        game = Game("live", 1, 3., 1., "right", "man", "nba")
+        signature.opening(game, "stepback_three", None)
+        start, end = [e["tick"] for e in game.events if e["type"] in ("release", "score")]
+        floor = game.floor
+        wings = [2, 8]
+        flight = slice(start, end+1)
+        toward = game.ball[flight, None, :2]-floor.xy[flight, wings]
+        toward /= np.linalg.norm(toward, axis=-1, keepdims=True)
+        aligned = np.sum(toward*floor.facing[flight, wings], axis=-1)
+        self.assertGreater(aligned.min(), .6)
+        # The deep shooter covers transition after landing.
+        self.assertLess(floor.xy[end, 0, 0], floor.xy[start, 0, 0]-1.)
+        self.assertLess(np.linalg.norm(floor.xy[end, wings]-floor.xy[start, wings], axis=1).max(), .5)
+
+    def test_contester_brakes_from_the_landing_point(self):
+        floor = self.floor()
+        floor.locked[1] = 48
+        floor.xy[:49, 1, 0] = np.linspace(6., 6.8, 49)
+        floor.xy[:49, 1, 1] = 0.
+        watch, brake, _ = floor._watch_shot(0, 9, 24)
+        self.assertGreater(brake[watch == 1, 0].item(), floor.xy[48, 1, 0])
+
+    def test_tracking_the_ball_preserves_live_rebounding_routes(self):
+        baseline, tracked = self.floor(), self.floor()
+        focus = baseline.hoop(0)
+        arc = np.linspace(baseline.xy[0, 0], focus, HZ)
+        for floor, flight in ((baseline, None), (tracked, arc)):
+            floor.move(240, 0, floor.xy[0, 0], "rebound", focus=focus,
+                       chase=1, shot_tick=0, flight=flight)
+        np.testing.assert_array_equal(tracked.xy, baseline.xy)
+        self.assertTrue(baseline.boxouts)
+        self.assertEqual(tracked.boxouts, baseline.boxouts)

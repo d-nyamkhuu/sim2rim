@@ -686,7 +686,10 @@ class Game:
             until = release+horizon
             action = "retrieve" if score or dead or not restart else "rebound"
             crossing = path[max(0, horizon-8)]
+            # A second pursuit starts after the result. A replaced chaser
+            # must not be sent back to their position at release.
             self.advance(until, self.xy[shooter], action, focus=focus, chase=who, shot_tick=release,
+                         flight=path[:result+1, :2] if restart and self.t == release else None,
                          crossing=crossing[:2] if crossing[2] > 1.5 else None,
                          paused=dead or kind == "free_throw")
             pos = path[horizon]
