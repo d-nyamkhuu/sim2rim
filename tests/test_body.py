@@ -233,6 +233,34 @@ class Body(unittest.TestCase):
                     cosine = (a*b).sum(1)/(norm(a)*norm(b))
                     self.assertGreater(cosine.min(), np.cos(np.radians(limit)) - 1e-5)
 
+    def test_guard_withdraws_from_fast_pass_without_snapping_or_losing_real_touches(self):
+        from rim.rules import simulate
+        r = simulate(start="onehand_dunk", seed=1, duration=6., warmup=.6)
+        guard = r.joints[591:607, 8]
+        for joint in ("l_hand", "l_elbow"):
+            arm = guard[:, J[joint]]-guard[:, J["l_shoulder"]]
+            self.assertLess(norm(np.diff(arm, axis=0)).max()*HZ, 6.)
+        for outcome, event in (("block", "block"), ("deflection", "tip")):
+            with self.subTest(outcome=outcome):
+                r = simulate(seed=1, duration=3., outcomes=[outcome], warmup=.6)
+                touch = next(e for e in r.events if e["type"] == event)
+                t, actor = touch["tick"], touch["actor"]
+                active = r.hands[t, actor]
+                self.assertTrue(active.any())
+                palms = r.joints[t, actor, [J["l_hand"], J["r_hand"]]]
+                np.testing.assert_allclose(norm(palms[active]-r.ball[t]), r.meta["ball_radius"], atol=1e-6)
+
+    def test_clearance_reaches_around_crossing_ball_and_rechecks_charge_brace(self):
+        from rim.rules import simulate
+        for start, actor, tick in (("halfcourt", 8, 532), ("stepback_three", 0, 98),
+                                   ("tov_charge", 1, 127), ("double_dribble", 3, 685)):
+            with self.subTest(start=start):
+                r = simulate(start=start, seed=1, duration=6., warmup=.6)
+                span = slice(tick-8, tick+8)
+                for part, gap in (("wrist", .015), ("hand", -.0005)):
+                    points = r.joints[span, actor, [J["l_"+part], J["r_"+part]]]
+                    self.assertGreater(norm(points-r.ball[span, None]).min(), r.meta["ball_radius"]+gap)
+
     def test_guard_tracks_ball_side_and_height_with_the_nearer_hand(self):
         xy, f, ball, hands = inputs(240, 0.)
         f[:] = [1., 0.]

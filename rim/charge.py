@@ -3,6 +3,7 @@
 import numpy as np
 
 from .anatomy import UP, Rig, limb, smooth, unit
+from .body import _clear_ball
 from .posture import hinge
 from .timeline import HZ, J
 
@@ -83,5 +84,11 @@ def pose(replay, event):
         goal[:, 2] = 0.065
         goal = p[:, hand] + brace * (goal - p[:, hand])
         pole = p[:, el] - p[:, sh] + brace * (0.4 * outward - 0.26 * front)
-        p[:, el], p[:, hand], _ = limb(p[:, sh], goal, pole, a, b + palm, (10, 146))
-        p[:, wr] = p[:, el] + (p[:, hand] - p[:, el]) * (b / (b + palm))
+        # The recoil changes both arms after the normal grip solve.
+        for attempt in range(5):
+            p[:, el], p[:, hand], _ = limb(p[:, sh], goal, pole, a, b + palm, (10, 146))
+            p[:, wr] = p[:, el] + (p[:, hand] - p[:, el]) * (b / (b + palm))
+            if attempt == 4 or not _clear_ball(goal, p[:, hand], p[:, wr], replay.ball[span],
+                                               replay.meta["ball_radius"], replay.hands[span, actor, i],
+                                               outward, rig.height):
+                break

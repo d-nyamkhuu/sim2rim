@@ -239,7 +239,56 @@ def _articulated_arm(shoulder, palm, pole, lengths, flexion):
     return elbow, wrist, palm, error
 
 
-def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
+def _clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
+    """Move a palm target around the ball and report whether to refit the arm."""
+    # A palm is a surface point. The wrist is a joint centre inside the skin.
+    dp = np.where(active, 0., radius-norm(palm-ball))
+    dw = radius+.016*height-norm(wrist-ball)
+    # Only surface grips may slide. Arbitrary fixed targets keep their
+    # original reach errors even if another tick needs an adjustment.
+    fixed = active & (abs(norm(desired-ball)-radius) > 1.e-5)
+    depth = np.where(fixed, 0., np.maximum(dp, dw))
+    if depth.max() <= .0005:
+        return False
+    # Use one separating normal per crossing. Steering away from the ball
+    # independently at each tick can flip direction as it passes the hand.
+    for a, b in runs(depth > .0005):
+        t = a + depth[a:b].argmax()
+        point = wrist[t] if dw[t] >= dp[t] else palm[t]
+        shift = unit(point-ball[t], outward[t])*depth[t]
+        ticks = np.arange(max(0, a-10), min(len(palm), b+10))
+        weight = smooth(1.-abs(ticks-np.clip(ticks, a, b-1))/11.)
+        desired[ticks] += (weight*~fixed[ticks])[:, None]*shift
+    # Slide a supporting hand along the sphere, preserving the grip.
+    grip = active & ~fixed
+    desired[grip] = ball[grip] + radius*unit(desired[grip]-ball[grip], outward[grip])
+    return True
+
+
+def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defender, ball_radius):
+    h = rig.height
+    desired = palm.copy()
+    for attempt in range(5):
+        direction = unit(desired-shoulder)
+        # The elbow moves backward as the hand drops and forward on a
+        # high finish. Keep lateral space between elbow and rib cage.
+        pole = np.cross(left, direction) + .48*outward
+        # A rearward reach passes outside the rib cage. Continuing the
+        # forward bend plane behind the hip lifts the elbow above the
+        # shoulder, even with the hand dribbling below the waist.
+        back = smooth(-((desired-shoulder)*f).sum(1)/(.31*h)) * smooth(-direction[:, 2]/.28)
+        pole += back[:, None]*(1.2*outward - 1.3*UP)
+        flex = _wrist_flexion(active, ball, desired, shoulder, swing, defender, rig)
+        elbow, wrist, palm, error = _articulated_arm(shoulder, desired, pole, rig.arm, flex)
+
+        if ball_radius is None or attempt == 4:
+            break
+        if not _clear_ball(desired, palm, wrist, ball, ball_radius, active, outward, h):
+            break
+    return elbow, wrist, palm, error
+
+
+def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius):
     reach = np.empty((len(p), 2))
     contest = np.zeros(len(p))
     if defender.any():
@@ -271,7 +320,13 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
             # far hand wider to deny the passing lane. Recover both arms
             # toward a relaxed running position when the ball moves away.
             near_hand = smooth(.5 + (relative*outward).sum(1)/1.4)
-            pressure = threat*near_hand
+            # Integrate the reach cue over the last tenth of a second.
+            # A fast pass can cross the forward reach boundary in three
+            # ticks, but the defender still has to lower the whole arm.
+            cue = threat*near_hand
+            window = HZ//10
+            pressure = np.convolve(np.pad(cue, (window-1, 0), mode="edge"),
+                                   np.full(window, 1./window), mode="valid")
             lateral = .152 + .075*nearby - .098*pressure
             stretch = .124 + .074*pressure + .04*swing
             height = -.196 + .066*nearby + .205*pressure*lift + .03*swing
@@ -284,20 +339,11 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
             guard += contest[:, None]*(.36*high-guard)
             free += defender[:, None]*(guard-free)
         palm = shoulder + h*free
-        goal = ball + .12*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
+        goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
         active = hands[:, i]
         _cue(palm, shoulder, goal, active, ball, h)
-        direction = unit(palm-shoulder)
-        # The elbow moves backward as the hand drops and forward on a
-        # high finish. Keep lateral space between elbow and rib cage.
-        pole = np.cross(left, direction) + .48*outward
-        # A rearward reach passes outside the rib cage. Continuing the
-        # forward bend plane behind the hip lifts the elbow above the
-        # shoulder, even with the hand dribbling below the waist.
-        back = smooth(-((palm-shoulder)*f).sum(1)/(.31*h)) * smooth(-direction[:, 2]/.28)
-        pole += back[:, None]*(1.2*outward - 1.3*UP)
-        flex = _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig)
-        elbow, wrist, palm, error = _articulated_arm(shoulder, palm, pole, rig.arm, flex)
+        elbow, wrist, palm, error = _reach_arm(rig, shoulder, palm, f, left, outward, ball, active,
+                                               swing, defender, ball_radius)
         for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):
             p[:, J[prefix+name]] = point
         reach[:, i] = error*active
@@ -319,16 +365,21 @@ def _balance(p, feet):
 
 
 def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
-          defender=False, feet=None, targets=None, side=1, focus=None):
+          defender=False, feet=None, targets=None, side=1, focus=None, ball_radius=None):
     """Solve a T-tick candidate. All arrays use metres and left/right order.
 
     XY is the pelvis path, facing is a horizontal forward vector, jump is
     positive airborne height above standing. Optional targets are world-space
-    palm points [T,2,3]. Reach and stretch are active-contact errors in metres.
+    palm points [T,2,3]. With ball_radius given, an active target may slide
+    on the ball to give the wrist room. Reach and stretch are residuals
+    in metres after fitting those contacts.
     Defender is a scalar or a [T] blend between attacking and guarding.
     The caller owns acceptance and the ball. No motion inputs are modified.
     """
     rig = Rig(height)
+    if ball_radius is not None and (not isinstance(ball_radius, Real) or isinstance(ball_radius, bool)
+                                    or not np.isfinite(ball_radius) or ball_radius <= 0.):
+        raise ValueError("Expected positive finite ball radius")
     n = len(xy)
     for name, value in (("phase", phase), ("cadence", cadence)):
         if not isinstance(value, Real) or isinstance(value, bool) or not np.isfinite(float(value)):
@@ -368,5 +419,5 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     sway = (1-ready)*np.sin(.76*rhythm+phase)
     stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath)
     _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway)
-    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender)
+    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

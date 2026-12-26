@@ -792,7 +792,7 @@ class Game:
                            self.hands[indices, i], jump=floor.jump[indices, i],
                            phase=self.style[i, 0], cadence=self.style[i, 1],
                            defender=stance[:, i], side=-1 if person["left_handed"] else 1,
-                           targets=targets, focus=focus)
+                           targets=targets, focus=focus, ball_radius=self.court.ball_radius)
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
 
