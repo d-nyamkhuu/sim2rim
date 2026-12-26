@@ -3,7 +3,7 @@ from collections import Counter
 
 import numpy as np
 
-from .physics import GRAVITY, RADIUS
+from .physics import GRAVITY
 from .timeline import HZ, J, event_metadata
 
 
@@ -42,12 +42,13 @@ def plant_slide(r):
 
 def palm_distance(r):
     """Signed distance from wrist-hand segments to the ball surface, in metres."""
+    # Replay files that predate league-specific sizing used a 12 cm sphere.
     wrist = r.joints[:, :, J["l_wrist"]:J["r_wrist"]+1].astype(float)
     segment = r.joints[:, :, J["l_hand"]:J["r_hand"]+1] - wrist
     delta = r.ball[:, None, None] - wrist
     ratio = (delta*segment).sum(-1) / np.maximum((segment**2).sum(-1), 1e-12)
     return (np.linalg.norm(delta - ratio.clip(0, 1)[..., None]*segment, axis=-1)
-            - r.meta.get("ball_radius", RADIUS))
+            - r.meta.get("ball_radius", .12))
 
 
 def ownership(r):
@@ -95,7 +96,7 @@ def flight_residual(r, continuous):
         free[start:end] = True
     valid = free[2:] & free[1:-1] & free[:-2] & continuous
     for e in r.events:
-        if e["type"] in ("bounce", "rim_hit", "board_hit", "tip", "block", "net"):
+        if e["type"] in ("bounce", "rim_hit", "board_hit", "wall_hit", "tip", "block", "net"):
             valid[max(0, e["tick"]-2):e["tick"]] = False
     error = np.diff(r.ball.astype(float), n=2, axis=0)*HZ
     error[:, 2] += GRAVITY/HZ

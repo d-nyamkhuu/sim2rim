@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import numpy as np
 
-from .dimensions import court_for
+from .dimensions import recorded_court
 from .physics import GRAVITY, aim, bounce_aim, flight, shot as simulate_shot
 from .routes import curve, right, unit
 from .timeline import HZ
@@ -18,7 +18,7 @@ class Ball:
 
 
 def propose(req, choice, tracks, compact=0.):
-    court = court_for(req.get("court", "nba"), req.get("board_shape", "rect"), req.get("environment"))
+    court = recorded_court(req)
     t = np.arange(req["ticks"])
     n = len(t)
     timing = choice["times"]

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .body import solve
+from .dimensions import recorded_court
 from .possession import propose
 from .routes import SCENARIOS, proposals, request, routes
 from .timeline import HZ, J, Replay
@@ -83,7 +84,9 @@ def _candidate(req, choice):
     choice.update(cost=float(cost), compact=compact, separation=float(gap),
                   peak_support_error=float(support.max()), peak_reach_error=reach)
     facing = np.stack([a.facing for a in group], axis=1)
-    meta = dict(scenario=req["scenario"], seed=req["seed"], pace=req["pace"],
+    court = recorded_court(req)
+    meta = dict(court=court.name, board_shape=court.board_shape, environment=court.environment,
+                ball_radius=court.ball_radius, scenario=req["scenario"], seed=req["seed"], pace=req["pace"],
                 hand=req["hand"], rim=req["rim"], source="directed", request=req,
                 xy=xy.tolist(), yaw=np.arctan2(facing[:, :, 1], facing[:, :, 0]).tolist())
     return Replay(joints, ball.path, ball.owner, np.stack([m.feet for m in motions], axis=1),

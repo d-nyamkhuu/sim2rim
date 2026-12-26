@@ -95,3 +95,8 @@ def court_for(name="nba", board_shape="rect", environment=None):
 
 
 COURTS = {name: court_for(name) for name in SPECS}
+
+
+def recorded_court(metadata):
+    return court_for(metadata.get("court", "nba"), metadata.get("board_shape", "rect"),
+                     metadata.get("environment"))
