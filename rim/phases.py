@@ -79,21 +79,40 @@ def _wait(g, stop, paused=True):
         g.floor.defend[t : stop + 1] = 0.0
 
 
-def _take_ball(g):
+def _take_ball(g, disperse=False):
     """Give the center official a chest pass. This is a dead-ball exchange."""
     who = g.handler
     length = 180
     for actor in range(10):
-        _walk(g, actor, g.t + length, g.xy[actor], g.xy[10])
+        dest = g.xy[actor]
+        look = g.xy[10]
+        if disperse and actor != who:
+            spot, _ = _bench(g)[actor]
+            dest = dest + unit(spot - dest) * (0.14 + 0.18 * (actor % 4))
+            look = spot if actor % 3 else g.xy[who]
+        _walk(g, actor, g.t + length, dest, look)
     _walk(g, 10, g.t + length, g.xy[10], g.xy[who])
     at = g.t
     g.pass_to(10, inbound=True)
     g.floor.defend[at : g.t + 1] = 0.0
 
 
-def _gather(g, until):
+def _gather(g, until, stagger=False):
+    stream = rng(g.seed, "bench_arrivals")
     for actor, (spot, center) in enumerate(_bench(g)):
-        _walk(g, actor, until, spot, center, actor % 4 * 5)
+        delay, early = actor % 4 * 5, 0
+        if stagger:
+            # Shorter routes allow time for a reaction before setting off.
+            distance = np.linalg.norm(g.xy[actor] - spot)
+            spare = int(np.clip(until - g.t - 30 * distance, 18, 145))
+            delay = int(stream.integers(0, spare // 2))
+            early = int(stream.integers(spare // 3, spare - delay))
+        arrive = until - early
+        _walk(g, actor, arrive, spot, center, delay)
+        if early:
+            g.floor.xy[arrive : until + 1, actor] = spot
+            g.floor.facing[arrive : until + 1, actor] = g.floor.facing[arrive, actor]
+            g.floor.locked[actor] = until
     _walk(g, 10, until, [0.0, g.court.width / 2 + 0.25], [0.0, 0.0])
     _wait(g, until)
 
@@ -108,15 +127,13 @@ def _return(g, team):
         spot = [s * depth, (actor // 2) * -1.62 + 5.05]
         if actor == team:
             spot = [s * 2.95, g.court.width / 2 + 0.50]
-        _walk(g, actor, stop, spot, [0.0, 0.0])
+        _walk(g, actor, stop, spot, [0.0, 0.0], wait=(actor * 17) % 45)
     _walk(g, 10, stop, g.xy[10], [-2.95, g.court.width / 2 + 0.50])
     _wait(g, stop)
     if g.t >= g.end:
         return
     for actor in (10, team, team + 2):
-        _walk(
-            g, actor, g.t + 165, g.xy[actor], g.xy[team if actor != team else team + 2]
-        )
+        _walk(g, actor, g.t + 165, g.xy[actor], g.xy[team if actor != team else team + 2])
     g.pass_to(team, inbound=True)
     g.event("inbound", team, target=team + 2, sideline=True)
     g.pass_to(team + 2, inbound=True)
@@ -142,30 +159,47 @@ def _recess(g, start):
         )
         _gather(g, 162)
     else:
-        # Sort the two teams along the sideline, preserving clear walkways
-        # between the groups as they leave the court.
-        for j in range(10):
-            spot, _ = _bench(g)[j]
-            xy[j] = spot - [0.0, 4.2]
+        # Start in motion with defenders facing the ball, spread across
+        # both lanes. Leave a lane from the guard to the sideline official.
+        xy[:10] = [
+            [-1.45, 2.90],
+            [0.55, 2.22],
+            [-2.1, 0.8],
+            [1.7, -0.5],
+            [-3.8, 1.8],
+            [3.8, 1.1],
+            [-5.65, -0.6],
+            [5.4, -0.55],
+            [-7.75, 3.2],
+            [7.5, 1.9],
+        ]
+        xy[:10] += stream.uniform(-0.13, 0.13, (10, 2))
         g.set_start(xy, 0)
         ticks = 2 * (15 + round(47.0 / np.sqrt(g.pace)))
         for actor in range(11):
-            dest = xy[actor] + ([0.55, 0.0] if not actor else [0.0, 0.0])
-            _walk(g, actor, ticks, dest, xy[10] if actor != 10 else xy[0])
-        g.drive(g.xy[0] + [0.55, 0.0], cycles=2)
+            dest = xy[actor].copy()
+            look = xy[0]
+            if actor == 0:
+                dest += [1.0, 0.24]
+                look = xy[1]
+            elif actor == 1:
+                dest += [0.41, 0.57]
+            elif actor != 10:
+                dest += stream.uniform(-0.55, 0.55, 2)
+            _walk(g, actor, ticks, dest, look)
+        _clear_paths(g.floor.xy[: ticks + 1, :11])
+        g.drive(g.floor.xy[ticks, 0], cycles=2)
         g.event("whistle", 10, kind="timeout")
         g.event("timeout", team=0)
-        _take_ball(g)
-        _gather(g, g.t + 238)
+        _take_ball(g, disperse=True)
+        _gather(g, g.t + 326, stagger=True)
     until = g.t + int(stream.integers(145, 224))
     for actor, (spot, center) in enumerate(_bench(g)):
         _walk(g, actor, until, spot + stream.uniform(-0.07, 0.07, 2), center)
     _walk(g, 10, until, g.xy[10], [0.0, 0.0])
     _wait(g, until)
     if g.t < g.end:
-        g.event(
-            "timeout_end" if start == "timeout" else "period_start", actor=-1, team=0
-        )
+        g.event("timeout_end" if start == "timeout" else "period_start", actor=-1, team=0)
         _return(g, 0)
 
 

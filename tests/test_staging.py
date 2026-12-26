@@ -75,6 +75,19 @@ class Openings(unittest.TestCase):
                     )
                 )
 
+    def test_timeout_walks_begin_and_end_separately(self):
+        game = live(seed=15, duration=11.0)
+        opening(game, "timeout", None)
+        events = {e["type"]: e["tick"] for e in game.events}
+        poses = game.floor.xy[: events["timeout_end"] + 1, :10]
+        self.assertGreater(np.ptp(poses[0, :, 1]), 3.0)
+        catch = next(e["tick"] for e in game.events if e["type"] == "catch")
+        route = poses[catch : catch + 327]
+        departure = np.argmax(np.linalg.norm(route - route[0], axis=2) > 0.16, axis=0)
+        arrival = np.argmax(np.linalg.norm(route - route[-1], axis=2) < 0.16, axis=0)
+        self.assertGreater(np.ptp(departure), 24)
+        self.assertGreater(np.ptp(arrival), 24)
+
     def test_handshakes_and_walk_on(self):
         from rim.rules import simulate
         from rim.timeline import J
