@@ -5,7 +5,7 @@ from typing import Protocol
 
 
 class RenderBackend(Protocol):
-    def run_clips(self, jobs: list[tuple], *, progress=print) -> list[tuple[str, str | None]]: ...
+    def run_clips(self, jobs: list[tuple], *, phase: str = "all", progress=print) -> list[tuple[str, str | None]]: ...
 
 
 def get_backend(name: str = "local", **options) -> RenderBackend:

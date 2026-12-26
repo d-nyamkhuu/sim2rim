@@ -53,7 +53,7 @@ _COMMON_ARGS = [
     ("--pace", dict(type=float, default=1.0, help="event density (1.0 ≈ real pace)")),
     ("--scenario-share", dict(type=float, default=0.2, help="share of random-start clips routed to game-phase scenarios (0..1)")),
     ("--no-id-pass", dict(action="store_true", help="skip Workbench ID pass and pixel masks (keeps ray-cast pose/boxes/tracks/events)")),
-    ("--gpus", dict(default=None, help="local GPU IDs (`auto` or comma list like `0,1,2,3`)")),
+    ("--gpus", dict(default=None, help="local GPU IDs (`auto` or comma list like `0,1,2,3`). Single clips use the first ID")),
     ("--workers", dict(type=int, default=None, help="local parallel worker processes (default: GPU count or 1)")),
     ("--no-mpfb", dict(action="store_true", help="build bodies without the MPFB extension")),
 ]
@@ -288,7 +288,10 @@ def main(argv=None):
         cfg = _cfg(a, render=a.cmd == "generate")
         phase = getattr(a, "phase", "all") if a.cmd == "generate" else "all"
         try:
-            generate_clip(cfg, a.out, phase=phase)
+            from .backends.local import _gpu_env, parse_gpus
+            devices = parse_gpus(a.gpus) if cfg.render else []
+            routing = {"env": _gpu_env(devices[0])} if devices else {}
+            generate_clip(cfg, a.out, phase=phase, **routing)
         except (EventNotFound, FileNotFoundError, ValueError) as exc:
             print(f"[sim2rim] {exc}", file=sys.stderr)
             return 1

@@ -597,7 +597,8 @@ def run_blender(cfg, clip_dir, stage="all", log_path=None, views=None, frame_sta
         base_cmd = tuple(blender_command(cfg))
         dev = eff_env.get("SIM2RIM_DEVICE", "cpu")
         cuda = eff_env.get("CUDA_VISIBLE_DEVICES", "")
-        key = (base_cmd, dev, cuda)
+        key = (base_cmd, dev, cuda, *(eff_env.get(k) for k in (
+            "HIP_VISIBLE_DEVICES", "EGL_VISIBLE_DEVICES", "SIM2RIM_THREADS", "SIM2RIM_ASSETS_DIR")))
         with _DAEMON_LOCK:
             daemon = _DAEMON_WORKERS.get(key)
             if daemon is None:
