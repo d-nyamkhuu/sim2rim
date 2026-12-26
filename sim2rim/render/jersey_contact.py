@@ -30,13 +30,13 @@ def _samples(panel, other, bvh, axis):
     """Probe the two facing shells along the line of pressure, including long decal edges."""
     v, t = panel
     # Start behind the contact patch and cast out to the opposing face.
-    # Leave a millimetre between the outside surfaces at full pressure.
-    near = v @ axis < (other[0] @ axis).max() + 0.001
+    # Allow 1 mm between outer layers plus 0.1 mm for interpolation.
+    near = v @ axis < (other[0] @ axis).max() + 0.0011
     _, edges = _edge_graph(len(v), t[near[t].any(axis=1)])
     for p in np.vstack((v[near], v[edges].mean(axis=1))):
-        hit, _, _, depth = bvh.ray_cast(p + 0.08 * axis, -axis, 0.081)
+        hit, _, _, depth = bvh.ray_cast(p + 0.08 * axis, -axis, 0.0811)
         if hit is not None:
-            yield (p + hit) * 0.5, 0.081 - depth
+            yield (p + hit) * 0.5, 0.0811 - depth
 
 
 def _compression(a, b, axis):
