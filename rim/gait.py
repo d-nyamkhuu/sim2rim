@@ -73,7 +73,11 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
             if contact < 0 or contact >= len(t):
                 continue
             distance = (t-contact)*direction
-            speed_at_plant = speed[contact]
+            # A stop at takeoff does not imply a stationary gather. Include
+            # the approach speed so the last two steps stay within reach
+            # even for a hard brake or a burst immediately after landing.
+            window = (distance >= 0) & (distance < 30) & (jump == 0)
+            speed_at_plant = max(speed[contact], speed[window].mean())
             hold = int(np.clip(.32*height*HZ/max(.1, speed_at_plant), 9, 18))
             ground = (distance >= 0) & (jump == 0)
             plant = ground & (distance < hold)
@@ -112,6 +116,10 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
                 if after and b-a < minimum:
                     feet[b, i] = False
                     b += 1
+            if b-a < minimum//2:
+                # No time to pick up this foot during a slow pivot. Hold
+                # the existing contact through a brief phase interruption.
+                feet[a:b, i] = True
     return feet, cycle, blur(drive, 36), load, freq
 
 

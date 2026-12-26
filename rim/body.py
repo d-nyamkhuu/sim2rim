@@ -78,13 +78,15 @@ def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath):
 def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway):
     h = rig.height
     speed = norm(gait.velocity)
-    accel = blur(rate(gait.velocity), 24)
+    # Cap the transient acceleration before filtering. A reversal in the
+    # path can otherwise flip the capped lean between ticks at a gather.
+    accel = blur(np.clip(rate(gait.velocity), -6., 6.), 36)
     yaw = -.108*np.sin(2*np.pi*gait.cycle)*gait.drive
     yaw *= 1-.85*blur(hands.any(axis=1).astype(float), 32)
     ahead = np.cos(yaw[:, None])*f + np.sin(yaw[:, None])*left
     lean = .05 + .05*ready + defender*(.3-.2*ready)
     lean += .018*np.minimum(speed, 6.) + .13*gait.load
-    tilt = lean[:, None]*ahead + .024*np.clip(accel, -6., 6.)
+    tilt = lean[:, None]*ahead + .024*accel
     tilt += .031*sway[:, None]*left
     up = unit(UP + tilt)
     across = unit(np.cross(up, ahead))

@@ -50,3 +50,15 @@ class MotionInventory(unittest.TestCase):
                 frames = clip["frames"][tick-8:tick+8]
                 track = [f["joints"][who, J[joint]] for f in frames]
                 self.assertLess(np.linalg.norm(np.diff(track, axis=0), axis=1).max()*HZ, 16.)
+
+    def test_braking_into_a_jump_and_exit_do_not_drag_a_planted_shoe(self):
+        for start, outcomes in (("halfcourt", ["alley_oop"]), ("transition", None)):
+            with self.subTest(start=start):
+                r = simulate(start=start, outcomes=outcomes, seed=1, fps=HZ, duration=6.)
+                peak = measure(r)["overall"]["grounded_slide_mps"]["max"]
+                self.assertLess(peak, .10)
+
+    def test_short_reversal_and_gather_limit_limb_speed(self):
+        for start in ("outlet_break", "double_dribble"):
+            r = simulate(start=start, seed=1, fps=HZ, duration=6.)
+            self.assertLess(measure(r)["peaks"]["speed"]["mps"], 21.)
