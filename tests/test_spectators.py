@@ -51,7 +51,7 @@ class SpectatorTests(unittest.TestCase):
                 (local / f"c1_{i:02}.npz").write_bytes(bytes([i]))
             self.assertEqual(spectator_files(), tuple(sorted(local.glob("c*.npz"))))
             digest = hashlib.sha256(bytes(range(60))).hexdigest()
-            with patch("sim2rim.core.paths._LEGACY_CROWD_SHA256", digest):
+            with patch("sim2rim.core.paths._LEGACY_CROWD_SHA256", digest), patch("sim2rim.core.paths._LEGACY_CROWD_BYTES", 60):
                 self.assertEqual(spectator_files(), tuple(sorted(CROWD.glob("c*.npz"))))
                 self.assertEqual((local / "c1_11.npz").read_bytes(), bytes([11]))
                 (local / "c1_11.npz").write_bytes(bytes([12]))

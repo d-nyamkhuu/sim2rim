@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
 from .clip import view_dirs
 from .core.cache import file_digest, stage_key
-from .core.paths import PKG_DIR, clip_root_dir, current_assets_dir, resolve_path
+from .core.paths import PKG_DIR, clip_root_dir, current_assets_dir, resolve_path, spectator_files
 from .world import WORLD_FILE
+
+# Blender may receive an asset root override for just one concurrent job.
+render_assets_dir = ContextVar("render_assets_dir", default=None)
 
 
 @lru_cache(maxsize=2048)
@@ -37,7 +41,7 @@ def _assets(value):
         yield value
 
 
-def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None):
+def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True):
     """Keys are portable across clip moves. Missing legacy archives use the historical marker."""
     root = clip_root_dir(clip_dir)
     if not (root / WORLD_FILE).is_file():
@@ -77,10 +81,17 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None):
     keys["prepared"] = stage_key("prepared", {
         "upstream": keys["cameras"], "archive": _content(root / WORLD_FILE),
     })
-    keys["render"] = stage_key("render", {
+    render_inputs = {
         "upstream": keys["prepared"], "config": fingerprint,
         "code": _sources("render/*.py", "export/post.py"),
-    })
+    }
+    if render:
+        # The arena discovers prototypes at build time, outside scene.json.
+        # Hash the effective library, including sparse or legacy overrides,
+        # without coupling the keys to a particular worker's filesystem.
+        crowd = spectator_files(assets_dir=render_assets_dir.get())
+        render_inputs["spectators"] = {p.name: _content(p) for p in crowd}
+    keys["render"] = stage_key("render", render_inputs)
     keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py")})
     keys["export"] = stage_key("export", {
         "upstream": keys["master"], "formats": sorted(formats), "code": _sources("export/formats.py", "export/narration.py"),
@@ -94,7 +105,8 @@ def stage_matches(clip_dir, marker, stage, *, offline=False):
         return not (clip_root_dir(clip_dir) / WORLD_FILE).exists()
     try:
         shared = dict(marker.get("shared_assets", {})) if offline else None
-        current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"], shared_assets=shared)
+        render = marker.get("render", True) and stage in ("render", "master", "export")
+        current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"], shared_assets=shared, render=render)
         return current[stage] == marker["stage_keys"][stage]
     except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError):
         return False

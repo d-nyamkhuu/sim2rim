@@ -32,19 +32,22 @@ def current_assets_dir() -> str:
     return os.path.abspath(os.environ["SIM2RIM_ASSETS_DIR"]) if os.environ.get("SIM2RIM_ASSETS_DIR") else ASSETS_DIR
 
 
+_LEGACY_CROWD_BYTES = 2_958_826
 _LEGACY_CROWD_SHA256 = "7a067b450ea7c129c9f21b21d08e642c05cc117fb47b8ed58d86b23d07fe154e"
 
 
-def spectator_files(root: str = ROOT) -> tuple[Path, ...]:
+def spectator_files(root: str = ROOT, *, assets_dir: str | None = None) -> tuple[Path, ...]:
     """Prefer a custom crowd, upgrading only an exact copy of the old stock library."""
     bundled = _DEFAULT_ASSETS / "crowd"
-    local = Path(current_assets_dir() if root == ROOT else Path(root, "assets")) / "crowd"
+    assets = (assets_dir or current_assets_dir()) if root == ROOT else Path(root, "assets")
+    local = Path(assets) / "crowd"
     files = tuple(sorted(local.glob("c*.npz")))
     if local == bundled or root != ROOT:
         return files
     # Setup copied the original 60 single-level meshes into external roots.
     # Match the concatenated files in lexical order, never rewriting the copy.
-    if tuple(p.name for p in files) == tuple(f"c1_{i:02}.npz" for i in range(60)):
+    if (len(files) == 60 and all(p.name == f"c1_{i:02}.npz" for i, p in enumerate(files))
+            and sum(p.stat().st_size for p in files) == _LEGACY_CROWD_BYTES):
         digest = hashlib.sha256()
         for path in files:
             digest.update(path.read_bytes())

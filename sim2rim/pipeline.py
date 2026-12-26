@@ -21,7 +21,7 @@ import numpy as np
 from .assets import textures as tx
 from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
-from .clip_cache import clip_keys, product_key, products_match, stage_matches
+from .clip_cache import clip_keys, product_key, products_match, render_assets_dir, stage_matches
 from .core.geom import kelvin_rgb, srgb_to_linear as srgb2lin
 from .core.paths import ASSETS_DIR, PKG_DIR, portabilize_scene
 from .core.rng import C, I, SeedStreams, U, sample_spec
@@ -744,7 +744,7 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
             if upstream and upstream.get("fingerprint") == payload["fingerprint"]:
                 shared.update(upstream.get("shared_assets", {}))
                 break
-    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats, shared_assets=shared):
+    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats, shared_assets=shared, render=cfg.render):
         payload["stage_keys"] = keys
         payload["shared_assets"] = shared
         if marker_name == DONE_MARKER:
@@ -929,10 +929,18 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
 
     `env` overrides environment variables for the Blender processes of this clip only (e.g. the GPU a worker
     thread is bound to), so concurrent callers never race on `os.environ`."""
+    env = dict(env or {})
+    token = render_assets_dir.set(env.get("SIM2RIM_ASSETS_DIR"))
+    try:
+        return _generate_clip(cfg, out_dir, progress, env, phase)
+    finally:
+        render_assets_dir.reset(token)
+
+
+def _generate_clip(cfg, out_dir, progress, env, phase):
     if phase not in PHASES:
         raise ValueError(f"Unknown phase {phase!r}; expected one of {', '.join(PHASES)}")
     t_start = time.time()
-    env = dict(env or {})
     eff_env = {**os.environ, **env}
 
     if phase == "finish" and is_clip_done(out_dir, cfg):

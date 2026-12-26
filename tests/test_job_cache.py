@@ -31,6 +31,55 @@ class JobTests(unittest.TestCase):
     def run_phase(self, phase, cfg=None):
         return generate_clip(cfg or self.cfg, self.root, progress=lambda _: None, phase=phase)
 
+    def test_spectator_inventory_invalidates_render_only(self):
+        from sim2rim.clip_cache import clip_keys
+        from sim2rim.core.paths import clip_root_dir
+
+        cfg = replace(self.cfg, render=True, video_only=True)
+        self.run_phase("prepare", cfg)
+        custom = self.root.parent / "external"
+        crowd = custom / "crowd"
+        crowd.mkdir(parents=True)
+        mesh = crowd / "c1_00.npz"
+        mesh.write_bytes(b"first")
+        (crowd / "c1_01.npz").write_bytes(b"second")
+        override = {"SIM2RIM_ASSETS_DIR": str(custom)}
+
+        def build(cfg, folder, **kwargs):
+            self.assertEqual(kwargs["stage"], "build")
+            (clip_root_dir(folder) / "scene.blend").write_bytes(b"scene")
+
+        def keys():
+            return clip_keys(self.root, config_fingerprint(cfg), cfg.formats)
+
+        with patch("sim2rim.pipeline.run_blender", build):
+            generate_clip(cfg, self.root, progress=lambda _: None, env=override, phase="cpu-build")
+        # The per-job override must be reflected in the marker and then reset.
+        self.assertFalse(is_phase_done(self.root, "cpu-build", cfg))
+        with patch.dict(os.environ, override):
+            self.assertTrue(is_phase_done(self.root, "cpu-build", cfg))
+            original = keys()
+            for name, data in (("c1_00.npz", b"other"), ("c1_02.npz", b"extra")):
+                with self.subTest(name=name):
+                    path = crowd / name
+                    path.write_bytes(data)
+                    changed = keys()
+                    self.assertEqual({k for k in original if original[k] != changed[k]}, {"render", "master", "export"})
+                    self.assertTrue(is_phase_done(self.root, "prepare", cfg))
+                    self.assertFalse(is_phase_done(self.root, "cpu-build", cfg))
+                    if path == mesh:
+                        path.write_bytes(b"first")
+                    else:
+                        path.unlink()
+                    self.assertTrue(is_phase_done(self.root, "cpu-build", cfg))
+            mesh.unlink()
+            self.assertFalse(is_phase_done(self.root, "cpu-build", cfg))
+
+    def test_simulation_only_skips_spectator_library(self):
+        with patch("sim2rim.clip_cache.spectator_files", side_effect=AssertionError("unexpected spectator lookup")):
+            self.run_phase("all")
+            self.assertTrue(is_clip_done(self.root, self.cfg))
+
     def test_fingerprint(self):
         same = replace(self.cfg, blender_cmd="another host", cache_dir=self.root, formats=[], max_event_attempts=100)
         key = config_fingerprint(self.cfg)
