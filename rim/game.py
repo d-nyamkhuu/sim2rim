@@ -437,7 +437,7 @@ class Game:
         floor.locked[actor] = end
         return True
 
-    def shot(self, kind="jumper", make=None, restart=True):
+    def shot(self, kind="jumper", make=None, restart=True, *, period_end=False):
         actor = self.handler
         start = self.t
         release = start + round(69/np.sqrt(self.pace))
@@ -523,9 +523,9 @@ class Game:
             if required is not None or fallback is None:
                 raise Infeasible("No admissible launch within 20 shot attempts")
             feasible = fallback
-        self.finish_shot(release, feasible, kind, required, restart=restart)
+        self.finish_shot(release, feasible, kind, required, restart=restart, period_end=period_end)
 
-    def finish_shot(self, release, velocity, kind, make=None, restart=True):
+    def finish_shot(self, release, velocity, kind, make=None, restart=True, *, period_end=False):
         """Commit a flight through the cylinder or off the iron and recover it."""
         shooter = self.handler
         hoop = self.rim()
@@ -551,7 +551,7 @@ class Game:
         # the current tick's realized reach can authorize the touch.
         # Once a period has expired there is no live restart and no need
         # to send the shooter back across the court for a dead ball.
-        expired = not restart and score is not None and self.game_clock <= result/HZ
+        expired = period_end and not restart and score is not None and self.game_clock <= result/HZ
         eligible = (np.array([shooter]) if not restart and not expired else
                     sides(shooter)[1] if score else np.arange(10))
         path = trace.positions

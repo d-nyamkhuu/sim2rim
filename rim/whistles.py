@@ -337,7 +337,7 @@ def _edge(g, reason):
     if reason == "buzzer_beater":
         tick = round(69 / np.sqrt(g.pace)) + round(0.20 * HZ)
         g.game_clock = tick / HZ
-        g.shot("three", make=True, restart=False)
+        g.shot("three", make=True, restart=False, period_end=True)
         release = next(e for e in g.events if e["type"] == "release")
         score = next(e for e in g.events if e["type"] == "score")
         if not release["tick"] < tick < score["tick"]:

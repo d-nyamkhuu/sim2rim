@@ -101,3 +101,14 @@ class ClearanceTests(unittest.TestCase):
         self.assertNotIn("inbound", ticks)
         self.assertEqual(sum(e["type"] == "possession" for e in r.events), 1)
         self.check_window(r, ticks["score"], ticks["catch"])
+
+    def test_shooting_foul_near_expiry_keeps_the_shooter(self):
+        from rim.game import Game
+        from rim.whistles import opening
+
+        for reason, attempts in (("foul_shooting", 2), ("and_one", 1)):
+            g = Game("live", 1, 15., 1., "right", "man", "nba")
+            g.game_clock = .8
+            opening(g, "halfcourt", reason)
+            shooters = [e["actor"] for e in g.events if e["type"] == "free_throw"]
+            self.assertEqual(shooters, [0]*attempts)
