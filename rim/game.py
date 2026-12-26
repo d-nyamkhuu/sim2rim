@@ -493,17 +493,30 @@ class Game:
         takeoff, land = release-23, release+38
         hoop = self.rim()
         target = self.xy[actor].copy()
+        # A set shooter must finish the last step and square up before
+        # gathering. A moving player keeps the normal jump-shot release.
+        if kind == "set_shot":
+            aligned = self.floor.facing[start, actor] @ unit(hoop[:2]-target)
+            if aligned < np.cos(.25) or np.linalg.norm(self.floor.velocity[actor]) > .5:
+                kind = "jumper"
+            else:
+                plant = slice(start, release+14)
+                self.floor.xy[plant, actor] = target
+                self.floor.facing[plant, actor] = self.floor.facing[start, actor]
+                self.floor.locked[actor] = release+13
         # On a hard backpedal the head comes forward as the player
         # brakes. Keep the gather lower until the feet are set.
         retreat = -self.floor.velocity[actor] @ self.floor.facing[start, actor]
         gather = .74-.055*np.clip((retreat-1.)/2., 0., 1.)
+        if kind == "set_shot":
+            gather = .66
         self.event("gather")
         self.advance(takeoff, target, "shoot", paused=paused)
         self.carry(start, .37, .07, gather)
         # A player dribbling with the weak hand now has a two-hand gather.
         self._control(actor)
         if not paused:
-            if self._jump(actor, land):
+            if kind != "set_shot" and self._jump(actor, land):
                 self.event("takeoff", tick=takeoff)
                 self.event("land", tick=land)
             opponents = sides(actor)[1]
@@ -572,6 +585,7 @@ class Game:
         points = 1 if kind == "free_throw" else shot_points(self, release, shooter)
         if kind in ("three", "jumper"):
             kind = "three" if points == 3 else "jumper"
+        outcome = ("three" if points == 3 else "jumper") if kind == "set_shot" else kind
         self.event("release", tick=release, kind=kind, points=points, planned_make=make,
                    velocity=np.asarray(velocity).tolist())
         contact = next((e["tick"] for e in trace.events if e["type"] in ("rim_hit", "board_hit", "bounce")), 0)
@@ -579,9 +593,9 @@ class Game:
         if score:
             self.score[shooter%2] += points
             self.event("score", tick=release+result, kind=kind, points=points,
-                       team=shooter%2, score=self.score.copy(), outcome="make_"+kind)
+                       team=shooter%2, score=self.score.copy(), outcome="make_"+outcome)
         else:
-            self.event("miss", tick=release+result, kind=kind, outcome="miss_"+kind)
+            self.event("miss", tick=release+result, kind=kind, outcome="miss_"+outcome)
         # Predict an attainable intercept after a bounce if necessary. Only
         # the current tick's realized reach can authorize the touch.
         # Once a period has expired there is no live restart and no need

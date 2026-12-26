@@ -28,3 +28,19 @@ class ReleaseStyleTests(unittest.TestCase):
             np.testing.assert_allclose(r.ball[t+flight],
                                        ballistic(r.ball[t], throw["velocity"], flight), atol=1e-5)
             self.assertGreater(norm(r.ball[:, None]-r.joints[:, :, J["head"]]).min(), .22)
+
+    def test_zone_set_shot_uses_two_planted_feet_and_preserves_jumper_outcome(self):
+        for outcome in ("make_jumper", "miss_jumper"):
+            r = simulate(seed=1, duration=6., outcomes=[outcome],
+                         require_event="release:set_shot", max_event_attempts=1)
+            shot = next(e for e in r.events if e["type"] == "release")
+            t, a = shot["tick"], shot["actor"]
+            self.assertEqual(shot["kind"], "set_shot")
+            self.assertEqual(shot["points"], 2)
+            self.assertTrue(r.feet[t-12:t+13, a].all())
+            self.assertFalse(any(e["actor"] == a and e["type"] == "takeoff" for e in r.events))
+            self.assertGreater(r.ball[t, 2], r.joints[t, a, J["head_top"], 2])
+            result = next(e for e in r.events if e["type"] in ("score", "miss"))
+            self.assertEqual(result["kind"], "set_shot")
+            self.assertEqual(result["outcome"], outcome)
+            self.assertEqual(result["type"], "score" if outcome.startswith("make") else "miss")

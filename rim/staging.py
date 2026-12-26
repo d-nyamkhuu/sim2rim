@@ -163,7 +163,7 @@ def free_throw(game, *, make=True):
     game.shot("free_throw", make=make)
 
 
-def finish(game, outcome):
+def finish(game, outcome, *, set_shot=False):
     if not outcome:
         return
     verb, kind = outcome.split("_")
@@ -186,7 +186,8 @@ def finish(game, outcome):
         game.drive(goal, cycles=count)
     if game.floor.t < game.end:
         first = len(game.events)
-        game.shot(kind, make=verb == "make")
+        release = "set_shot" if set_shot and kind == "jumper" else kind
+        game.shot(release, make=verb == "make")
         if not any(e.get("outcome") == outcome for e in game.events[first:]):
             raise Infeasible(f"Could not reach a legal {kind} release")
 
@@ -217,4 +218,4 @@ def opening(game, start, outcome):
 
         set_play(game, start)
     if game.floor.t < game.end:
-        finish(game, outcome)
+        finish(game, outcome, set_shot=start == "zone_offense")
