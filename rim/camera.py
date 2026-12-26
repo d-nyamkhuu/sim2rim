@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .dimensions import COURTS
-from .timeline import HZ, Replay
+from .timeline import HZ, JOINTS, Replay
 
 # Eye directions in court coordinates, horizontal aim follows the play.
 _DIRECTIONS = {
@@ -120,6 +120,9 @@ class Camera:
 
 def _shot(points, fps, name, width, height, distortion, scenario, rim, peak):
     direction = np.array(_DIRECTIONS[name])
+    layup = scenario == "layup" and name == "side"
+    if layup:
+        direction = np.array([.78, -1., .22])
     direction /= np.linalg.norm(direction)
     right = np.cross([0, 0, 1], direction)
     if name == "overhead":
@@ -139,8 +142,15 @@ def _shot(points, fps, name, width, height, distortion, scenario, rim, peak):
             target[:, 0] = np.clip(target[:, 0], -8.7, 8.7)
             target[:, 1] = np.clip(target[:, 1] * .58, -2.4, 2.4)
             target[:, 2] = 1.30
+        if layup:
+            # Include the cutter's landing and the near defender during the return pass.
+            center = points[:, :-1].reshape(len(points), -1, len(JOINTS), 3)[:, :2, 0, :2].mean(1)
+            target[:, :2] = .36 * target[:, :2] + .64 * center
+            target[:, 2] = np.maximum(1.18, .48 * points[:, -1, 2])
         duration = .37 if close else .60
         span = max(7.25, peak * 2.1 + 1.) if close else 18.8
+        if layup:
+            span = max(8.8, span)
     elif name == "follow":
         target = points[:, -1].copy()
         target[:, 2] = np.maximum(target[:, 2] * .65, 1.35)
