@@ -163,75 +163,6 @@ def free_throw(game):
     stopped_shot(game, "free_throw")
 
 
-def _set(game, start):
-    if start in ("pnr", "pindown", "horns_split"):
-        formation(
-            game,
-            p0=(5.0, 0.0),
-            p1=(6.1, 0.48),
-            p8=(6.8, 1.55),
-            p6=(7.7, -2.1),
-            p2=(7.0, 5.0),
-            p3=(7.7, 4.1),
-        )
-        if start == "pindown":
-            formation(game, p8=(7.3, 3.45), p2=(10.0, 4.7), p3=(9.05, 4.0))
-            route(game, 8, 132, [7.3, 3.45], (6.0, 5.0))
-            route(game, 2, 132, [5.85, 4.55], (5.0, 0.0))
-            game.hold(125)
-            game.event("screen", actor=8, kind=start)
-            game.pass_to(2)
-        elif start == "horns_split":
-            formation(game, p8=(8.15, 2.25), p6=(8.15, -2.25))
-            game.pass_to(8)
-            route(game, 0, 124, [9.0, -0.48], (8.15, 2.25))
-            route(game, 6, 124, [6.0, 1.0], (8.15, 2.25))
-            game.event("cut", actor=0, kind=start)
-            game.hold(112)
-            game.pass_to(0, bounce=True)
-        else:
-            route(game, 8, 92, [6.05, 1.42], [5.0, 2.0])
-            game.hold(86)
-            game.event("screen", actor=8, kind=start)
-            route(game, 8, 161, [10.0, 1.0], (6.5, 2.0))
-            game.drive(np.array([6.8, 2.3]), cycles=2)
-            game.pass_to(8)
-    elif start == "dho":
-        formation(game, p0=(6.0, 1.0), p2=(5.8, 4.1), p1=(7.1, -0.12))
-        route(game, 2, 96, [6.0, 1.96], [6.0, 1.0])
-        route(game, 0, 96, [6.0, 1.0], [6.0, 2.0])
-        game.hold(94)
-        game.ball[78:95] += np.linspace(0.0, 1.0, 17)[:, None] * np.array(
-            [0.0, 0.09, 0.0]
-        )
-        game.event("pass", kind="handoff", target=2)
-        game.owner[94] = -1
-        game.advance(95, game.xy[0], "pass", target=2)
-        game.ball[95] = game.ball[94]
-        game.give(2)
-        game.event("catch")
-        game.event("handoff", kind="dho")
-    elif start == "post_iso":
-        formation(game, p8=(10.55, -2.1), p9=(11.52, -1.92), p0=(6.8, -4.0))
-        game.pass_to(8)
-        game.event("post_up")
-        game.drive(np.array([11.35, -1.65]), cycles=1)
-    elif start == "drive_kick":
-        game.drive(np.array([8.4, 0.75]), cycles=3)
-        game.pass_to(4)
-    elif start == "zone_offense":
-        game.floor.defense = "zone_23"
-        game.pass_to(2)
-        game.pass_to(6)
-    elif start == "fullcourt_press":
-        game.floor.defense = "press"
-        game.set_start(
-            game.floor.xy[0] - np.array([[15.0, 0.0]] * 10 + [[0.0, 0.0]] * 3), 0
-        )
-        game.pass_to(2)
-        game.drive(np.array([-2.0, 3.0]), cycles=3)
-
-
 def finish(game, outcome):
     if not outcome:
         return
@@ -282,6 +213,8 @@ def opening(game, start, outcome):
         game.set_start(xy, 0)
         game.drive(np.array([4.0, -0.4]), cycles=4)
     elif start in SETS:
-        _set(game, start)
+        from .moves import set_play
+
+        set_play(game, start)
     if game.floor.t < game.end:
         finish(game, outcome)

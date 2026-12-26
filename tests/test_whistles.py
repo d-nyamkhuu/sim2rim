@@ -117,3 +117,18 @@ class Plays(unittest.TestCase):
         release, score = [e for e in shot.events if e["type"] in ("release", "score")]
         self.assertEqual(release["kind"], "jumper")
         self.assertEqual(score["outcome"], "make_jumper")
+
+    def test_foul_signal_uses_a_free_arm(self):
+        from rim.diagnostics import audit
+        from rim.timeline import J
+
+        play = simulate(
+            outcomes="foul_reach", require_event="referee_signal:ref_foul", duration=2.0
+        )
+        e = next(e for e in play.events if e["type"] == "referee_signal")
+        t, who = e["tick"], e["actor"]
+        self.assertFalse(play.hands[t, who].any())
+        self.assertGreater(
+            play.joints[t, who, J["r_hand"], 2], play.joints[t, who, J["head"], 2]
+        )
+        self.assertEqual(audit(play)["length_flags_per_actor_second"], 0.0)

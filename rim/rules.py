@@ -247,7 +247,7 @@ def simulate(
     Outcome lists address successive possessions. They never lengthen the
     requested recording. To insist an action fits the clip use require_event.
     """
-    from . import game
+    from . import game, gestures, moves
 
     if not 0 <= scenario_share <= 1:
         raise ValueError("scenario_share must be a probability in [0, 1]")
@@ -260,6 +260,11 @@ def simulate(
     if start not in (*STARTS, "random", None, "live", "layup", "stepback", "outlet"):
         raise ValueError(f"Unknown start {start}")
     required = _names(require_event)
+    move = next((name for name in required if name in moves.EVENTS), None)
+    if move and start in (None, "random", "live"):
+        start = "halfcourt"
+    if "switch" in required and options.get("defense") is None:
+        options["defense"] = "switch"
     # Turn an outcome predicate into a play request, then check the recording.
     if (
         not ordered
@@ -288,6 +293,8 @@ def simulate(
                 and name in (*CORE[:-1], *SETS, "tipoff")
             ):
                 result = sample_outcome(trial, weights, idx)
+            if name == "halfcourt" and move and not idx:
+                moves.opening(state, move)
             if name == "halfcourt" and result is None:
                 return
             played.append(
@@ -309,6 +316,7 @@ def simulate(
             opening=None if special else opener,
             **{**options, "defense": _defense(trial, options.get("defense"))},
         )
+        gestures.apply(candidate)
         candidate.meta.update(
             start=actual,
             directed_requests=played,
