@@ -459,6 +459,12 @@ def _sequence(track, actions, labels, start, release, end, left_handed, fadeaway
     # ball's launch tick. Hold the upper chain through those anchors and ease
     # back into the catalog's follow-through, retaining its swing-leg motion.
     contacts = track.contacts[ticks].any(axis=1)
+    # The exchange starts with the native reach, before contact is recorded.
+    # Preserve that trajectory and its hand-to-ball proximity labels while
+    # allowing the catalog to steer the legs through the catch.
+    for catch in catch_ticks:
+        if first <= catch <= end:
+            contacts |= (ticks >= catch - 18) & (ticks <= catch + 16)
     if contacts.any():
         nearest = np.flatnonzero(contacts)
         distance = abs(ticks[:, None] - ticks[nearest]).min(axis=1)

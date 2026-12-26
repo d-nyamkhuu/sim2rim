@@ -58,6 +58,9 @@ class MatchingTests(unittest.TestCase):
                 np.testing.assert_array_equal(before[mask][:, k], matched[mask][:, k])
         mask = field(self.original, "hand_contact").any(-1)
         np.testing.assert_array_equal(before[mask][:, :J["l_hip"]], matched[mask][:, :J["l_hip"]])
+        approach = slice(catch["tick"] - 18, catch["tick"] + 1)
+        player = catch["player"]
+        np.testing.assert_array_equal(before[approach, player, :J["l_hip"]], matched[approach, player, :J["l_hip"]])
         for result in (self.matched, self.solved):
             after = field(result, "joints")
             for a, b in BONES:
