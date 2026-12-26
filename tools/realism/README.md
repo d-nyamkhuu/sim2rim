@@ -38,3 +38,17 @@ python -m tools.realism.review_layup --model assets/humans/MODEL.npz --out out/l
 The off-ball probe compares a requested halfcourt outcome with live decisions at the same seed. It measures the four teammates during controlled ticks before the opening possession ends. Moving means at least 1 m/s. Open means the nearest defender is at least 2 m away.
 
 The layup probe needs a baked human model and Blender with the production dependencies. Set `SIM2RIM_BLENDER` to the executable or use a Python environment with `bpy`. The probe builds the original and refined tracks, checks ball samples, event timing and participants, runs the pose audit for both shooter tracks and embeds their findings in `index.html`. Joint-derived shot metrics can change with refinement.
+
+## Sample rendered geometry
+
+Use a prepared production clip or camera view with its scene, ground truth, shared world and referenced body assets available. These commands build the animated rigs through the production renderer in background Blender. No image pass or GPU is required. In a Python environment with `bpy`, run each script directly with the same arguments after `--`.
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/export_bodies.py -- out/game out/game/bodies.npz 0 1 2 --pids 0 2
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/export_bones.py -- out/game out/game/bones.npz 0 1 2 --pids 0 2
+python tests/check_rig_exports.py out/game
+```
+
+Use new output paths and increasing zero-based frame numbers. Omit `--pids` for everyone. The tools pose the entire clip before sampling the selected frames. Limit the sample for long clips because the body exporter keeps evaluated geometry in memory. The paired smoke test uses `SIM2RIM_BLENDER` or `blender` and checks two frames of players 0 and 2.
+
+`bodies.npz` includes rest vertices, trunk weights, dominant bones, world-space vertices, normals and bone endpoints, plus armature-space bone matrices. It covers the body mesh, excluding separate clothing, hair and shoe objects. The ROM clip command reads this file beside `gt.npz` for forearm twist checks. `bones.npz` includes bone names, parents, lengths, rest transforms and sampled armature-space transforms with scale.
