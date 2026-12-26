@@ -1,0 +1,603 @@
+"""Publish the motion engine's 120 Hz timeline to the production renderer."""
+
+from __future__ import annotations
+
+import os
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+from rim import rules
+from rim.physics import GRAVITY
+from rim.strategy import DEFENSES
+from rim.timeline import HZ, J, Replay
+
+from .core.cache import stage_key
+from .core.court import get_court
+from .sim.events import EventNotFound, event_selector, matching_event, preferred_start
+
+START_MODES = rules.STARTS
+OUTCOMES = rules.OUTCOMES
+DEFENSE_SCHEMES = (*DEFENSES, "zone")
+
+
+_CONTACT = [J[name] for name in ("l_hand", "r_hand", "l_wrist", "r_wrist")]
+_SOLE = [J[name] for name in ("l_heel", "r_heel", "l_toe", "r_toe")]
+
+
+def _spin(event):
+    """World angular velocity. Use modest backspin on shots, topspin on passes."""
+    v = np.array(event["velocity"])
+    axis = np.array([v[1], -v[0], 0.0]) / max(1.0, np.hypot(*v[:2]))
+    rate = 14.0 if event["type"] == "release" else -6.0
+    return rate * axis
+
+
+def _measure_shot(replay, event, foot_tick):
+    """Measure release from the same pose as rendering. Truncated arcs stay nullable."""
+    k, p = event["tick"], event["actor"]
+    poses = replay.joints[k]
+    court = get_court(replay.meta["court"])
+    sign = 1 - 2 * (p % 2)
+    ball = replay.ball[k]
+    pos = poses[:, J["pelvis"], :2]
+    defenders = np.arange(1 - p % 2, 10, 2)
+    gap = np.linalg.norm(pos[defenders] - pos[p], axis=1)
+    hand = poses[defenders[gap.argmin()], _CONTACT]
+    clear = None
+    if foot_tick is not None:
+        feet = replay.joints[foot_tick, p, _SOLE, :2]
+        clear = min(court.three_line_distance(x, sign) for x in feet)
+    delta = court.rim_center(sign)[:2] - ball[:2]
+    distance = np.linalg.norm(delta)
+    spin = _spin(event)[:2] @ [delta[1], -delta[0]] / max(distance, 1e-6)
+    end = next(
+        (
+            e["tick"]
+            for e in replay.events
+            if e["tick"] > k and e["type"] in ("block", "score", "catch", "tip", "bounce", "rim_hit")
+        ),
+        len(replay) - 1,
+    )
+    path = replay.ball[k : end + 1]
+    descending = np.flatnonzero((path[:-1, 2] >= court.rim_height) & (path[1:, 2] <= court.rim_height))
+    angle = None
+    if len(descending):
+        idx = descending[0]
+        v = path[idx + 1] - path[idx]
+        angle = float(np.degrees(np.arctan2(-v[2], np.linalg.norm(v[:2]))))
+    a, b = max(0, k - 1), min(len(replay) - 1, k + 1)
+    speed = (
+        np.linalg.norm(replay.joints[b, p, J["pelvis"], :2] - replay.joints[a, p, J["pelvis"], :2])
+        * HZ
+        / max(1, b - a)
+    )
+    return {
+        "distance": float(distance),
+        "closest_defender_dist_m": float(gap.min()),
+        "contest_hand_to_ball_m": float(np.linalg.norm(hand - ball, axis=1).min()),
+        "shooter_speed_mps": float(speed),
+        "foot_to_3pt_line_m": clear,
+        "backspin_rpm": float(spin * 30 / np.pi),
+        "release_speed_mps": float(np.linalg.norm(event["velocity"])),
+        "apex_m": float(path[:, 2].max()) if np.any(np.diff(path[:, 2]) < 0) else None,
+        "entry_angle_deg": angle,
+    }
+
+
+def _events(replay, native):
+    result = []
+    aliases = {
+        "release": "shot",
+        "score": "made",
+        "miss": "missed",
+        "bounce": "floor_bounce",
+        "tipoff": "period_start",
+        "board_hit": "backboard_hit",
+        "dribble": "dribble_start",
+        "receive": "dribble_end",
+    }
+    kinds = {
+        "three": "jump_shot",
+        "jumper": "jump_shot",
+        "hook": "hook_shot",
+        "alley_oop": "alley_oop_dunk",
+        "tov_charge": "offensive_charge",
+        "moving_screen": "illegal_screen",
+        "tov_step_out": "stepped_out_of_bounds",
+        "tov_bad_pass_oob": "bad_pass",
+        "tov_travel": "travel",
+        "foul_shooting": "shooting",
+        "foul_reach": "reach_in",
+        "shot_clock_violation": "shot_clock",
+        "backcourt_violation": "backcourt",
+    }
+    start = replay.meta["start"]
+    phase = {"pregame_warmup": "pregame", "break": "break", "timeout": "timeout"}.get(start)
+    shooter = passer = release = buzzer = None
+    shot_form = None
+    gathered = {}
+    for event in native:
+        attrs = dict(event)
+        tick, frame = attrs.pop("tick"), attrs.pop("frame", event["tick"])
+        pid = attrs.pop("actor")
+        player = pid if pid >= 0 else None
+        team = attrs.pop("team", replay.actors[pid]["team"] if player is not None else -1)
+        other = attrs.get("target", attrs.get("other", attrs.get("opponent")))
+        raw = attrs.pop("type")
+        name = aliases.get(raw, raw)
+        detail = attrs.get("kind")
+        if detail in kinds:
+            attrs.update(kind=kinds[detail], native_kind=detail)
+        if raw in ("period_end", "game_end"):
+            phase = raw
+        if phase:
+            attrs["phase"] = phase
+        if raw == "possession":
+            if pid >= 10 or start in ("pregame_warmup", "timeout", "break"):
+                continue
+            name = "possession_change" if attrs["number"] else "possession_start"
+            attrs["defense_scheme"] = replay.meta["defense"]
+            if not attrs["number"]:
+                attrs["play_type"] = start
+        elif raw == "gather":
+            gathered[pid] = len(result)
+            shooter = pid
+        elif raw == "release":
+            shooter = pid
+            shot_form = attrs["kind"]
+            if release is None and start in ("finger_roll", "reverse_layup", "euro_step", "onehand_dunk"):
+                shot_form = "dunk_onehand" if start == "onehand_dunk" else start
+            if pid in gathered:
+                begin = result[gathered.pop(pid)]
+                begin["type"] = "shot_start"
+                begin["attrs"]["kind"] = shot_form
+            release = tick
+            plants = np.flatnonzero(replay.feet[: tick + 1, pid].any(axis=1))
+            attrs.update(_measure_shot(replay, event, plants[-1] if len(plants) else None))
+        elif raw in ("contest", "block"):
+            other = shooter
+            if raw == "block":
+                hands = replay.joints[tick, pid, _CONTACT[:2]]
+                attrs["hand_ball_distance"] = float(np.linalg.norm(hands - replay.ball[tick], axis=1).min())
+        elif raw == "pass":
+            passer = pid
+            if start == "outlet_break" and release is None and not any(e["type"] == "pass" for e in result):
+                attrs.update(kind="outlet", technique=detail)
+        elif raw == "handoff":
+            player, other = passer, player
+        elif raw == "steal":
+            other = attrs["from_actor"]
+            attrs["kind"] = {"dribble": "strip", "pass": "interception"}.get(detail, detail)
+        elif raw == "tip" and attrs.get("outcome") == "deflection":
+            name = "deflection"
+            other = passer
+        elif raw == "screen":
+            other = 2 if detail == "pindown" else int(replay.owner[tick])
+        elif raw == "move":
+            name = {"spin_move": "spin_move", "behind_back_drive": "behind_back"}.get(detail, raw)
+        elif raw == "buzzer":
+            buzzer = tick
+        elif raw == "buzzer_beater":
+            attrs["margin_s"] = (buzzer - release) / HZ
+        elif raw == "toe_on_line":
+            attrs["points"] = 2
+        if raw in ("release", "score", "miss"):
+            attrs["kind"] = shot_form or detail
+            attrs.setdefault("points", {"three": 3, "free_throw": 1}.get(detail, 2))
+        xy = attrs.get("position", replay.ball[tick])[:2]
+        if raw in ("release", "gather", "screen", "contest", "pass", "steal"):
+            xy = replay.joints[tick, pid, J["pelvis"], :2]
+        row = {
+            "type": name,
+            "tick": tick,
+            "frame": frame,
+            "t": tick / HZ,
+            "player": player,
+            "other": other,
+            "team": team if team >= 0 else None,
+            "xy": list(map(float, xy)),
+            "attrs": attrs,
+        }
+        if raw == "release" and detail == "putback":
+            result.append(dict(row, type="putback_attempt"))
+        if (
+            raw == "dribble"
+            and start == "pump_fake_drive"
+            and not any(e["type"] == "drive" for e in result)
+        ):
+            result.append(dict(row, type="drive", attrs={"kind": "pump_fake"}))
+        result.append(row)
+    return result
+
+
+def _velocity(points, cuts):
+    result = np.zeros_like(points)
+    for part in np.split(np.arange(len(points)), cuts):
+        if len(part) > 1:
+            result[part] = np.gradient(points[part], axis=0) * HZ
+    return result
+
+
+def _ball(replay):
+    """A visual rigid-body spin model driven by launch and contact velocities."""
+    vel = _velocity(replay.ball, replay.meta["cuts"])
+    omega = np.zeros_like(vel)
+    for e in replay.events:
+        if "velocity" not in e:
+            continue
+        k = e["tick"]
+        vel[k] = e["velocity"]
+        vel[k, 2] -= GRAVITY * (k - e.get("contact_tick", k)) / HZ
+        omega[k:] = _spin(e)
+    omega[replay.hands.any((1, 2))] = 0.0
+    q = np.zeros((len(replay), 4))
+    q[0, 0] = 1.0
+    for i, w in enumerate(omega[1:], 1):
+        angle = np.linalg.norm(w) / (2 * HZ)
+        a, b, c, d = q[i - 1]
+        x, y, z = w * (np.sinc(angle / np.pi) / (2 * HZ))
+        q[i] = np.cos(angle) * q[i - 1] + [
+            -x * b - y * c - z * d,
+            x * a + y * d - z * c,
+            y * a + z * b - x * d,
+            z * a + x * c - y * b,
+        ]
+    return vel, q
+
+
+def _actions(frames, events):
+    """Overlay ball actions at their first recorded sample and during known preparation."""
+    mapping = {"putback": "tip_in", "alley_oop_dunk": "dunk"}
+    effects = {
+        "whistle": "ref_whistle",
+        "deflection": "deflect",
+        "steal": "steal_reach",
+        "screen": "screen",
+        "catch": "catch",
+        "block": "block",
+        "contest": "contest",
+        "rebound": "rebound",
+        "post_up": "post_up",
+        "pump_fake": "pump_fake",
+        "spin_move": "spin_move",
+        "behind_back": "behind_back",
+    }
+    active = {}
+    for e in events:
+        p, k, name = e["player"], e["frame"], e["type"]
+        if p is None or e["t"] > frames[k]["t"] + 1e-9:
+            continue
+        f = frames[k]
+        kind = e["attrs"].get("kind")
+        if name == "shot_start":
+            active[p] = k
+        elif name == "shot":
+            action = mapping.get(kind, kind)
+            for frame in frames[active.pop(p, k) : k + 1]:
+                frame["action"][p] = action
+            if kind == "putback" or kind == "alley_oop_dunk":
+                for j in range(k - 1, -1, -1):
+                    if frames[j]["ball_holder"] != p:
+                        break
+                    frames[j]["action"][p] = action
+        elif name == "pass":
+            action = (
+                "inbound_pass"
+                if e["attrs"].get("inbound")
+                else {
+                    "chest": "pass_chest",
+                    "bounce": "pass_bounce",
+                    "lob": "pass_overhead",
+                    "handoff": "pass_handoff",
+                    "outlet": "pass_chest",
+                    "jump_ball": "jump_ball",
+                }.get(kind)
+            )
+            if action:
+                f["action"][p] = action
+                for j in range(k - 1, -1, -1):
+                    if frames[j]["ball_holder"] != p or frames[j]["pass_target"] != e["other"]:
+                        break
+                    frames[j]["action"][p] = action
+        elif name in ("contest", "block"):
+            f["contest_targets"][p] = e["other"]
+            f["action"][p] = effects[name]
+            for row in frames[k + 1 :]:
+                if not row["airborne"][p]:
+                    break
+                row["contest_targets"][p] = e["other"]
+                row["action"][p] = effects[name]
+        elif name in effects and (name != "catch" or f["action"][p] not in ("steal_reach", "block")):
+            f["action"][p] = effects[name]
+
+
+def _coverage(meta, clock, marks, positions, team, owner, action):
+    guard = np.full(len(action), -1, np.int32)
+    if team < 0 or clock["paused"] or clock.get("action") in ("retrieve", "rebound"):
+        return guard
+    defense = np.arange(1 - team, 10, 2)
+    for p in defense:
+        action[p] = "defense"
+    if not meta["defense"].startswith("zone"):
+        guard[defense] = 2 * marks + team
+    if meta["defense"] == "trap" and owner >= 0:
+        distance = np.linalg.norm(positions[defense] - positions[owner], axis=1)
+        guard[defense[distance.argsort()[:2]]] = owner
+    return guard
+
+
+def _frames(replay, sampled, events):
+    from .sim.footwork import GatherTracker
+
+    meta = replay.meta
+    cuts = meta["cuts"]
+    ticks = np.floor(sampled["time"] * HZ + 1e-9).astype(int)
+    joints = sampled["joints"]
+    pos = joints[:, :, J["pelvis"], :2]
+    vel = _velocity(replay.joints[:, :, J["pelvis"], :2], cuts)[ticks]
+    left = joints[:, :, J["l_hip"], :2] - joints[:, :, J["r_hip"], :2]
+    yaw = np.arctan2(-left[:, :, 0], left[:, :, 1])
+    speed = np.linalg.norm(vel, axis=2)
+    forward = vel[:, :, 0] * np.cos(yaw) + vel[:, :, 1] * np.sin(yaw)
+    air = ~sampled["feet"].any(axis=2)
+    loco = np.select(
+        [
+            air,
+            speed < 0.3,
+            forward < -0.6 * speed,
+            abs(forward) < 0.45 * speed,
+            speed < 1.8,
+            speed < 3.3,
+            speed < 5.3,
+        ],
+        ["airborne", "stand", "backpedal", "shuffle", "walk", "jog", "run"],
+        "sprint",
+    )
+    bv, bq = _ball(replay)
+    frames = []
+    possession, score = -1, [0, 0]
+    tracker = GatherTracker()
+    clock = {"tick": 0, "shot": 24.0, "game": 720.0, "paused": True}
+    clocks = iter(meta["clocks"])
+    upcoming = next(clocks, None)
+    changes = iter(events)
+    event = next(changes, None)
+    marks = np.arange(5)
+    previous = -1
+    for i, tick in enumerate(ticks):
+        time = sampled["time"][i]
+        while upcoming and upcoming["tick"] <= tick:
+            clock, upcoming = upcoming, next(clocks, None)
+            marks = np.array(clock.get("marks", marks))
+        while event and event["tick"] <= tick:
+            if event["type"] in ("possession_start", "possession_change"):
+                possession = event["team"]
+            if event["type"] == "switch" and event["tick"] >= clock["tick"]:
+                a, b = event["player"] // 2, event["other"] // 2
+                marks[a], marks[b] = marks[b], marks[a]
+            if event["type"] == "made":
+                score[event["team"]] += event["attrs"]["points"]
+            event = next(changes, None)
+        owner = int(sampled["owner"][i])
+        if 0 <= owner < 10:
+            possession = owner % 2
+        for t in range(previous + 1, tick + 1):
+            pid = int(replay.owner[t])
+            held = pid if pid >= 0 and replay.hands[t, pid].any() else None
+            tracker.update(held, replay.feet[t, pid], i)
+        state = "flight" if owner < 0 else "held" if tracker.holder is not None else "dribble"
+        delta = 0.0 if clock["paused"] else time - clock["tick"] / HZ
+        game, shot = (max(0.0, clock[k] - delta) for k in ("game", "shot"))
+        remaining = {"buzzer_beater": game, "shot_clock_violation": shot}.get(meta["start"])
+        n = len(replay.actors)
+        action = ["idle"] * n
+        guard = _coverage(meta, clock, marks, pos[i], possession, owner, action)
+        target = None
+        mode = clock.get("action")
+        if owner >= 0:
+            action[owner] = "hold" if state == "held" else "dribble"
+            if mode == "drive" and owner == clock["handler"]:
+                action[owner] = "dribble"
+            if mode in ("throw_in", "pass") and clock["target"] >= 0 and owner == clock["handler"]:
+                target = clock["target"]
+                action[owner] = "inbound_pass" if mode == "throw_in" else "pass_chest"
+            if mode == "shoot":
+                action[owner] = "jump_shot"
+        if meta["start"] in ("tipoff", "jump_ball") and possession < 0:
+            for j in (8, 9):
+                if air[i, j]:
+                    action[j] = "jump_ball"
+        frames.append(
+            {
+                "t": time,
+                "joints": joints[i],
+                "pos": pos[i],
+                "vel": vel[i],
+                "yaw": yaw[i],
+                "action": action,
+                "loco": loco[i].tolist(),
+                "airborne": air[i],
+                "foot_contact": sampled["feet"][i],
+                "hand_contact": sampled["hands"][i],
+                "pass_target": target,
+                "held_footwork": (tracker.start, tracker.pivot, tracker.steps),
+                "contest_targets": [None] * n,
+                "guarding_pid": guard,
+                "ball_pos": sampled["ball"][i],
+                "ball_vel": bv[tick],
+                "ball_quat": bq[tick],
+                "ball_state": state,
+                "ball_holder": owner,
+                "possession": possession,
+                "attack_side": -1 if possession == 1 else 1,
+                "score": tuple(score),
+                "buzzer_remaining": remaining,
+                "shot_clock": shot,
+                "game_clock": game,
+                "dead": clock["paused"],
+                "paused": clock["paused"],
+                "cut": any(previous < c <= tick for c in cuts),
+            }
+        )
+        previous = tick
+    _actions(frames, events)
+    return frames
+
+
+def _record(options, required, cache_dir):
+    """Match the actual export vocabulary, sharing the native replay across FPS and views."""
+    sources = [
+        Path(__file__),
+        Path(__file__).parent / "sim/events.py",
+        *Path(rules.__file__).parent.glob("*.py"),
+    ]
+    key = stage_key(
+        "simulation", {"options": options, "required": required, "numpy": np.__version__}, sources=sources
+    )
+    cache = cache_dir or os.environ.get("SIM2RIM_CACHE_DIR")
+    path = Path(cache) / "simulation" / f"{key}.npz" if cache else None
+    if path and path.is_file():
+        try:
+            replay = Replay.load(path)
+            if replay.meta["stage_keys"]["simulation"] == key:
+                return replay
+        except (ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            pass
+
+    if required is None:
+        replay = rules.simulate(**options)
+    else:
+        selector = event_selector(required)
+        budget = options["max_event_attempts"]
+        if type(budget) is not int or budget < 1:
+            raise ValueError("max_event_attempts must be a positive integer")
+        attempts = []
+        for index in range(budget):
+            trial = rules.trial_seed(options["seed"], index)
+            try:
+                replay = rules.simulate(**dict(options, seed=trial, max_event_attempts=1))
+            except rules.EventSearchError as error:
+                attempts.extend(error.attempts)
+                continue
+            record = {"seed": trial}
+            attempts.append(record)
+            events = _events(replay, replay.events)
+            if matching_event(events, selector):
+                break
+            record["rejected"] = f"Missing {required}"
+        else:
+            error = EventNotFound(
+                f"No observed {required!r} in {budget} attempt(s) from seed {options['seed']}"
+            )
+            error.attempts = attempts
+            raise error
+        replay.meta.update(
+            requested_seed=options["seed"], required_events=[required], event_attempts=attempts
+        )
+    replay.meta.update(stage_keys={"simulation": key})
+    if path:
+        replay.save(path)
+    return replay
+
+
+def simulate(
+    duration=8.0,
+    fps=30.0,
+    seed=0,
+    court="nba",
+    start=None,
+    board_shape="rect",
+    environment=None,
+    required_event=None,
+    max_event_attempts=8,
+    cache_dir=None,
+    defense=None,
+    outcomes=None,
+    weights=None,
+    pace=1.0,
+    scenario_share=0.2,
+    autonomous=False,
+    hand="right",
+):
+    """Sample a recording for the scene. Venue and backboard styling are render inputs."""
+    if start is None and required_event:
+        start = preferred_start(required_event, "halfcourt")
+        if required_event in OUTCOMES:
+            start = "halfcourt"
+        elif required_event == "screen":
+            start = "pnr"
+        elif required_event == "pass:bounce":
+            start = "inbound"
+    if start is None and autonomous:
+        start = "halfcourt"
+    if not outcomes and weights is None and start == "halfcourt" and required_event in OUTCOMES:
+        outcomes = [required_event]
+    if required_event == "switch" and defense is None:
+        defense = "switch"
+    court_spec = get_court(court, board_shape)
+    options = {
+        "start": start,
+        "seed": seed,
+        "duration": duration,
+        "court": court,
+        "defense": defense or "man",
+        "pace": pace,
+        "hand": hand,
+        "outcomes": outcomes,
+        "weights": weights,
+        "max_event_attempts": max_event_attempts,
+        "scenario_share": scenario_share,
+        "autonomous": autonomous,
+    }
+    replay = _record(options, required_event, cache_dir)
+    meta = replay.meta
+    meta["defense"] = {"zone_offense": "zone_23", "fullcourt_press": "press"}.get(
+        meta["start"], meta["defense"]
+    )
+    sampled = replay.sample(fps)
+    events = _events(replay, sampled["events"])
+    frames = _frames(replay, sampled, events)
+    people = [
+        {
+            "pid": a["id"],
+            "team": a["team"],
+            "role": a["position"],
+            "kind": "player" if a["team"] >= 0 else "referee",
+            "number": a.get("number"),
+            "height": a["height"],
+            "build": a.get("build", 1.0),
+            "left_handed": a.get("left_handed", meta["hand"] == "left"),
+        }
+        for a in replay.actors
+    ]
+    clock = {
+        "tick_hz": HZ,
+        "ticks": len(replay),
+        "initial_seed": seed,
+        "simulation_seed": meta["seed"],
+        "attempts": len(meta["event_attempts"]),
+    }
+    result = {
+        "people": people,
+        "frames": frames,
+        "events": events,
+        "clock": clock,
+        "fps": fps,
+        "t0": 0.0,
+        "court": court_spec,
+        "replay_metadata": dict(meta, defense_scheme=meta["defense"]),
+    }
+    if required_event:
+        match = matching_event(events, event_selector(required_event))
+        result["selection"] = {
+            "required_event": required_event,
+            "initial_seed": seed,
+            "simulation_seed": meta["seed"],
+            "attempts": clock["attempts"],
+            "frame": match["frame"],
+            "tick": match["tick"],
+            "type": match["type"],
+        }
+    return result
