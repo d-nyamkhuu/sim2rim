@@ -37,3 +37,14 @@ class RasterTests(unittest.TestCase):
         vertices, faces = ball_mesh()
         raster.draw(1, vertices + [0.0, -0.5, 2.0], faces)
         self.assertTrue(np.any(raster.ids == 1))
+
+    def test_masks_match_distorted_image_sensor(self):
+        camera = Camera(100, 60, np.zeros(3), np.eye(3), 56.0, (-0.2, 0, 0, 0, 0))
+        raster = Raster(camera)
+        raster.draw(1, self.quad * [5, 5, 1], self.faces)
+        raster.draw(2, self.quad * 0.5 + [5**0.5 / 2, 0.0, 0.0], self.faces)
+        self.assertEqual(raster.region(2, False)["bbox"], [0] * 4)
+        source = np.ones((60, 100, 3))
+        image = camera.distort_image(source)
+        self.assertTrue((raster.ids[image[..., 0] == 0] == -1).all())
+        self.assertGreater(np.count_nonzero(image == 0), 0)

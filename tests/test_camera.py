@@ -31,9 +31,13 @@ class CameraTests(unittest.TestCase):
         replay = fixture()
         views = camera_track(replay, 24, "director", 320, 180)
         self.assertEqual([v.shot for v in views[:3]], ["broadcast", "broadcast", "side"])
+        close = camera_track(replay, 24, "side", 320, 180)
         replay.ball[10:] += 10000
         later = camera_track(replay, 24, "director", 320, 180)
         self.assertEqual(views[1].metadata(), later[1].metadata())
+        self.assertEqual(
+            close[1].metadata(), camera_track(replay, 24, "side", 320, 180)[1].metadata()
+        )
         with self.assertRaises(ValueError):
             camera_track(replay, 24, "invalid", 320, 180)
 
@@ -51,3 +55,12 @@ class CameraTests(unittest.TestCase):
         np.testing.assert_allclose(uv, centroid, atol=0.12)
         with self.assertRaises(ValueError):
             Camera(160, 90, np.zeros(3), np.eye(3), 30.0, lens[:4])
+
+    def test_folded_rays_and_wide_angle_lens(self):
+        camera = Camera(960, 540, np.zeros(3), np.eye(3), 56.0, (-0.2, 0, 0, 0, 0))
+        pixels, _ = camera.project([5**0.5, 0.0, 1.0])
+        self.assertGreater(pixels[0], camera.width)
+        wide = Camera(960, 540, np.zeros(3), np.eye(3), 18.0, (0.28, 0, 0, 0, 0))
+        xy = (wide.undistort([0, 0]) - wide.center) / wide.focal
+        uv, _ = wide.project([*xy, 1.0])
+        np.testing.assert_allclose(uv, 0, atol=1e-5)

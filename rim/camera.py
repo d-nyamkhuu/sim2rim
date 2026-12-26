@@ -96,14 +96,19 @@ class Camera:
             "shot": self.shot,
         }
 
-    def project(self, xyz):
+    def project(self, xyz, *, pinhole=False):
         """Return continuous pixel coordinates and signed axial depth in metres."""
         local = (np.asarray(xyz) - self.eye) @ self.rotation.T
         depth = local[..., 2]
         xy = local[..., :2] / np.where(depth > 0, depth, 1.0)[..., None]
-        if any(self.distortion):
-            xy = _distort(xy, self.distortion)
-        return np.where((depth > 0)[..., None], self.center + self.focal * xy, 0.0), depth
+        pixels = self.center + self.focal * xy
+        if not pinhole and any(self.distortion):
+            # The source image has a finite sensor. Rays outside that sensor
+            # cannot be recovered, even where the radial polynomial folds back.
+            inside = (pixels >= 0).all(-1) & (pixels < (self.width, self.height)).all(-1)
+            distorted = _distort(np.where(inside[..., None], xy, 0.0), self.distortion)
+            pixels = np.where(inside[..., None], self.center + self.focal * distorted, pixels)
+        return np.where((depth > 0)[..., None], pixels, 0.0), depth
 
     def undistort(self, uv):
         """Invert the calibrated lens model at measured pixels."""
@@ -111,11 +116,24 @@ class Camera:
             return np.asarray(uv)
         measured = (np.asarray(uv) - self.center) / self.focal
         xy = measured.copy()
+        k1, k2, p1, p2, k3 = self.distortion
         for _ in range(20):
+            x, y = np.moveaxis(xy, -1, 0)
+            r2 = x * x + y * y
+            scale = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+            slope = 2 * (k1 + r2 * (2 * k2 + 3 * r2 * k3))
+            # Newton iteration using the symmetric distortion Jacobian.
+            a = scale + slope * x * x + 2 * p1 * y + 6 * p2 * x
+            b = slope * x * y + 2 * p1 * x + 2 * p2 * y
+            c = scale + slope * y * y + 2 * p2 * x + 6 * p1 * y
+            det = a * c - b * b
+            if np.any(det <= 0) or np.any(a <= 0):
+                break
             residual = measured - _distort(xy, self.distortion)
             if np.all(np.abs(residual) * self.focal < 1e-5):
                 return xy * self.focal + self.center
-            xy += residual
+            u, v = np.moveaxis(residual, -1, 0)
+            xy += np.stack(((c * u - b * v) / det, (a * v - b * u) / det), axis=-1)
         raise ValueError("Distortion is not invertible in this field of view")
 
     def distort_image(self, image):
@@ -227,7 +245,6 @@ def camera_track(replay: Replay, fps, view, width, height, *, distortion=ZERO, s
         cuts.update(np.searchsorted(time, np.arange(3.0, time[-1], 3.0)))
     boundaries = sorted(cuts | {0, len(time)})
     court = COURTS[replay.meta.get("court", "nba")]
-    peak = float(samples["ball"][:, 2].max())
     track = []
     for number, (start, stop) in enumerate(itertools.pairwise(boundaries)):
         track.extend(
@@ -240,7 +257,7 @@ def camera_track(replay: Replay, fps, view, width, height, *, distortion=ZERO, s
                 tuple(map(float, distortion)),
                 replay.meta["scenario"],
                 replay.meta.get("rim", court.rim),
-                peak,
+                float(samples["ball"][start:stop, 2].max()),
             )
         )
     return track

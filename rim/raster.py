@@ -56,22 +56,40 @@ def _clip(vertices, faces, depths, near=0.1):
     return vertices, faces
 
 
+@lru_cache(maxsize=2)
+def _source_pixels(width, height, lens, distortion):
+    """Nearest physical sensor pixel per output pixel, or -1 for the black border."""
+    camera = Camera(width, height, np.zeros(3), np.eye(3), lens, distortion)
+    lookup = np.empty((height, width), dtype=np.int32)
+    for start in range(0, height, 128):
+        rows = lookup[start : start + 128]
+        y, x = np.indices(rows.shape)
+        source = camera.undistort(np.stack((x, y + start), axis=-1) + 0.5)
+        u, v = np.floor(source).astype(int).transpose(2, 0, 1)
+        valid = (u >= 0) & (v >= 0) & (u < width) & (v < height)
+        rows[:] = np.where(valid, v * width + u, -1)
+    return lookup
+
+
 class Raster:
     """A nearest-surface depth buffer, with -1 reserved for the background."""
 
     def __init__(self, camera: Camera):
         self.camera = camera
+        self._mapped = False
         self.depth = np.full((camera.height, camera.width), np.inf)
         self.ids = np.full(self.depth.shape, -1, dtype=np.int32)
 
     def draw(self, index, vertices, faces):
         """Project, cull and rasterize both sides. Earlier instances win ties."""
+        if self._mapped:
+            raise ValueError("Draw all instances before sampling the distorted sensor")
         camera = self.camera
         depth = (vertices - camera.eye) @ camera.rotation[2]
         if depth.max() < 0.1:
             return
         vertices, faces = _clip(vertices, faces, depth)
-        uv, depth = camera.project(vertices)
+        uv, depth = camera.project(vertices, pinhole=True)
         if not len(faces):
             return
         triangles = uv[faces]
@@ -105,8 +123,21 @@ class Raster:
             self.ids[y[closer], x[closer]] = index
             np.minimum.at(self.depth, (y, x), z)
 
+    def _map_sensor(self):
+        camera = self.camera
+        if not self._mapped and any(camera.distortion):
+            # Warp categorical masks with nearest sampling. This follows the
+            # RGB inverse ray map without interpolating identity or depth.
+            source = _source_pixels(
+                camera.width, camera.height, camera.lens, tuple(camera.distortion)
+            )
+            self.ids = np.where(source >= 0, self.ids.ravel()[source], -1)
+            self.depth = np.where(source >= 0, self.depth.ravel()[source], np.inf)
+            self._mapped = True
+
     def keypoints(self, xyz, index, tolerance):
         """Visibility is 0 outside the frame, 1 occluded, 2 visible."""
+        self._map_sensor()
         uv, z = self.camera.project(xyz)
         within = (
             (z >= 0.1) & (uv >= 0).all(1) & (uv < [self.camera.width, self.camera.height]).all(1)
@@ -121,6 +152,7 @@ class Raster:
         return [[float(u), float(w), int(k)] for (u, w), k in zip(uv, v)]
 
     def region(self, index, masks):
+        self._map_sensor()
         mask = self.ids == index
         xs = np.flatnonzero(mask.any(0))
         ys = np.flatnonzero(mask.any(1))
