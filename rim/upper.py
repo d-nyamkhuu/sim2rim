@@ -40,10 +40,11 @@ def _marking(root, f, left, gait, opponents, side):
     lateral = (gap*left[:, None, :2]).sum(2)
     # Blend threats on each side. A nearest-player switch must not
     # snap an elbow across the chest. Break ties with the lead hand.
-    # A player behind the back cannot draw a front shield. Fade
-    # pressure as a cutter passes behind the shoulder line.
+    # Fade over 45 degrees behind the shoulder line. A tight trail
+    # should leave the front arm as free as a distant one.
     ahead = (gap*f[:, None, :2]).sum(2)
-    near = smooth((3.05-distance)/1.72)*smooth((ahead+1.1)/.92)
+    visible = smooth(1.+ahead/np.maximum(distance/np.sqrt(2.), 1.e-6))
+    near = smooth((3.05-distance)/1.72)*visible
     toward = smooth(.5+(lateral-.23*side)/1.08)
     pressure = np.column_stack(((near*toward).max(1), (near*(1.-toward)).max(1)))
     seen = pressure[np.maximum(0, np.arange(len(root))-gait.delay)]

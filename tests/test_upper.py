@@ -108,7 +108,7 @@ class UpperBody(unittest.TestCase):
         xy, f, ball, hands = inputs()
         ball[:] = [5., 2., 5.6]
         ball[:, 2] -= 3.2*np.clip((np.arange(len(xy))-87)/90, 0., 1.)
-        behind = np.tile([[-1.2, 0.], [-1.6, 1.], [-1.6, -1.]], (len(xy), 1, 1))
+        behind = np.tile([[-.55, 0.], [-1.2, 0.], [-1.6, 1.], [-1.6, -1.]], (len(xy), 1, 1))
         args = (1.94, xy, f, ball, hands)
         clear = solve(*args, off_ball=True)
         trailing = solve(*args, off_ball=True, opponents=behind)
