@@ -1,23 +1,25 @@
 """Venue surroundings: arena bowls, instanced 3D crowd, jumbotron, gym bleachers, and outdoor fencing."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-import glob
 import math
-import os
 
-import bpy
 import numpy as np
 
-from sim2rim.core.paths import ASSETS_DIR, ROOT
 from sim2rim.render.bl_dsl import (
-    ShaderGraph, add_box, animate, box, boxes_mesh, fill_mesh,
-    material, mesh_object, no_emit_sampling, quad, set_ray_visibility, tag_far_bg,
+    add_box,
+    box,
+    boxes_mesh,
+    material,
+    mesh_object,
+    no_emit_sampling,
+    quad,
+    set_ray_visibility,
+    tag_far_bg,
 )
 from sim2rim.render.context import bench_colors
+from sim2rim.render.spectators import CrowdController, crowd_material, load_protos, spawn
 
 _Z = np.array([0.0, 0.0, 1.0])
-_PROTO_DATA_CACHE: dict[str, list[dict]] = {}
 
 
 def stand_frame(nm: str, L: float, W: float):
@@ -217,267 +219,6 @@ class Stand:
             m &= self._seat_mask(S, I, cam_pos, head_margin=1.55)
         S, I, z, d = S[m], I[m], z[m], d[m]
         return self.P(S, d, z), np.full(len(S), _yaw_of(-self.v)), I, S
-
-
-def crowd_material(team_cols, dim: float = 1.0, team_share: float = 0.14):
-    sg = ShaderGraph.new("crowd_people")
-    sg.bsdf.inputs["Roughness"].default_value, sg.bsdf.inputs["Specular IOR Level"].default_value = 0.85, 0.2
-    at, r = sg.node("ShaderNodeAttribute", attribute_name="Col"), sg.node("ShaderNodeObjectInfo").outputs["Random"]
-    r2, r3, r4 = (sg.math("FRACT", sg.math("MULTIPLY", r, k)) for k in (7.31, 13.73, 29.17))
-    hsv = sg.node("ShaderNodeHueSaturation")
-    sg.link(at.outputs["Color"], hsv.inputs["Color"])
-    sg.link(r, hsv.inputs["Hue"])
-    sg.link(sg.math("ADD", sg.math("MULTIPLY", sg.math("POWER", r2, 2.0), 1.0), 0.15), hsv.inputs["Saturation"])
-    sg.link(sg.math("ADD", sg.math("MULTIPLY", sg.math("POWER", r3, 1.6), 0.95), 0.12), hsv.inputs["Value"])
-    c0 = team_cols[0] if team_cols else (0.6, 0.1, 0.1)
-    c1 = team_cols[1] if len(team_cols) > 1 else c0
-    tc = sg.mix_rgba(sg.math("GREATER_THAN", r4, 0.75), (*c0[:3], 1.0), (*c1[:3], 1.0))
-    fan = sg.mix_rgba(sg.math("LESS_THAN", sg.math("FRACT", sg.math("MULTIPLY", r, 3.77)), team_share), hsv.outputs["Color"], tc)
-    out = sg.mix_rgba(at.outputs["Alpha"], at.outputs["Color"], fan)
-    if dim != 1.0:
-        out = sg.mix_rgba(1.0, out, (dim, dim, dim, 1.0), blend_type="MULTIPLY")
-    sg.link(out, sg.bsdf.inputs["Base Color"])
-    return sg.mat
-
-
-def _fit_spectator(vertices, pose: str) -> np.ndarray:
-    v = np.array(vertices, dtype=float)
-    v[:, 2] -= v[:, 2].min()
-    seated = pose.startswith("sit")
-    v *= (1.28 if seated else 1.75) / v[:, 2].max()
-    if seated:
-        x, y, z = v.T.copy()
-        lat = np.abs(y) - 0.095
-        b = np.clip((0.80 - z) / 0.16, 0, 1) * np.clip((x + 0.03) / 0.16, 0, 1) * np.clip(np.abs(y) / 0.10, 0, 1)
-        b = b ** 2 * (3 - 2 * b)
-        for sign in (-1, 1):
-            leg = (y * sign > 0) & (z < 0.62) & (x > 0.10)
-            if leg.any():
-                ang = np.arctan2(lat[leg], x[leg]) - np.arcsin(np.clip(0.145 / np.hypot(x[leg], lat[leg]), 0, 1))
-                side = y * sign > 0
-                turn = np.clip(ang.max(), 0, math.radians(35)) * b[side]
-                v[side, 0] = x[side] * np.cos(turn) + lat[side] * np.sin(turn)
-                v[side, 1] = sign * (0.095 + lat[side] * np.cos(turn) - x[side] * np.sin(turn))
-    return v
-
-
-def _fits_seat(vertices) -> bool:
-    lo = vertices[vertices[:, 2] < 0.62]
-    return float(np.max(np.abs(lo[:, 1]) + 0.035 * np.abs(lo[:, 0]))) * 1.05 + 0.027 < 0.30
-
-
-def _cached_proto_specs(root: str) -> list[dict]:
-    if root not in _PROTO_DATA_CACHE:
-        crowd_dir = os.path.join(ASSETS_DIR, "crowd") if root == ROOT else os.path.join(root, "assets", "crowd")
-        if not os.path.isdir(crowd_dir):
-            crowd_dir = os.path.join(root, "assets", "crowd")
-        specs = []
-        for p in sorted(glob.glob(os.path.join(crowd_dir, "c*.npz"))):
-            d = np.load(p)
-            V, F, C, M, pose = d["V"], d["F"], d["C"], d["M"], str(d["pose"])
-            V = _fit_spectator(V, pose)
-            if pose.startswith("sit") and not _fits_seat(V):
-                continue
-            rgba = np.concatenate([C.reshape(-1, 3) / 255.0, np.repeat(M, 3)[:, None]], 1).astype(np.float32)
-            band = V[(V[:, 2] > 0.62) & (V[:, 2] < 0.91)]
-            specs.append(dict(
-                name="crowd_" + os.path.basename(p)[:-4],
-                V=np.ascontiguousarray(V, np.float32),
-                counts=np.full(len(F), 3, np.int32),
-                lv=F.astype(np.int32).reshape(-1),
-                rgba=rgba.reshape(-1),
-                n_faces=len(F),
-                pose=pose,
-                sole_z=float(V[:, 2].min()),
-                desk_clear=bool(len(band) and np.linalg.norm(band[:, :2], axis=1).max() * 1.05 < 0.45),
-            ))
-        _PROTO_DATA_CACHE[root] = specs
-    return _PROTO_DATA_CACHE[root]
-
-
-def load_protos(root: str, mat) -> dict[str, list]:
-    out = {"sit": [], "stand": []}
-    for sp in _cached_proto_specs(root):
-        me = bpy.data.meshes.new(sp["name"])
-        fill_mesh(me, sp["V"], counts=sp["counts"], loop_verts=sp["lv"])
-        me.color_attributes.new("Col", "BYTE_COLOR", "CORNER").data.foreach_set("color_srgb", sp["rgba"])
-        me.polygons.foreach_set("use_smooth", np.ones(sp["n_faces"], bool))
-        me.materials.append(mat)
-        me["crowd_pose"], me["sole_z"], me["desk_clear"] = sp["pose"], sp["sole_z"], sp["desk_clear"]
-        out["stand" if sp["pose"].startswith("stand") else "sit"].append(me)
-    return out
-
-
-def _gn_crowd_tree(protos: dict[str, list]):
-    """Build or reuse a Geometry Nodes instancer tree for static stand spectators."""
-    all_meshes = list(protos["sit"]) + list(protos["stand"])
-    if not all_meshes or not hasattr(bpy.data, "node_groups") or not hasattr(bpy.data, "collections"):
-        return None, {}
-    if not hasattr(all_meshes[0], "vertices"):
-        return None, {}
-    ng_name = "Sim2RimCrowdInstancer"
-    col_name = "_sim2rim_crowd_protos"
-    id_map = {me.as_pointer(): i for i, me in enumerate(all_meshes)}
-    if (ng := bpy.data.node_groups.get(ng_name)) is not None and bpy.data.collections.get(col_name) is not None:
-        return ng, id_map
-    pcol = bpy.data.collections.new(col_name)
-    for i, me in enumerate(all_meshes):
-        pob = bpy.data.objects.new(f"crowd_proto_{i:03d}", me)
-        pcol.objects.link(pob)
-    ng = bpy.data.node_groups.new(ng_name, "GeometryNodeTree")
-    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    gi, go = ng.nodes.new("NodeGroupInput"), ng.nodes.new("NodeGroupOutput")
-    ci = ng.nodes.new("GeometryNodeCollectionInfo")
-    ci.inputs["Collection"].default_value = pcol
-    ci.inputs["Separate Children"].default_value = True
-    ci.inputs["Reset Children"].default_value = True
-    a_idx = ng.nodes.new("GeometryNodeInputNamedAttribute")
-    a_idx.data_type, a_idx.inputs["Name"].default_value = "INT", "proto_idx"
-    a_rot = ng.nodes.new("GeometryNodeInputNamedAttribute")
-    a_rot.data_type, a_rot.inputs["Name"].default_value = "FLOAT_VECTOR", "inst_rot"
-    a_scl = ng.nodes.new("GeometryNodeInputNamedAttribute")
-    a_scl.data_type, a_scl.inputs["Name"].default_value = "FLOAT_VECTOR", "inst_scale"
-    iop = ng.nodes.new("GeometryNodeInstanceOnPoints")
-    iop.inputs["Pick Instance"].default_value = True
-    ng.links.new(gi.outputs["Geometry"], iop.inputs["Points"])
-    ng.links.new(ci.outputs["Instances"], iop.inputs["Instance"])
-    ng.links.new(a_idx.outputs["Attribute"], iop.inputs["Instance Index"])
-    ng.links.new(a_rot.outputs["Attribute"], iop.inputs["Rotation"])
-    ng.links.new(a_scl.outputs["Attribute"], iop.inputs["Scale"])
-    ng.links.new(iop.outputs["Instances"], go.inputs["Geometry"])
-    return ng, id_map
-
-
-def _spawn_gn_instances(col, protos, pos, yaw, rng, *, kind="sit", stand_frac=0.03, tag="sp",
-                        cast_shadow=False, glossy=False):
-    ng, id_map = _gn_crowd_tree(protos)
-    if ng is None:
-        return None
-    n, seated, standing = len(pos), protos["sit"], protos["stand"]
-    pts = np.empty((n, 3), np.float32)
-    rots = np.zeros((n, 3), np.float32)
-    scales = np.empty((n, 3), np.float32)
-    pidx = np.empty(n, np.int32)
-    previous = None
-    for k in range(n):
-        pool = standing if standing and (kind in ("stand", "coach") or rng.random() < stand_frac) else seated
-        if previous in pool and len(pool) > 1:
-            pool = [mesh for mesh in pool if mesh != previous]
-        me = previous = pool[int(rng.integers(len(pool)))]
-        turn = float(rng.normal(0, 0.12))
-        if me["crowd_pose"].startswith("sit"):
-            turn = float(np.clip(turn, -0.035, 0.035))
-        s = float(rng.uniform(0.94, 1.05))
-        pts[k] = (pos[k, 0], pos[k, 1], pos[k, 2] - me["sole_z"] * s)
-        rots[k, 2] = float(yaw[k] + turn)
-        scales[k] = (s, s, s)
-        pidx[k] = id_map[me.as_pointer()]
-    me = bpy.data.meshes.new(f"{tag}_pts")
-    me.vertices.add(n)
-    me.vertices.foreach_set("co", pts.ravel())
-    me.attributes.new("proto_idx", "INT", "POINT").data.foreach_set("value", pidx)
-    me.attributes.new("inst_rot", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", rots.ravel())
-    me.attributes.new("inst_scale", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", scales.ravel())
-    ob = bpy.data.objects.new(f"{tag}_gn", me)
-    ob["sim2rim_far"] = True
-    set_ray_visibility(ob, shadow=cast_shadow, diffuse=False, glossy=glossy, motion_blur=False, camera_cull=True)
-    col.objects.link(ob)
-    mod = ob.modifiers.new("CrowdInstancer", "NODES")
-    mod.node_group = ng
-    return n
-
-
-@dataclass
-class CrowdController:
-    cuts: list[int] = field(default_factory=list)
-    groups: list = field(default_factory=list)
-    budget: int = 0
-    labels_only: bool = False
-    t: np.ndarray | None = None
-    reactions: np.ndarray | None = None
-    team_mats: list | None = None
-    coach_mat: object = None
-
-    def setup_motion(self, ctx, col, rng, *, n_groups: int = 28, budget: int = 300) -> None:
-        T, fps = ctx.n_frames, float(ctx.cfg["fps"])
-        t, groups = np.arange(T) / fps, []
-        for g in range(n_groups):
-            e = bpy.data.objects.new(f"crowd_grp_{g}", None)
-            col.objects.link(e)
-            f, ph, amp = rng.uniform(0.12, 0.55, 3), rng.uniform(0, 6.28, 3), np.array([0.012, 0.012, 0.0]) * rng.uniform(0.5, 1.6)
-            loc = np.stack([amp[i] * (np.sin(2 * np.pi * f[i] * t + ph[i]) + 0.4 * np.sin(2 * np.pi * 2.7 * f[i] * t + 2 * ph[i]))
-                            for i in range(3)], -1)
-            animate(e, loc=loc, cuts=ctx.cuts)
-            groups.append(e)
-        reactions = np.zeros((2, T))
-        for ev in ctx.cfg.get("events", []):
-            if ev["team"] in (0, 1) and ev["type"] in ("shot_start", "made"):
-                made = ev["type"] == "made"
-                phase = np.clip((t - ev["frame"] / fps) / (1.1 if made else 0.65), 0, 1)
-                reactions[ev["team"]] += (0.14 if made else 0.08) * np.sin(np.pi * phase) ** 2
-        self.cuts, self.groups, self.budget, self.t, self.reactions = ctx.cuts, groups, budget, t, reactions
-
-
-def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
-          lively=False, far=False, cast_shadow=True, glossy=True, crowd: CrowdController | None = None):
-    n = len(pos)
-    if n == 0 or not protos["sit"]:
-        return 0
-    rng, ctrl = np.random.default_rng(int(rng.integers(1 << 30))), (crowd or CrowdController())
-    if far and ctrl.labels_only:
-        if lively and ctrl.groups:
-            ctrl.budget = max(0, ctrl.budget - n)
-        return n
-    seated = [me for me in protos["sit"] if me["desk_clear"]] if tag == "sp_table" else protos["sit"]
-    standing = [me for me in protos["stand"] if me["crowd_pose"] == "stand"] if kind == "coach" else protos["stand"]
-    if (kind == "coach" and not standing) or (tag == "sp_table" and not seated):
-        return 0
-    mat_ov = (ctrl.team_mats[0] if tag in ("sp_bench-1", "sp_bench2-1") and ctrl.team_mats else
-              ctrl.team_mats[-1] if tag in ("sp_bench1", "sp_bench21") and ctrl.team_mats else
-              ctrl.coach_mat if tag.startswith("sp_staff") else None)
-    if far and not lively and mat_ov is None and not tag.startswith(("sp_bench", "sp_staff")):
-        if (gn_n := _spawn_gn_instances(col, protos, pos, yaw, rng, kind=kind, stand_frac=stand_frac,
-                                        tag=tag, cast_shadow=cast_shadow, glossy=glossy)) is not None:
-            return gn_n
-    previous = None
-    for k in range(n):
-        pool = standing if standing and (kind in ("stand", "coach") or rng.random() < stand_frac) else seated
-        if previous in pool and len(pool) > 1:
-            pool = [mesh for mesh in pool if mesh != previous]
-        me = previous = pool[int(rng.integers(len(pool)))]
-        ob = bpy.data.objects.new(f"{tag}_{k}", me)
-        if mat_ov is not None and hasattr(ob, "material_slots") and len(ob.material_slots) > 0:
-            ob.material_slots[0].link, ob.material_slots[0].material = "OBJECT", mat_ov
-        turn = rng.normal(0, 0.12)
-        if me["crowd_pose"].startswith("sit"):
-            turn = np.clip(turn, -0.035, 0.035)
-        s = float(rng.uniform(0.94, 1.05))
-        ob.rotation_euler, ob.scale = (0, 0, float(yaw[k] + turn)), (s, s, s)
-        ob.location = pos[k] - np.array([0.0, 0.0, me["sole_z"] * s])
-        if tag.startswith(("sp_bench", "sp_staff")):
-            ob["ignore_category"] = "coach" if tag.startswith("sp_staff") else "bench_player"
-        if far:
-            ob["sim2rim_far"] = True
-        set_ray_visibility(ob, shadow=cast_shadow, diffuse=(not far), glossy=(glossy if far else None),
-                           motion_blur=False, camera_cull=far)
-        col.objects.link(ob)
-        if lively and ctrl.groups and ctrl.budget > 0:
-            ctrl.budget -= 1
-            ob.parent = ctrl.groups[int(rng.integers(len(ctrl.groups)))]
-            rock = None
-            if not far and tag != "sp_table" and rng.random() < 0.05:
-                f, ph = rng.uniform(0.08, 0.3), rng.uniform(0, 6.28)
-                rock = 0.07 * np.clip(np.sin(2 * np.pi * f * ctrl.t + ph) * 1.5, -1, 1)
-            if tag.startswith(("sp_bench", "sp_staff", "sp_cs")) and ctrl.reactions is not None:
-                rx = ctrl.reactions.max(axis=0) * 0.6 if tag.startswith("sp_cs") else ctrl.reactions[int(pos[k, 0] >= 0)]
-                if rx.any():
-                    resp = np.interp(ctrl.t - (0.10 + 0.25 * abs(math.sin(float(pos[k, 0]) * 13.7))), ctrl.t, rx, left=0)
-                    rock = resp if rock is None else rock + resp
-            if rock is not None:
-                ob.rotation_mode = "XYZ"
-                animate(ob, extra={("rotation_euler", 1): rock}, cuts=ctrl.cuts)
-    return n
 
 
 def occupancy(S, I, fill: float, rng, scale: float = 6.0):
