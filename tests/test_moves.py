@@ -52,6 +52,16 @@ class MoveTests(unittest.TestCase):
         self.assertGreater(abs(g.ball[e["tick"], 1]-g.ball[g.t, 1]), 8.)
         self.assertEqual(g.handler, e["target"])
 
+    def test_horns_cut_preserves_facing_at_both_catches(self):
+        from rim.rules import simulate
+        r = simulate("horns_split", 1, duration=6., outcomes=["make_layup"])
+        speed = np.linalg.norm(np.diff(r.joints, axis=0), axis=-1)*HZ
+        for event in r.events:
+            if event["type"] == "catch" and event["tick"] < 300:
+                tick = event["tick"]
+                self.assertLess(speed[tick-1, [0, 6]].max(), 13.)
+        self.assertLess(speed[:, [0, 6]].max(), 20.)
+
     def test_backdoor_and_switch(self):
         g = self.move("backdoor_cut")
         e = next(e for e in g.events if e["type"] == "backdoor_cut")
