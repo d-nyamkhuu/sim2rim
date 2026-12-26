@@ -9,6 +9,7 @@ from functools import lru_cache
 import numpy as np
 
 from .timeline import J
+from .physics import RADIUS
 
 UP = np.array((0.0, 0.0, 1.0))
 FORWARD = np.array((1.0, 0.0, 0.0))
@@ -91,7 +92,7 @@ class Surface:
         return np.concatenate(self.rows).astype("f")
 
 
-def skin(joints, actor, build=True):
+def skin(joints, actor, build=True, *, ball=None):
     m = Surface(build)
 
     def j(name):
@@ -322,10 +323,30 @@ def skin(joints, actor, build=True):
         wrist, hand = point("wrist"), point("hand")
         normal = unit(hand - wrist, bc)
         x, y = axes(normal, end[0])
+        # The hand landmark is a surface contact. Orient the palm toward a
+        # nearby ball, fading toward the natural handed curl on release.
+        first_hand_row = len(m.rows)
+        grip = 0.0
+        if ball is not None:
+            delta = ball - hand
+            t = np.clip(1.0 - (np.linalg.norm(delta) - RADIUS) / 0.13, 0.0, 1.0)
+            grip = t * t * (3.0 - 2.0 * t)
+            if grip:
+                angle = grip * np.arctan2(sign * (delta @ x), sign * (delta @ y))
+                x, y = (
+                    np.cos(angle) * x - np.sin(angle) * y,
+                    np.cos(angle) * y + np.sin(angle) * x,
+                )
         x, y = x * size, y * size
+        palm = sign * y
         m.loft(
             [
-                (wrist + (hand - wrist) * t, x * a, y * b, "skin")
+                (
+                    wrist + (hand - wrist) * t - grip * palm * b * np.clip(t, 0.0, 1.0),
+                    x * a,
+                    y * b,
+                    "skin",
+                )
                 for t, a, b in [
                     (-0.08, 0.028, 0.029),
                     (0.3, 0.032, 0.024),
@@ -336,12 +357,15 @@ def skin(joints, actor, build=True):
         )
         for finger in range(4):
             lateral = (finger - 1.5) * 0.021
-            base = hand + x * lateral
-            tip = (0.085 - 0.010 * abs(finger - 1)) * normal * size
+            base = hand + x * lateral - 0.017 * grip * palm
+            tip = (0.085 - 0.010 * abs(finger - 2)) * normal * size
             m.loft(
                 [
                     (
-                        base + t * tip + x * lateral * t * 0.21 + y * 0.021 * t**2,
+                        base
+                        + t * tip
+                        + x * lateral * t * 0.21
+                        + palm * (0.021 + 0.014 * grip) * t**2,
                         x * r,
                         y * r,
                         "skin",
@@ -351,12 +375,20 @@ def skin(joints, actor, build=True):
                 8,
             )
         m.oval(
-            0.36 * wrist + 0.64 * hand + 0.043 * x,
+            0.36 * wrist + 0.64 * hand + 0.043 * x - 0.010 * grip * palm,
             0.017 * x,
             0.017 * y,
             0.044 * normal * size,
             "skin",
         )
+        if grip:
+            # Keep fingertips on the leather even at steep wrist angles.
+            for row in m.rows[first_hand_row:]:
+                radial = row - ball
+                radii = np.linalg.norm(radial, axis=-1, keepdims=True)
+                row += radial * np.maximum(
+                    0.0, (RADIUS + 0.0005) / np.maximum(radii, 1e-7) - 1.0
+                )
         heel, toe = point("heel"), point("toe")
         travel = unit(toe - heel, front)
         vertical, negative_left = axes(travel, UP)

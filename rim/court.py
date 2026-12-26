@@ -187,6 +187,7 @@ def build(dimensions):
     batch.arc(0, 0, 1.7, 0.035, 0.003, ink)
     batch.arc(0, 0, 0.67, 1.34, 0.004, paint)
     batch.arc(0, 0, 1.25, 0.055, 0.005, white)
+    surrounds = []
     for s in (-1, 1):
         x = abs(rim[0]) * s
         h = rim[2]
@@ -289,16 +290,17 @@ def build(dimensions):
                     ]
                 )
         tube("Net", paths, 0.0038, net)
+        stands = Batch()
         # Dark, tiered seating outside a strip of luminous floor-level panels.
-        batch.box(0, s * 10.6, 0.52, 38, 0.36, 1.05, dark)
-        batch.box(0, s * 10.4, 0.965, 38, 0.03, 0.037, strip)
-        batch.box(0, s * 10.4, 0.22, 38, 0.03, 0.022, copper)
+        stands.box(0, s * 10.6, 0.52, 38, 0.36, 1.05, dark)
+        stands.box(0, s * 10.4, 0.965, 38, 0.03, 0.037, strip)
+        stands.box(0, s * 10.4, 0.22, 38, 0.03, 0.022, copper)
         for j in range(-9, 10):
-            batch.box(
+            stands.box(
                 j * 2, s * 10.396, 0.6, 1.94, 0.024, 0.60, blue if j % 4 else paint
             )
             for k in (-1, 0, 1):
-                batch.box(
+                stands.box(
                     j * 2 + 0.18 * k,
                     s * 10.37,
                     0.61,
@@ -310,10 +312,10 @@ def build(dimensions):
         for row in range(12):
             y = s * (11.3 + 0.76 * row)
             z = 0.6 + 0.46 * row
-            batch.box(0, y, z / 2, 40, 0.78, z, dark)
+            stands.box(0, y, z / 2, 40, 0.78, z, dark)
             for j in range(-30, 31):
                 if j % 10:
-                    batch.box(
+                    stands.box(
                         0.625 * j,
                         y,
                         z + 0.38,
@@ -322,10 +324,13 @@ def build(dimensions):
                         0.66,
                         blue if (j + row) % 6 else paint,
                     )
-                    batch.box(
+                    stands.box(
                         0.625 * j, y - s * 0.20, z + 0.18, 0.52, 0.39, 0.12, floor
                     )
-        batch.box(s * 23, 0, 4, 0.2, 23, 8, dark)
+        surrounds.append((stands.finish(), np.array((0.0, s, 0.0))))
+        wall = Batch()
+        wall.box(s * 23, 0, 4, 0.2, 23, 8, dark)
+        surrounds.append((wall.finish(), np.array((s, 0.0, 0.0))))
     batch.finish()
     for x, y, z, power, w in [
         (-8, -4, 10, 1500, 7),
@@ -341,3 +346,4 @@ def build(dimensions):
         light = link("Arena softbox", data)
         light.location = (x, y, z)
         light.rotation_euler = Vector((0, -y, -z)).to_track_quat("-Z", "Y").to_euler()
+    return surrounds

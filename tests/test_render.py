@@ -54,3 +54,36 @@ class SkinTests(unittest.TestCase):
         for name in ("head_top", "l_eye", "r_eye", "nose", "l_ear", "r_ear"):
             delta = mesh.vertices() - mesh.landmarks[J[name]]
             self.assertLess(np.linalg.norm(delta, axis=1).min(), 0.031)
+
+    def test_ball_contact_wraps_the_hand(self):
+        hand = self.pose[J["l_hand"]]
+        ball = hand + np.array([0.0, -0.12, 0.0])
+        model = skin(self.pose, self.actor, ball=ball)
+        neutral = skin(self.pose, self.actor)
+        changed = np.any(neutral.vertices() != model.vertices(), axis=1)
+        self.assertGreater(changed.sum(), 50)
+        self.assertTrue(
+            (np.linalg.norm(model.vertices()[changed] - ball, axis=1) >= 0.12).all()
+        )
+        np.testing.assert_array_equal(model.landmarks[J["l_hand"]], hand)
+
+    def test_backspin_freezes_in_contact_and_restarts_at_cut(self):
+        from rim.render import ball_rotations
+        from rim.timeline import Replay
+
+        replay = Replay(
+            np.tile(self.pose, (4, 1, 1, 1)),
+            np.array(
+                [[0.0, 0.0, 1.0], [1.0, 0.0, 2.0], [2.0, 0.0, 3.0], [3.0, 0.0, 4.0]]
+            ),
+            np.array([0, -1, -1, -1]),
+            np.zeros((4, 1, 2), bool),
+            np.array([[[1, 0]], [[0, 0]], [[0, 0]], [[0, 0]]], bool),
+            [],
+            [dict(self.actor, role="handler")],
+            dict(scenario="layup", seed=1, cuts=[3]),
+        )
+        matrices = ball_rotations(replay)
+        np.testing.assert_array_equal(matrices[0], matrices[1])
+        self.assertLess(matrices[2, 0, 2], 0.0)
+        np.testing.assert_array_equal(matrices[3], np.eye(3))
