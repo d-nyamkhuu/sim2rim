@@ -43,3 +43,28 @@ class CourtTests(unittest.TestCase):
         self.assertAlmostEqual(COURTS["fiba"].restricted, 1.25)
         self.assertAlmostEqual(COURTS["wnba"].ball_radius, .1155)
         self.assertAlmostEqual(COURTS["nba"].ball_radius, .1194)
+
+    def test_recording_uses_same_board_and_ball_as_bridge(self):
+        import tempfile
+        import numpy as np
+        from pathlib import Path
+        from rim.timeline import Replay
+        from sim2rim.bridge import simulate, sample
+
+        with tempfile.TemporaryDirectory() as directory:
+            options = dict(duration=2.8, fps=24, seed=3, court="wnba",
+                           start="running_bank", cache_dir=directory)
+            simulate(**options, environment="gym", board_shape="fan")
+            simulate(**options, environment="arena", board_shape="rect")
+            recordings = [Replay.load(p) for p in Path(directory).rglob("*.npz")]
+            self.assertEqual(len(recordings), 2)
+            for recording in recordings:
+                league = sample(recording, 24)["court"]
+                env = recording.meta["environment"]
+                self.assertEqual(league.board_shape, "fan" if env == "gym" else "rect")
+                self.assertEqual(recording.meta["ball_radius"], league.ball_radius)
+                bounce = next(e for e in recording.events if e["type"] == "bounce")
+                self.assertAlmostEqual(bounce["position"][2], league.ball_radius)
+                bank = next(e for e in recording.events if e["type"] == "board_hit")
+                np.testing.assert_allclose(abs(bank["position"][0]),
+                                           league.backboard_x(1)-league.ball_radius)

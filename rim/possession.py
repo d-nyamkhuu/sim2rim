@@ -2,7 +2,8 @@
 from dataclasses import dataclass
 import numpy as np
 
-from .physics import GRAVITY, RADIUS, aim, bounce_aim, flight, shot as simulate_shot
+from .dimensions import court_for
+from .physics import GRAVITY, aim, bounce_aim, flight, shot as simulate_shot
 from .routes import curve, right, unit
 from .timeline import HZ
 
@@ -17,6 +18,7 @@ class Ball:
 
 
 def propose(req, choice, tracks, compact=0.):
+    court = court_for(req.get("court", "nba"), req.get("board_shape", "rect"), req.get("environment"))
     t = np.arange(req["ticks"])
     n = len(t)
     timing = choice["times"]
@@ -40,14 +42,14 @@ def propose(req, choice, tracks, compact=0.):
         return np.r_[xy, req["actors"][i]["height"]*height + actor.jump[k]]
 
     def connect(kind, actor, a, b, destination, bounce=False):
-        solve_v = bounce_aim if bounce else aim
-        velocity = solve_v(ball[a], destination, b-a)
+        velocity = (bounce_aim(ball[a], destination, b-a, court=court) if bounce
+                    else aim(ball[a], destination, b-a))
         shot = kind == "release"
         if np.linalg.norm(velocity) > (24 if kind == "pass" else 16):
             raise ValueError(f"Excessive {kind} speed")
         end = n-1 if shot else b
-        trace = (simulate_shot(ball[a], velocity, max(end, b+18)-a, req["rim"])
-                 if shot else flight(ball[a], velocity, b-a))
+        trace = (simulate_shot(ball[a], velocity, max(end, b+18)-a, req["rim"], court=court)
+                 if shot else flight(ball[a], velocity, b-a, court=court))
         if shot and not any(e["type"] == "score" for e in trace.events):
             raise ValueError("Requested clean shot missed")
         if not shot and np.linalg.norm(trace.positions[-1]-destination) > 1e-6:
@@ -127,8 +129,8 @@ def propose(req, choice, tracks, compact=0.):
             # Keep aiming at the next hand control even when the clip ends
             # while the ball is detached and the receiver is still running.
             target[:2] += (last + 55 - b) * stride
-            v = bounce_aim(ball[last], target, 55)
-            trace = flight(ball[last], v, n-last-1)
+            v = bounce_aim(ball[last], target, 55, court=court)
+            trace = flight(ball[last], v, n-last-1, court=court)
             events.append(dict(type="dribble", tick=last, actor=0, velocity=v.tolist()))
             for e in trace.events:
                 if e["tick"] <= 55:
@@ -162,4 +164,4 @@ def propose(req, choice, tracks, compact=0.):
         ball[begin[0][0]:release] = curve(t[begin[0][0]:release], begin + [
             (set_tick, grip(0, set_tick, .4, .13, .90), [0., 0., 3.]),
             (release, ball[release], .7*v)])
-    return Ball(ball, owner, hands, ball[:, None, None] + RADIUS*targets, events)
+    return Ball(ball, owner, hands, ball[:, None, None] + court.ball_radius*targets, events)

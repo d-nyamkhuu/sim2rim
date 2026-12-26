@@ -4,7 +4,6 @@ import numpy as np
 
 from .body import solve
 from .gait import blur, runs
-from .physics import RADIUS
 from .timeline import HZ, J
 
 
@@ -97,7 +96,7 @@ def out_bounce(events, court):
     for event in events:
         if event["type"] == "bounce":
             x, y, z = event["position"]
-            if abs(z - RADIUS) < 1e-5 and out_of_bounds([x, y], court):
+            if abs(z - court.ball_radius) < .001 and out_of_bounds([x, y], court):
                 return event["tick"]
 
 

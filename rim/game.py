@@ -10,7 +10,7 @@ import numpy as np
 
 from . import physics
 from .body import solve
-from .dimensions import COURTS
+from .dimensions import COURTS, court_for
 from .gait import blur, runs
 from .play import plan, request
 from .possession import propose
@@ -26,7 +26,7 @@ def _ease(t):
     return t*t*(3.-2.*t)
 
 
-def _roll_grip(ball, active, targets):
+def _roll_grip(ball, active, targets, radius=physics.RADIUS):
     """Turn the supporting palm around the sphere without changing ball flight.
 
     Switching between a two-hand catch and the top of a dribble can instantly
@@ -42,14 +42,15 @@ def _roll_grip(ball, active, targets):
                 a = max(0, min(change-5, len(radial)-13))
                 b = min(len(radial)-1, a+12)
                 u = _ease(np.linspace(0., 1., b-a+1))[:, None]
-                radial[a:b+1] = physics.RADIUS*unit((1.-u)*radial[a] + u*radial[b])
+                radial[a:b+1] = radius*unit((1.-u)*radial[a] + u*radial[b])
     return ball[:, None] + offsets
 
 
 class Game:
     """Mutable planning window, published as a single sampled Replay."""
 
-    def __init__(self, scenario, seed, duration, pace, hand, defense, court, *, warmup=0.):
+    def __init__(self, scenario, seed, duration, pace, hand, defense, court, *, warmup=0.,
+                 board_shape="rect", environment=None):
         if not np.isfinite(warmup) or warmup < 0:
             raise ValueError('Expected finite nonnegative warmup seconds')
         self.preroll = round(warmup*HZ)
@@ -69,12 +70,12 @@ class Game:
         if defense not in DEFENSES or court not in COURTS:
             raise ValueError("Unknown coverage or court")
         self.end = max(0, round(duration*HZ)-1)
-        self.seed, self.pace, self.court = seed, pace, COURTS[court]
+        self.seed, self.pace, self.court = seed, pace, court_for(court, board_shape, environment)
         self.side = 1 if hand == "right" else -1
         self.primary = int(self.side > 0)
         self.handler = self.possession = self.drives = self.passes = 0
         self.previous = -1
-        self.reset_clock = 30. if court == 'ncaa' else 24.
+        self.reset_clock = self.court.shot_clock
         self.game_clock = {"nba": 720., "ncaa": 1200.}.get(court, 600.)
         self.shot_clock = self.reset_clock
         self.score = [0, 0]
@@ -83,7 +84,8 @@ class Game:
         self.moves = rng(seed, "ball_handling")
         self.meta = dict(scenario=scenario, source="game", seed=seed, court=court,
                          rim=list(self.court.rim), defense=defense, hand=hand, pace=requested_pace,
-                         effective_pace=pace, warmup_ticks=self.preroll)
+                         effective_pace=pace, warmup_ticks=self.preroll, board_shape=board_shape,
+                         environment=environment, ball_radius=self.court.ball_radius)
         self.style = rng(seed, "strides").uniform([0., .95], [1., 1.06], (13, 2))
         n = self.end + 1 + 20*HZ  # finish the last planned action before cropping
         self.ball = np.zeros((n, 3))
@@ -105,7 +107,7 @@ class Game:
         req["pace"] = rate
         req["windows"] = {name: [round(t/rate) for t in bounds]
                           for name, bounds in req["windows"].items()}
-        req["rim"] = self.meta["rim"]
+        req.update({k: self.meta[k] for k in ("rim", "court", "board_shape", "environment")})
         result = plan(req)
         choices = result.meta["attempts"]
         best = next(x for x in choices if x.get("committed"))
@@ -252,11 +254,11 @@ class Game:
                            hand="right" if self.primary else "left")
                 crossover = False
             target = self.grip(actor, end, .36, .24, .56)
-            v = physics.bounce_aim(self.ball[send], target, end-send)
-            self._trace(physics.flight(self.ball[send], v, end-send), send, end)
+            v = physics.bounce_aim(self.ball[send], target, end-send, court=self.court)
+            self._trace(physics.flight(self.ball[send], v, end-send, court=self.court), send, end)
             self.owner[start:end+1] = actor
             self.hands[end, actor, self.primary] = True
-            self.targets[end, actor, self.primary] = target+[0., 0., physics.RADIUS]
+            self.targets[end, actor, self.primary] = target+[0., 0., self.court.ball_radius]
             self.event("dribble", tick=send, velocity=v.tolist())
             self.event("receive", tick=end)
         self.drives += 1
@@ -270,7 +272,7 @@ class Game:
         pocket += (1.-_ease(u[:, None])) * (self.ball[start]-self.grip(actor, start, .34, .27, .55))
         self.ball[ticks] = pocket
         self.hands[ticks, actor, self.primary] = True
-        self.targets[ticks, actor, self.primary] = pocket + [0., 0., physics.RADIUS]
+        self.targets[ticks, actor, self.primary] = pocket + [0., 0., self.court.ball_radius]
 
     def _interception(self, send, end, trace):
         """First defender with forward reach after the pass leaves the hand."""
@@ -313,8 +315,9 @@ class Game:
             self.advance(end, origin, "pass", paused=inbound, target=target)
         target_point = self.grip(target, end, .48, 0., .71)
         launch = self.ball[send]
-        v = (physics.bounce_aim if bounce else physics.aim)(launch, target_point, end-send)
-        trace = physics.flight(launch, v, end-send)
+        v = (physics.bounce_aim(launch, target_point, end-send, court=self.court)
+             if bounce else physics.aim(launch, target_point, end-send))
+        trace = physics.flight(launch, v, end-send, court=self.court)
         steal = self._interception(send, end, trace) if contested else None
         if contested:
             if steal:
@@ -431,7 +434,7 @@ class Game:
         self.hands[release-9:release+1, actor, 1-self.primary] = False
         finish = slice(release-14, release+1)
         down = np.c_[-.53*self.floor.facing[finish, actor], -np.ones(15)]
-        self.targets[finish, actor, self.primary] = self.ball[finish]+physics.RADIUS*unit(down)
+        self.targets[finish, actor, self.primary] = self.ball[finish]+self.court.ball_radius*unit(down)
         launch = self.ball[release]
         length = distance(launch[:2], hoop[:2])
         rise = max(.1, hoop[2]-launch[2])
@@ -454,7 +457,7 @@ class Game:
                 aim[:2] += self.aims.normal(0., .018, 2)
             v = physics.aim(launch, aim, hang + attempt*2)
             try:
-                arc = physics.shot(launch, v, 6*HZ, hoop)
+                arc = physics.shot(launch, v, 6*HZ, hoop, court=self.court)
             except ValueError as error:
                 if "Too many repeated contacts" not in str(error):
                     raise
@@ -478,7 +481,7 @@ class Game:
         shooter = self.handler
         hoop = self.rim()
         self.owner[release] = -1
-        trace = physics.shot(self.ball[release], velocity, 6*HZ, hoop)
+        trace = physics.shot(self.ball[release], velocity, 6*HZ, hoop, court=self.court)
         score = next((e for e in trace.events if e["type"] == "score"), None)
         if make is not None and (score is not None) != make:
             raise Infeasible("Shot failed to realize the requested result")
@@ -563,7 +566,7 @@ class Game:
             rim_contact = any(e["type"] == "rim_hit" and e["tick"] <= self.t-release
                               for e in trace.events)
             if catch%2 == shooter%2 and rim_contact:
-                self.shot_clock = 20. if self.meta["court"] == "ncaa" else 14.
+                self.shot_clock = self.court.offensive_rebound_clock(self.xy[catch, 0] * hoop[0] >= 0.)
                 self.passes = self.drives = 0
 
     def play(self, opening=None):
@@ -625,8 +628,8 @@ class Game:
             palms = self.targets[:context, i]
             radial = right(face)[:, None]*np.array([-1., 1.])[None, :, None]-.58*face[:, None]
             support = unit(np.concatenate((radial, np.full((*radial.shape[:2], 1), -.25)), axis=2))
-            targets = np.where(np.isnan(palms), ball[:, None]+physics.RADIUS*support, palms)
-            targets = _roll_grip(ball, self.hands[:context, i], targets)
+            targets = np.where(np.isnan(palms), ball[:, None]+self.court.ball_radius*support, palms)
+            targets = _roll_grip(ball, self.hands[:context, i], targets, self.court.ball_radius)
             look = ball.copy()
             for e in events:
                 if e["actor"] == i and e["type"] == "release":
@@ -680,13 +683,15 @@ def _reverse_end(replay):
 
 
 def simulate(scenario="layup", seed=1, duration=6., *, pace=1., hand="right",
-             defense="man", court="nba", opening=None, warmup=0., attack_sign=1):
+             defense="man", court="nba", opening=None, warmup=0., attack_sign=1,
+             board_shape="rect", environment=None):
     """Run at 120 Hz. Attack sign is team zero's offensive end in court X."""
     if attack_sign is None:
         attack_sign = int(rng(seed, "orientation").choice([-1, 1]))
     if attack_sign not in (-1, 1):
         raise ValueError("Attack sign must be +1 or -1")
-    game = Game(scenario, seed, duration, pace, hand, defense, court, warmup=warmup)
+    game = Game(scenario, seed, duration, pace, hand, defense, court, warmup=warmup,
+                board_shape=board_shape, environment=environment)
     replay = game.play(opening)
     replay.meta["attack_sign"] = int(attack_sign)
     if attack_sign < 0:
@@ -705,6 +710,8 @@ def main():
     parser.add_argument("--hand", choices=["left", "right", "random"], default="right")
     parser.add_argument("--court", choices=(*COURTS, "pro"), default="nba")
     parser.add_argument("--defense", choices=(*DEFENSES, "zone"), default="man")
+    parser.add_argument("--board-shape", choices=("rect", "fan"), default="rect")
+    parser.add_argument("--environment", choices=("arena", "gym", "practice", "outdoor"))
     parser.add_argument("--out", type=Path, required=True)
     options = vars(parser.parse_args())
     out = options.pop("out")

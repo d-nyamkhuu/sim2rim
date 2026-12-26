@@ -183,20 +183,20 @@ def _steal(g, reason):
     if reason == "steal_dribble":
         from .physics import bounce_aim
 
-        v = bounce_aim(g.ball[send], target, 33)
+        v = bounce_aim(g.ball[send], target, 33, court=g.court)
         g.event("dribble", actor, send, velocity=v.tolist())
         g.owner[send : g.t] = actor
     else:
         g.owner[send : g.t] = -1
         v = aim(g.ball[send], target, 33)
         g.event("pass", actor, send, target=mate, kind="chest", velocity=v.tolist())
-    g._trace(flight(g.ball[send], v, 33), send, g.t)
+    g._trace(flight(g.ball[send], v, 33, court=g.court), send, g.t)
     if reason == "deflection":
         touch = g.t
         g.hands[touch, defender, g.primary] = True
         g.advance(touch + 47, g.xy[actor], "pass", target=mate)
         v = aim(target, g.grip(mate, g.t), 47)
-        g._trace(flight(target, v, 47), touch, g.t)
+        g._trace(flight(target, v, 47, court=g.court), touch, g.t)
         g.event("tip", defender, touch, velocity=v.tolist(), outcome=reason)
         g.give(mate)
     else:
@@ -214,7 +214,7 @@ def _bad_pass(g):
     actor = g.handler
     team = actor % 2
     aim_at = np.array(
-        [g.xy[actor, 0], np.copysign(g.court.width / 2 + 0.8, g.xy[actor, 1]), 0.12]
+        [g.xy[actor, 0], np.copysign(g.court.width / 2 + 0.8, g.xy[actor, 1]), g.court.ball_radius]
     )
     mate = int(next(j for j in sides(actor)[0] if j != actor))
     start = g.t
@@ -224,7 +224,7 @@ def _bad_pass(g):
     launch = g.t
     v = aim(g.ball[launch], aim_at, 89)
     g.event("pass", kind="chest", target=mate, velocity=v.tolist())
-    trace = flight(g.ball[launch], v, 114)
+    trace = flight(g.ball[launch], v, 114, court=g.court)
     out = official.out_bounce(trace.events, g.court)
     if out is None:
         raise Infeasible("Unresolved boundary pass")

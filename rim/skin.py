@@ -92,7 +92,7 @@ class Surface:
         return np.concatenate(self.rows).astype("f")
 
 
-def skin(joints, actor, build=True, *, ball=None):
+def skin(joints, actor, build=True, *, ball=None, ball_radius=RADIUS):
     m = Surface(build)
 
     def j(name):
@@ -330,7 +330,7 @@ def skin(joints, actor, build=True, *, ball=None):
         grip = 0.0
         if ball is not None:
             delta = ball - hand
-            t = np.clip(1.0 - (np.linalg.norm(delta) - RADIUS) / 0.13, 0.0, 1.0)
+            t = np.clip(1.0 - (np.linalg.norm(delta) - ball_radius) / 0.13, 0.0, 1.0)
             grip = t * t * (3.0 - 2.0 * t)
             if grip:
                 angle = grip * np.arctan2(sign * (delta @ x), sign * (delta @ y))
@@ -388,7 +388,7 @@ def skin(joints, actor, build=True, *, ball=None):
                 radial = row - ball
                 radii = np.linalg.norm(radial, axis=-1, keepdims=True)
                 row += radial * np.maximum(
-                    0.0, (RADIUS + 0.0005) / np.maximum(radii, 1e-7) - 1.0
+                    0.0, (ball_radius + 0.00065) / np.maximum(radii, 1e-7) - 1.0
                 )
         heel, toe = point("heel"), point("toe")
         travel = unit(toe - heel, front)

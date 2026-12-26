@@ -713,6 +713,7 @@ def _record(options, required, cache_dir, fps):
     sources = [
         Path(__file__),
         Path(__file__).parent / "sim/events.py",
+        Path(__file__).parent / "core/court.py",
         *Path(rules.__file__).parent.glob("*.py"),
     ]
     key = stage_key(
@@ -870,6 +871,8 @@ def simulate(
         "seed": seed,
         "duration": duration,
         "court": court,
+        "board_shape": board_shape,
+        "environment": environment,
         "defense": defense,
         "pace": pace,
         "hand": hand,
@@ -954,7 +957,7 @@ def _roster(result, teams, n_refs):
                 event[key] = None
 
 
-def sample(replay, fps, board_shape="rect", *, required_event=None):
+def sample(replay, fps, board_shape=None, *, required_event=None):
     """Adapt a native rim.game or rim.rules recording without mutating it."""
     if replay.meta.get("source") != "game":
         raise ValueError("Expected a native full-court game replay")
@@ -962,7 +965,7 @@ def sample(replay, fps, board_shape="rect", *, required_event=None):
     meta.setdefault("start", meta["scenario"])
     meta.setdefault("cuts", [])
     seed = meta.get("requested_seed", meta["seed"])
-    court_spec = get_court(meta["court"], board_shape)
+    court_spec = get_court(meta["court"], board_shape or meta.get("board_shape", "rect"))
     replay = replace(replay, meta=meta)
     meta["defense"] = {"zone_offense": "zone_23", "fullcourt_press": "press"}.get(
         meta["start"], meta["defense"]

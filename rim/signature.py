@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .physics import GRAVITY, RADIUS, aim, bounce_aim, flight, shot
+from .physics import GRAVITY, NBA, aim, bounce_aim, flight, shot
 from .routes import curve, right, unit
 from .rules import Infeasible, MOVES
 from .strategy import sides
@@ -17,15 +17,15 @@ _DEFAULT = {
 }
 
 
-def bank_velocity(start, rim):
+def bank_velocity(start, rim, court=NBA):
     """Aim via the glass. Account for different tangential and normal losses."""
-    dx = rim[0] + np.copysign(.381-RADIUS, rim[0]) - start[0]
-    ratio = (.381-RADIUS)/(.76*abs(dx))
+    dx = rim[0] + np.copysign(court.setback-court.ball_radius, rim[0]) - start[0]
+    ratio = (court.setback-court.ball_radius)/(.76*abs(dx))
     for seconds in np.arange(.43, .98, .025):
         vy = (rim[1]-start[1])/(seconds*(1+.95*ratio))
         vz = ((rim[2]-start[2]) + GRAVITY*seconds**2*(1+1.9*ratio+ratio**2)/2)
         v = np.array([dx/seconds, vy, vz/(seconds*(1+.95*ratio))])
-        path = shot(start, v, 188, rim)
+        path = shot(start, v, 188, rim, court=court)
         types = [e["type"] for e in path.events]
         if types[:2] == ["board_hit", "score"]:
             return v
@@ -116,8 +116,8 @@ def _move(game, move, destination, side):
         contact = xy[stop] + .32*(2*end_hand-1)*right(facing[stop])
         contact += (-.23 if switch else .33)*facing[stop]
         point, target = np.r_[launch, 1.02], np.r_[contact, 1.07]
-        velocity = bounce_aim(point, target, stop-k)
-        ball = flight(point, velocity, stop-k)
+        velocity = bounce_aim(point, target, stop-k, court=game.court)
+        ball = flight(point, velocity, stop-k, court=game.court)
         game.ball[a+start:a+k] = curve(t[start:k], [
             (start, game.ball[a+start], [0., 0., 1.]), (k, point, velocity)])
         game.ball[a+k:a+stop+1] = ball.positions
@@ -188,7 +188,7 @@ def _transfer(game, outcome):
     launch = game.ball[send]
     if putback:
         v = aim(launch, rim-np.r_[.25*f, 0.], 103)
-        path = shot(launch, v, 205, rim)
+        path = shot(launch, v, 205, rim, court=game.court)
         hit = next((e["tick"] for e in path.events if e["type"] == "rim_hit"), None)
         if not hit:
             raise Infeasible("First attempt did not draw iron")
@@ -200,7 +200,7 @@ def _transfer(game, outcome):
     else:
         catch = max(94, round(HZ*np.linalg.norm(launch[:2]-rim[:2])/7.5))
         v = aim(launch, rim-np.r_[.49*f, .25], catch)
-        path = flight(launch, v, catch)
+        path = flight(launch, v, catch, court=game.court)
         game.event("pass", target=target, velocity=v.tolist(), kind="lob")
     contact = path.positions[catch]
     receive = send+catch
@@ -224,14 +224,14 @@ def _transfer(game, outcome):
     game.give(target)
     game.event("catch", kind="offensive" if putback else "lob")
     if putback:
-        game.shot_clock = 14.
+        game.shot_clock = game.court.shot_clock_reset
         game.drives = game.passes = 0
         game.event("rebound", kind="offensive", offensive=True)
     game.advance(release, center, "shoot")
     level = (rim[2]+.21-game.floor.jump[release, target])/actor_height if not putback else 1.055
     game.carry(receive, .35, 0., level, one=True)
     game.targets[receive:release+1, target, game.primary] = (
-        game.ball[receive:release+1] - RADIUS*np.r_[f*.6, .8])
+        game.ball[receive:release+1] - game.court.ball_radius*np.r_[f*.6, .8])
     return "putback" if putback else "alley_oop"
 
 
@@ -285,7 +285,7 @@ def _finish(game, move, outcome):
     contest = None
     if outcome == "block":
         launch = game.grip(actor, release, .35, .15, 1.04)
-        v = _arc(launch, rim, kind, True)
+        v = _arc(launch, rim, kind, True, court=game.court)
         contest = _plan_block(game, launch, v, release, f)
     game.event("gather", actor, begin)
     game.advance(takeoff, plant, "shoot")
@@ -298,7 +298,7 @@ def _finish(game, move, outcome):
     game.hands[release-13:release+1, actor, 1-game.primary] = False
     offset = unit(np.r_[-.53*release_facing, -1.])
     game.targets[release-17:release+1, actor, game.primary] = (
-        game.ball[release-17:release+1] + RADIUS*offset)
+        game.ball[release-17:release+1] + game.court.ball_radius*offset)
     return kind, contest
 
 
@@ -307,7 +307,7 @@ def _plan_block(game, launch, velocity, release, f):
     defense = sides(game.handler)[1]
     opponent = int(defense[np.linalg.norm(game.xy[defense]-launch[:2], axis=1).argmin()])
     touch = release+9
-    intercept = flight(launch, velocity, touch-release).positions[-1]
+    intercept = flight(launch, velocity, touch-release, court=game.court).positions[-1]
     guard = intercept[:2]+.44*f
     h = game.actors[opponent]["height"]
     elevation = max(.27, intercept[2]-h*1.05)
@@ -329,26 +329,26 @@ def _block(game, velocity, contest):
     """Swat the rising ball, then collect the deflection."""
     opponent, touch, guard, f = contest
     actor, release = game.handler, game.t
-    initial = flight(game.ball[release], velocity, touch-release)
+    initial = flight(game.ball[release], velocity, touch-release, court=game.court)
     intercept = initial.positions[-1]
     game.event("release", actor, release, velocity=velocity.tolist(), kind="jumper")
     game.advance(touch, game.xy[actor], "shoot")
     game._trace(initial, release, touch)
     game.hands[touch, opponent, game.primary] = True
-    game.targets[touch, opponent, game.primary] = intercept + RADIUS*np.r_[.8*f, .6]
+    game.targets[touch, opponent, game.primary] = intercept + game.court.ball_radius*np.r_[.8*f, .6]
     recover = touch+85
     game.advance(recover, game.xy[actor], "rebound", focus=guard, chase=opponent)
     target = game.grip(opponent, recover, .4, 0., .65)
-    redirected = bounce_aim(intercept, target, recover-touch)
+    redirected = bounce_aim(intercept, target, recover-touch, court=game.court)
     game.event("block", opponent, touch, outcome="block", velocity=redirected.tolist())
-    game._trace(flight(intercept, redirected, recover-touch), touch, recover)
+    game._trace(flight(intercept, redirected, recover-touch, court=game.court), touch, recover)
     game.owner[release:recover] = -1
     game.give(opponent)
     game.event("catch")
     game.event("rebound", kind="defensive")
 
 
-def _arc(launch, rim, kind, make):
+def _arc(launch, rim, kind, make, court):
     distance = np.linalg.norm(launch[:2]-rim[:2])
     extra = .55 if kind == "floater" else 0.
     hang = round(HZ*np.sqrt(2*(max(.15, rim[2]-launch[2])+1.12*distance+extra)/GRAVITY))
@@ -358,7 +358,7 @@ def _arc(launch, rim, kind, make):
         target = rim.copy()
         target[:2] += miss*right(unit(rim[:2]-launch[:2]))
         velocity = aim(launch, target, max(78, hang))
-        trace = shot(launch, velocity, HZ*6, rim)
+        trace = shot(launch, velocity, HZ*6, rim, court=court)
         contacts = {e["type"] for e in trace.events}
         if "rim_hit" in contacts and "score" not in contacts:
             return velocity
@@ -392,9 +392,9 @@ def opening(game, start, outcome=None):
     if kind in ("dunk", "alley_oop"):
         velocity = aim(launch, rim, 10)
     elif start == "running_bank" and make:
-        velocity = bank_velocity(launch, rim)
+        velocity = bank_velocity(launch, rim, court=game.court)
     else:
-        velocity = _arc(launch, rim, kind, make)
+        velocity = _arc(launch, rim, kind, make, game.court)
     if outcome == "block":
         _block(game, velocity, contest)
         return
