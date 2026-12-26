@@ -1,0 +1,20 @@
+# Only the sources and licensed runtime assets used in docker/Dockerfile.
+**
+!pyproject.toml
+!uv.lock
+!LICENSE
+!docs/ASSETS.md
+!rim/**/*.py
+!sim2rim/**/*.py
+!sim2rim/replay_viewer.html
+!sim2rim/assets/fonts/DejaVuSans-Bold.ttf
+!sim2rim/assets/fonts/LICENSE
+!tools/*.py
+!tools/mpfb/setup.sh
+!tools/realism/*.py
+!tools/evaluation/*.py
+!tools/evaluation/nba_players.csv
+!tools/evaluation/nba_sources.json
+!assets/crowd/c1_*.npz
+!assets/hdri/indoor/*.hdr
+!assets/hdri/outdoor/*.hdr

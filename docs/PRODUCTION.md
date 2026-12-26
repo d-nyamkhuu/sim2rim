@@ -6,23 +6,87 @@ and the [full training exports](LABELS.md). The lightweight Rim renderer remains
 
 ## Setup
 
-Run these commands from a source checkout with Python 3.11 or newer. Install Blender 5.3
-and FFmpeg separately for rendered clips. Point `SIM2RIM_BLENDER` at the Blender executable
-if it is outside `PATH`. Blender’s own Python environment needs NumPy, SciPy and trimesh.
-Set `BLENDER_PY` to its Python executable before running the second command.
+### Source checkout
+
+Use Python 3.11 or newer. The checkout selects Python 3.13 by default with uv. For a
+locked production install and a six-frame test without Blender, run the following.
 
 ```sh
-python -m pip install -e '.[production]'
-uv pip install --python "$BLENDER_PY" 'scipy>=1.11' 'trimesh>=4.0'
-tools/mpfb/setup.sh
-python -m sim2rim list
+uv sync --locked --no-dev
+.venv/bin/sim2rim list
+.venv/bin/python -m sim2rim simulate --out out/check --duration 0.25 --fps 24 --seed 1 --env outdoor
+.venv/bin/sim2rim verify out/check
 ```
 
-The [asset manifest](ASSETS.md) describes the downloads and licenses. Bodies bake on first use.
-To build the full reusable body library ahead of time, run `python -m sim2rim prebake-humans`.
-On a worker with cached bodies, keep the corresponding skin, shoe, hair and facial target data
-available under the same asset root. For reduced detail, run setup with `--data-only` and render
+Use `uv sync --locked` to include the test and visualization tools or
+`uv sync --locked --extra hf` to add Parquet and Hugging Face support. With an existing
+virtual environment, `python -m pip install -e '.[production]'` installs the production
+dependencies from their declared version ranges. A plain `python -m pip install -e .`
+or `uv sync --locked --no-default-groups` installs only NumPy and Rim for native
+simulation. Activate the environment before running the remaining examples.
+
+### Render dependencies
+
+Install Blender 5.3 and FFmpeg separately for local rendering. Set `SIM2RIM_BLENDER` to
+the Blender executable if it is outside `PATH`. Set `BLENDER_PY` to Blender's own Python
+executable, for example `/opt/blender/5.3/python/bin/python3.13` on Linux. Retain
+Blender's bundled NumPy version when installing renderer dependencies.
+
+```sh
+numpy_version=$("$BLENDER_PY" -c 'import numpy; print(numpy.__version__)')
+uv pip install --python "$BLENDER_PY" "numpy==$numpy_version" 'scipy>=1.11' 'trimesh>=4.0'
+tools/mpfb/setup.sh
+```
+
+The [asset manifest](ASSETS.md) describes the downloads and licenses. Setup requires
+Bash, curl, unzip and either sha256sum or shasum. Bodies bake on first use.
+To build the full reusable body library ahead of time, run
+`python -m sim2rim prebake-humans`. On a worker with
+cached bodies, keep the matching skin, shoe, hair and facial target data under the
+same asset root. For reduced detail, use `tools/mpfb/setup.sh --data-only` and render
 with `--no-mpfb`.
+
+### Install on another worker
+
+Run `uv build` in the checkout, then copy the wheel under `dist/` to the worker.
+In a fresh environment, run `python -m pip install './rim-0.1.0-py3-none-any.whl[production]'`
+from the directory containing it. This installs both commands, the viewer, fonts,
+evaluation labels, 60 crowd meshes and nine environment maps. To render, set
+`SIM2RIM_ASSETS_DIR` to a writable copy of the complete shared assets tree before
+starting the worker. Alternatively, initialize a new directory from the installed
+wheel and download the body data directly on that machine.
+
+```sh
+export SIM2RIM_ASSETS_DIR="$HOME/rim-assets"
+pkg=$(python -c 'from pathlib import Path; import sim2rim; print(Path(sim2rim.__file__).parent)')
+bash "$pkg/../tools/mpfb/setup.sh"
+```
+
+The local Blender and FFmpeg requirements still apply. For an installation check,
+`bash tests/check_wheel.sh` builds the source archive and wheel, installs the wheel in an
+isolated environment and runs both command lines outside the source tree.
+
+### Docker
+
+Build the Linux x86-64 worker image locally from the checkout. It includes Blender
+5.3.0, FFmpeg, MPFB 2.0.18, MakeHuman data, the shared assets and both Python packages.
+The build downloads and verifies the Blender and body archives. The installed worker
+can run offline.
+
+```sh
+docker build -f docker/Dockerfile -t rim-blender .
+mkdir -p out
+docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD/out:/work/out" rim-blender \
+  sim2rim simulate --out /work/out/container --seed 1 --duration 0.25 --fps 24
+docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD/out:/work/out" rim-blender sim2rim verify /work/out/container
+```
+
+Use `sim2rim generate` for rendered clips. Add `--gpus all -e SIM2RIM_DEVICE=gpu`
+before the image name on an NVIDIA worker. Mount the same writable directory at
+`/opt/sim2rim/assets/humans` across runs to retain the body cache. See
+[asset licenses](ASSETS.md) before redistributing the image.
 
 ## Fast checks
 
@@ -30,7 +94,7 @@ The first command runs without Blender or downloaded assets. Its boxes and proje
 geometry. RGB-dependent crops, rendered visibility, instance masks and court-line masks require rendering.
 
 ```sh
-python -m sim2rim simulate --out out/check --seed 1 --start halfcourt --court nba \
+python -m sim2rim simulate --out out/multiview --seed 1 --start halfcourt --court nba \
   --env outdoor --cameras broadcast_main,baseline_low --duration 0.1 --fps 30 --lens-distortion
 python -m sim2rim generate --out out/arena --seed 1 --start halfcourt --court nba \
   --env arena --camera broadcast_main --duration 0.1 --fps 30 --quality preview --samples 4

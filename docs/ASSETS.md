@@ -20,6 +20,13 @@ The [production guide](PRODUCTION.md) describes installation and worker setup.
 | DejaVu Sans Bold | [DejaVu Fonts](https://dejavu-fonts.github.io/) | [Bundled font license](../sim2rim/assets/fonts/LICENSE) | Yes |
 | Courts, logos, kits, balls, sponsor boards | Generated procedurally by `sim2rim/assets/` | MIT | Generated at runtime |
 
+The evaluation package contains the prior project's manual player boxes
+(`tools/evaluation/nba_players.csv`) and source URLs and hashes
+(`tools/evaluation/nba_sources.json`). The source videos are external and are not
+distributed with Rim. The wheel includes the font license and this manifest.
+The [Docker image](../docker/Dockerfile) additionally contains Blender and MPFB.
+Redistribution of those components is subject to their GPL terms.
+
 ## Environment HDRIs (`assets/hdri/`)
 
 | Asset | Source | License | Used For |
