@@ -522,45 +522,55 @@ _CLOSEUP_CAMS = ("courtside_handheld", "baseline_low", "under_basket", "director
 def skin_material(name, tex_path, tint, fallback, scalp_color=None, *, quality: str = "default", closeup: bool = True):
     detailed = quality in ("default", "high")
     sss = 0.10 if detailed else (0.06 if quality == "draft" else 0.0)
-    m = material(name, color=fallback, rough=0.48, sss=sss, spec=0.42)
+    m = material(name, color=fallback, rough=0.55, sss=sss, spec=0.33)
     sg = ShaderGraph(m)
     b = sg.bsdf
     if sss > 0:
         if hasattr(b, "subsurface_method"):
             b.subsurface_method = "RANDOM_WALK" if (closeup or quality == "high") else "BURLEY"
         b.inputs["Subsurface Radius"].default_value, b.inputs["Subsurface Scale"].default_value = (1.0, 0.42, 0.20), 0.0016
-    # Subtle athletic sweat sheen (water IOR ~1.36) modulated by broad skin-zone noise so shoulders/arms/face catch stadium highlights.
-    if quality != "preview" and "Coat Weight" in b.inputs:
-        sweat = sg.node("ShaderNodeTexNoise")
-        sweat.inputs["Scale"].default_value, sweat.inputs["Detail"].default_value = 9.0, 2.0
-        sg.link(sg.node("ShaderNodeTexCoord").outputs["Object"], sweat.inputs["Vector"])
-        coat_w = sg.node("ShaderNodeMapRange")
-        coat_w.inputs["From Min"].default_value, coat_w.inputs["From Max"].default_value = 0.28, 0.72
-        coat_w.inputs["To Min"].default_value, coat_w.inputs["To Max"].default_value = 0.05, 0.22
-        sg.link(sweat.outputs["Fac"], coat_w.inputs["Value"])
-        sg.link(coat_w.outputs[0], b.inputs["Coat Weight"])
-        b.inputs["Coat Roughness"].default_value = 0.19
-        if "Coat IOR" in b.inputs:
-            b.inputs["Coat IOR"].default_value = 1.38
-    color = pores = bump = rough = None
+    rest = sg.node("ShaderNodeAttribute", attribute_name="rest_co").outputs["Vector"]
+
+    def tissue_noise(scale, detail):
+        node = sg.node("ShaderNodeTexNoise")
+        sg.link(rest, node.inputs["Vector"])
+        node.inputs["Scale"].default_value, node.inputs["Detail"].default_value = scale, detail
+        return node.outputs["Fac"]
+
+    color = (*fallback[:3], 1.0)
+    pores = bump = rough = None
     if tex_path and os.path.isfile(tex_path):
         tn = sg.node("ShaderNodeVectorMath", operation="MULTIPLY")
         tn.inputs[1].default_value = tint[:3]
         sg.link(sg.image(tex_path).outputs["Color"], tn.inputs[0])
         color = tn.outputs[0]
-    if detailed or scalp_color is not None:
-        pores = sg.node("ShaderNodeTexNoise")
-        sg.link(sg.node("ShaderNodeTexCoord").outputs["UV"], pores.inputs["Vector"])
-        pores.inputs["Scale"].default_value, pores.inputs["Detail"].default_value = 1450, 1.5
-    if detailed:
-        bump = sg.node("ShaderNodeBump")
-        bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.22, 0.00015
-        sg.link(pores.outputs["Fac"], bump.inputs["Height"])
-        sg.link(bump.outputs["Normal"], b.inputs["Normal"])
-        rough = sg.node("ShaderNodeMapRange")
-        rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.38, 0.58
-        sg.link(pores.outputs["Fac"], rough.inputs["Value"])
+    if quality != "preview":
+        # Retain centimetre-scale tone and oil variation at draft resolution
+        # and for asset packs without a skin texture or specular map.
+        zones = tissue_noise(15.0, 2.5)
+        grain = tissue_noise(98.0, 2.0)
+        warmth = sg.node("ShaderNodeAttribute", attribute_name="skin_warmth").outputs["Fac"]
+        pigment = sg.mix_rgba(warmth, (1, 1, 1, 1), (0.96, 0.81, 0.77, 1))
+        tone = sg.math("MULTIPLY_ADD", zones, 0.32, sg.math("MULTIPLY_ADD", grain, 0.16, 0.76))
+        color = sg.mix_rgba(1.0, sg.mix_rgba(1.0, color, pigment, blend_type="MULTIPLY"), tone, blend_type="MULTIPLY")
+        rough = sg.node("ShaderNodeMapRange", clamp=True)
+        rough.inputs["From Min"].default_value, rough.inputs["From Max"].default_value = 0.26, 0.74
+        rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.64, 0.42
+        sg.link(zones, rough.inputs["Value"])
         sg.link(rough.outputs[0], b.inputs["Roughness"])
+        if "Coat Weight" in b.inputs:
+            sg.link(sg.math("MULTIPLY", sg.math("POWER", zones, 3), 0.43), b.inputs["Coat Weight"])
+            b.inputs["Coat Roughness"].default_value = 0.29
+            if "Coat IOR" in b.inputs:
+                b.inputs["Coat IOR"].default_value = 1.38
+        bump = sg.node("ShaderNodeBump")
+        bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.36, 0.00068
+        sg.link(grain, bump.inputs["Height"])
+        sg.link(bump.outputs["Normal"], b.inputs["Normal"])
+    if detailed or scalp_color is not None:
+        pores = tissue_noise(870.0, 1.5)
+    if detailed:
+        sg.link(sg.bump(pores, distance=0.00016, strength=0.28, normal=bump.outputs["Normal"]), b.inputs["Normal"])
     if tex_path:
         stem = os.path.splitext(tex_path)[0].removesuffix("_diffuse")
         for suffix in ("_NRM.png", "_SPEC.png"):
@@ -576,20 +586,16 @@ def skin_material(name, tex_path, tint, fallback, scalp_color=None, *, quality: 
                 if rough is None:
                     rough = sg.node("ShaderNodeMapRange")
                     sg.link(rough.outputs[0], b.inputs["Roughness"])
+                rough.inputs["From Min"].default_value, rough.inputs["From Max"].default_value = 0.0, 1.0
                 rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.64, 0.38
                 sg.link(detail.outputs["Color"], rough.inputs["Value"])
     if scalp_color is not None:
         edge = sg.node("ShaderNodeMapRange", interpolation_type="SMOOTHSTEP")
         edge.inputs["From Min"].default_value, edge.inputs["From Max"].default_value = 0.0, 0.008
         sg.link(sg.node("ShaderNodeAttribute", attribute_name="scalp_distance").outputs["Fac"], edge.inputs["Value"])
-        cov = sg.math("MULTIPLY", sg.math("MULTIPLY_ADD", pores.outputs["Fac"], 0.38, 0.59), edge.outputs[0])
-        mix = sg.node("ShaderNodeMixRGB")
-        sg.link(cov, mix.inputs[0])
-        mix.inputs[1].default_value, mix.inputs[2].default_value = (*fallback[:3], 1), (*scalp_color[:3], 1)
-        if color is not None:
-            sg.link(color, mix.inputs[1])
-        color = mix.outputs[0]
-    if color is not None:
+        cov = sg.math("MULTIPLY", sg.math("MULTIPLY_ADD", pores, 0.38, 0.59), edge.outputs[0])
+        color = sg.mix_rgba(cov, color, (*scalp_color[:3], 1))
+    if hasattr(color, "node"):
         sg.link(color, b.inputs["Base Color"])
     return m
 

@@ -128,6 +128,15 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
         V, skin_weights, faces, np.split(uvs[fuv], starts[1:]), d["face_mat"], kept, skin_patch)
     me = bpy.data.meshes.new(f"p{p['pid']}_body")
     fill_mesh(me, verts, body_faces)
+    # Texture coordinates must travel with the tissue, even across cuts
+    # and rig deformation. Local object space here is the court frame.
+    me.attributes.new("rest_co", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", verts.astype(np.float32).ravel())
+    warmth = np.zeros(len(verts))
+    for side in ("l", "r"):
+        for joint, radius in (("lowerarm", 0.117), ("hand", 0.111), ("calf", 0.14)):
+            delta = (verts - R.heads[joint + "_" + side]) / (s * radius)
+            warmth = np.maximum(warmth, np.exp(-(delta * delta).sum(1)))
+    me.attributes.new("skin_warmth", "FLOAT", "POINT").data.foreach_set("value", warmth.astype(np.float32))
     me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.concatenate(body_uv).astype(np.float32).ravel())
     for m in (materials["skin"], materials["eye"]):
         me.materials.append(m)
