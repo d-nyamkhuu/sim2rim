@@ -30,7 +30,10 @@ def xyz(xy):
 
 
 def axes(forward):
-    forward = unit(xyz(forward), np.array([1., 0., 0.]))
+    length = norm(forward)
+    if np.any(length <= 1e-9):
+        raise ValueError("Every facing direction must be nonzero")
+    forward = xyz(forward/length[:, None])
     return forward, np.cross(UP, forward)
 
 

@@ -122,3 +122,13 @@ class Body(unittest.TestCase):
         targets[24, 0, 2] += .3
         palm = solve(1.94, xy, f, ball, hands, targets=targets).joints[:, J["l_hand"]]
         np.testing.assert_allclose(palm[5:15, 2], 1.25)
+
+    def test_undefined_headings_are_rejected(self):
+        xy, f, ball, hands = inputs(20)
+        f[:] = [-1., 0.]
+        for magnitude in (0., 1.e-11):
+            f[12] = [magnitude, 0.]
+            with self.assertRaisesRegex(ValueError, "facing"):
+                solve(1.94, xy, f, ball, hands)
+        with self.assertRaisesRegex(ValueError, "facing"):
+            solve(1.94, xy, 0*f, ball, hands)
