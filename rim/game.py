@@ -499,7 +499,10 @@ class Game:
         read = np.clip((square-.1)/.75, 0., 1.) * np.clip(2.7-space, 0., 1.)
         delay = max(2, int(round(floor.delay[guard//2]-20*read)))
         self.advance(min(release, self.t+delay), target, "shoot")
-        airborne = square > .1 and self._jump(guard, self.t+53, against=actor)
+        separation = self.xy[actor]-self.xy[guard]
+        aligned = floor.facing[self.t, guard] @ unit(separation) > .1
+        balanced = aligned and np.linalg.norm(separation) < 2.25 and self.t < release
+        airborne = balanced and self._jump(guard, self.t+53, against=actor)
         self.event("contest", guard, airborne=bool(airborne))
 
     def shot(self, kind="jumper", make=None, restart=True, *, period_end=False):

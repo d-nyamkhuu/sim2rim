@@ -90,3 +90,11 @@ class DriveTests(unittest.TestCase):
         velocity = np.diff(game.floor.xy[start:tick(game, "release"), 0, 0])*HZ
         self.assertGreaterEqual(velocity.min(), -1e-6)
         self.assertGreater(velocity[-1], 1.)
+
+    def test_out_of_range_at_release_keeps_feet_down(self):
+        game = Game("live", 1, 3., 1., "right", "man", "nba")
+        game.floor.xy[0, 1] = game.xy[0] + [2.20, 0.]
+        game.floor.velocity[1] = [2.5, 0.]
+        game.contest(23, game.xy[0])
+        self.assertFalse(game.events[-1]["airborne"])
+        self.assertFalse(game.floor.jump[:, 1].any())
