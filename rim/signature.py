@@ -172,7 +172,12 @@ def _move(game, move, destination, side, exit_velocity):
         # the shoulder as the ball rounds the hip.
         stature = game.actors[actor]["height"]
         low_push = move == "behind_back_drive" and i == 1
-        point = np.r_[launch, (.41 if low_push else .56)*stature]
+        push_height = .41 if low_push else .56
+        if move == "stepback_three" and abs(start-plant) <= 19:
+            # The shoulder drops over the ball on the braking plant.
+            # Push from waist height to leave room for the bent elbow.
+            push_height = .50
+        point = np.r_[launch, push_height*stature]
         target = np.r_[contact, (.45 if switch else .57)*stature]
         velocity = bounce_aim(point, target, stop-k, court=game.court)
         ball = flight(point, velocity, stop-k, court=game.court)
