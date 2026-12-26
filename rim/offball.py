@@ -142,6 +142,73 @@ def _box(r, start, end, guard, threat):
     _commit(r, guard, start, pose, "box_out", target=threat, inside_ticks=int(blocking.sum()))
 
 
+def _applaud(r, actor, start, gap, scorer):
+    # Open, close twice at chest height, then return to the run cycle.
+    end = start + 2*gap + 40
+    if end >= len(r) or not _available(r, actor, start, end):
+        return False
+    pose = r.joints[start:end+1, actor].copy()
+    axis, front = _frame(pose)
+    rig = Rig(r.actors[actor]["height"])
+    t = np.arange(len(pose))
+    weight = smooth(t/32.)*smooth((len(pose)-1-t)/33.)
+    separation = .031+.21*np.sin(np.pi*(t-37)/gap)**2
+    center = pose[:, J["chest"]] + rig.height*(.222*front + .032*UP)
+    for side, sign in (("l", 1), ("r", -1)):
+        _arm(pose, rig, side, center+sign*separation[:, None]*axis, weight)
+    palms = norm(pose[:, J["l_hand"]]-pose[:, J["r_hand"]])
+    if palms[[37, 37+gap]].max() > .073:
+        return False
+    return _commit(r, actor, start, pose, "clap", target=scorer,
+                   contacts=[start+37, start+37+gap])
+
+
+def _react(r, score):
+    scorer, tick = score["actor"], score["tick"]
+    if score.get("points", 0) < 2 or scorer not in range(10):
+        return
+    stream = rng(r.meta["seed"], f"reaction:{scorer}:{tick}")
+    start = tick + int(stream.integers(16, 25))
+    if start >= len(r):
+        return
+    # A teammate applauds from space, leaving the retrieval lane clear.
+    mates = [p for p in range(scorer%2, 10, 2) if p != scorer]
+    xy = r.joints[start, :10, J["pelvis"], :2]
+    speed = norm(xy-r.joints[start-12, :10, J["pelvis"], :2])*HZ/12
+    for mate in sorted(mates, key=lambda p: speed[p]):
+        if speed[mate] < 4.9 and _applaud(r, mate, start, int(stream.integers(32, 44)), scorer):
+            break
+
+    # Do not start an arm swing before a shooter's feet return to the floor.
+    landed = np.flatnonzero(r.feet[start:, scorer].any(axis=1))
+    if not len(landed):
+        return
+    start += int(landed[0])
+    both = score["points"] == 3 or score.get("kind") in ("dunk", "alley_oop_dunk")
+    length = int(stream.integers(112, 133) if both else stream.integers(104, 117))
+    if start+length > len(r) or not _available(r, scorer, start, start+length-1):
+        return
+    pose = r.joints[start:start+length, scorer].copy()
+    rig = Rig(r.actors[scorer]["height"])
+    axis, front = _frame(pose)
+    u = np.linspace(0., 1., length)
+    weight = smooth(u/.42)*smooth((1.-u)/.39)
+    for side, sign in (("l", 1), ("r", -1)):
+        if not both and r.actors[scorer]["left_handed"] != (side == "l"):
+            continue
+        if both:
+            width = .172+.022*np.sin(4.*np.pi*u)
+            lift = .30+.012*np.cos(6.*np.pi*u)
+        else:
+            width = np.full(length, .092)
+            # Drive up, snap the elbow down and recover before retreating.
+            lift = .31-.225*smooth((u-.41)/.19)
+        goal = pose[:, J[side+"_shoulder"]] + rig.height*(
+            .088*front+width[:, None]*sign*axis+lift[:, None]*UP)
+        _arm(pose, rig, side, goal, weight)
+    _commit(r, scorer, start, pose, "celebrate" if both else "fist_pump", score_tick=tick)
+
+
 def apply(r, boxouts=()):
     """Reserve cues in event order, keeping all existing ball contacts."""
     for box in boxouts:
@@ -149,5 +216,7 @@ def apply(r, boxouts=()):
     for event in tuple(r.events):
         if event["type"] == "pass":
             _call(r, event)
+        elif event["type"] == "score":
+            _react(r, event)
     r.events.sort(key=lambda e: e["tick"])
     return r

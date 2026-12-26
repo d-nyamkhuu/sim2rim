@@ -50,3 +50,32 @@ class OffBallTests(unittest.TestCase):
         miss = next(ev for ev in r.events if ev["type"] == "miss")
         self.assertLess(e["tick"], miss["tick"])
         self.assertGreater(e["end_tick"], miss["tick"])
+
+    def test_clap_joins_then_separates_both_palms_twice(self):
+        r, e, pose = self.action("clap")
+        distances = norm(pose[:, J["l_hand"]]-pose[:, J["r_hand"]])
+        a, b = np.array(e["contacts"])-e["tick"]
+        self.assertLess(max(distances[a], distances[b]), .073)
+        self.assertGreater(distances[(a+b)//2], .38)
+        self.assertFalse(r.hands[e["tick"]:e["end_tick"]+1, e["actor"]].any())
+
+    def test_two_hand_celebration_follows_a_three(self):
+        r, e, p = self.action("celebrate")
+        scored = next(ev for ev in r.events if ev["type"] == "score")
+        self.assertEqual(scored["points"], 3)
+        self.assertGreater(e["tick"], scored["tick"])
+        hands = p[:, [J["l_hand"], J["r_hand"]], 2]
+        self.assertGreater((hands.min(axis=1) > p[:, J["head_top"], 2]).sum(), 20)
+        self.assertTrue(r.feet[e["tick"], e["actor"]].any())
+
+    def test_fist_pump_rises_and_drives_down(self):
+        r, e, p = self.action("fist_pump", hand="left")
+        hand = p[:, J["l_hand"], 2]
+        self.assertGreater(hand.max(), p[hand.argmax(), J["head_top"], 2])
+        self.assertLess(hand[int(len(hand)*.6)], hand.max()-.33)
+        self.assertLess(p[:, J["r_hand"], 2].max(), hand.max()-.4)
+        self.assertGreater(e["tick"], e["score_tick"])
+
+    def test_no_celebration_after_miss(self):
+        r = simulate("halfcourt", 1, outcomes=["miss_three"], duration=3.)
+        self.assertFalse(any(e.get("kind") in ("clap", "fist_pump", "celebrate") for e in r.events))
