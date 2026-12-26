@@ -49,7 +49,10 @@ def _roll_grip(ball, active, targets):
 class Game:
     """Mutable planning window, published as a single sampled Replay."""
 
-    def __init__(self, scenario, seed, duration, pace, hand, defense, court):
+    def __init__(self, scenario, seed, duration, pace, hand, defense, court, *, warmup=0.):
+        if not np.isfinite(warmup) or warmup < 0:
+            raise ValueError('Expected finite nonnegative warmup seconds')
+        self.preroll = round(warmup*HZ)
         if not np.isfinite(duration) or duration <= 0:
             raise ValueError("Expected a positive finite duration")
         if scenario not in (*SCENARIOS, "live"):
@@ -74,7 +77,8 @@ class Game:
         self.reads, self.aims = rng(seed, "reads"), rng(seed, "aims")
         self.moves = rng(seed, "ball_handling")
         self.meta = dict(scenario=scenario, source="game", seed=seed, court=court,
-                         rim=list(self.court.rim), defense=defense, hand=hand, pace=pace)
+                         rim=list(self.court.rim), defense=defense, hand=hand, pace=pace,
+                         warmup_ticks=self.preroll)
         self.style = rng(seed, "strides").uniform([0., .95], [1., 1.06], (13, 2))
         n = self.end + 1 + 20*HZ  # finish the last planned action before cropping
         self.ball = np.zeros((n, 3))
@@ -592,7 +596,11 @@ class Game:
         feet = np.empty((n, 13, 2), bool)
         events = sorted([e for e in (*self.events, *floor.switches) if 0 <= e["tick"] < n],
                         key=lambda e: e["tick"])
-        stance = blur(floor.defend[:context], 56)
+        # Static preroll settles the pose solver. The replay clock starts
+        # at the first live tick and never counts this off-camera interval.
+        indices = np.maximum(np.arange(-self.preroll, context), 0)
+        visible = slice(self.preroll, self.preroll+n)
+        stance = blur(floor.defend[indices], 56)
         ball = self.ball[:context]
         for i, person in enumerate(self.actors):
             face = floor.facing[:context, i]
@@ -606,12 +614,13 @@ class Game:
                 if e["actor"] == i and e["type"] == "release":
                     hoop = np.array(self.court.rim) * [1-2*(i%2), 1, 1]
                     look[max(0, e["tick"]-45):e["tick"]+7] = hoop
-            motion = solve(person["height"], floor.xy[:context, i], face, ball,
-                           self.hands[:context, i], jump=floor.jump[:context, i],
+            motion = solve(person["height"], floor.xy[indices, i], face[indices], ball[indices],
+                           self.hands[indices, i], jump=floor.jump[indices, i],
                            phase=self.style[i, 0], cadence=self.style[i, 1],
-                           defender=stance[:, i], side=self.side, targets=targets, focus=look)
-            joints[:, i] = motion.joints[:n]
-            feet[:, i] = motion.feet[:n]
+                           defender=stance[:, i], side=self.side, targets=targets[indices],
+                           focus=look[indices])
+            joints[:, i] = motion.joints[visible]
+            feet[:, i] = motion.feet[visible]
         score = [0, 0]
         for event in events:
             if event["type"] == "score":
@@ -626,10 +635,44 @@ class Game:
 POSE_MARGIN = HZ//2
 
 
+def _reverse_end(replay):
+    """Turn the entire court 180 degrees about Z, preserving hand dominance."""
+    replay.joints[..., :2] *= -1
+    replay.ball[..., :2] *= -1
+
+    def rotate(record, *fields):
+        for field in fields:
+            value = record.get(field)
+            if isinstance(value, (list, tuple)) and len(value) >= 2:
+                record[field] = [-value[0], -value[1], *value[2:]]
+
+    for e in replay.events:
+        rotate(e, "position", "velocity", "goal", "xy", "point", "direction")
+    for actor in replay.actors:
+        rotate(actor, "xy", "facing", "velocity")
+    for decision in replay.meta["decisions"]:
+        for read in decision["choices"]:
+            rotate(read, "goal")
+    rotate(replay.meta, "rim")
+    req = replay.meta.get("request", {})
+    rotate(req, "rim", "ball", "ball_velocity")
+    for actor in req.get("actors", []):
+        rotate(actor, "xy", "facing", "velocity")
+
+
 def simulate(scenario="layup", seed=1, duration=6., *, pace=1., hand="right",
-             defense="man", court="nba", opening=None):
-    """Run for duration seconds at 120 Hz with stable team and official IDs."""
-    return Game(scenario, seed, duration, pace, hand, defense, court).play(opening)
+             defense="man", court="nba", opening=None, warmup=0., attack_sign=1):
+    """Run at 120 Hz. Attack sign is team zero's offensive end in court X."""
+    if attack_sign is None:
+        attack_sign = int(rng(seed, "orientation").choice([-1, 1]))
+    if attack_sign not in (-1, 1):
+        raise ValueError("Attack sign must be +1 or -1")
+    game = Game(scenario, seed, duration, pace, hand, defense, court, warmup=warmup)
+    replay = game.play(opening)
+    replay.meta["attack_sign"] = int(attack_sign)
+    if attack_sign < 0:
+        _reverse_end(replay)
+    return replay
 
 
 def main():
@@ -637,6 +680,8 @@ def main():
     parser.add_argument("--scenario", choices=(*SCENARIOS, "live"), default="layup")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--duration", type=float, default=6.)
+    parser.add_argument("--warmup", type=float, default=0.)
+    parser.add_argument("--attack-sign", type=int, choices=(-1, 1), default=1)
     parser.add_argument("--pace", type=float, choices=[1., 1.5], default=1.)
     parser.add_argument("--hand", choices=["left", "right"], default="right")
     parser.add_argument("--court", choices=(*COURTS, "pro"), default="nba")

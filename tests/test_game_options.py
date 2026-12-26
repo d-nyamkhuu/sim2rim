@@ -1,0 +1,33 @@
+import unittest
+
+import numpy as np
+
+from rim.game import simulate
+from rim.timeline import HZ
+
+
+class GameOptions(unittest.TestCase):
+    def test_orientation_transforms_every_actor_and_flight(self):
+        r = simulate("layup", 1, 4., attack_sign=-1)
+        self.assertEqual(r.meta["attack_sign"], -1)
+        self.assertLess(r.meta["rim"][0], 0)
+        self.assertLess(r.meta["request"]["actors"][0]["xy"][0], 0)
+        np.testing.assert_allclose(r.actors[0]["xy"], r.joints[0, 0, 0, :2], atol=.00001)
+        event = next(e for e in r.events if e["type"] == "pass")
+        t = event["tick"]
+        np.testing.assert_allclose((r.ball[t+1, :2]-r.ball[t, :2])*HZ, event["velocity"][:2], atol=.00001)
+        dead = next(e for e in r.events if e["type"] == "bounce")
+        self.assertLess(dead["position"][0], 0.)
+
+    def test_warmup_preserves_recording_clock(self):
+        r = simulate("live", 2, 2., warmup=1.4)
+        self.assertEqual(r.meta["warmup_ticks"], 168)
+        self.assertEqual(len(r), 240)
+        self.assertEqual(r.events[0]["tick"], 0)
+        self.assertEqual(r.meta["clocks"][0]["game"], 720.)
+        self.assertTrue(np.isfinite(r.joints).all())
+
+    def test_invalid_options(self):
+        for kw in (dict(warmup=-.1), dict(warmup=np.nan), dict(attack_sign=0)):
+            with self.assertRaises(ValueError):
+                simulate("live", **kw)
