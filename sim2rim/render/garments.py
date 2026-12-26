@@ -15,7 +15,7 @@ from sim2rim.core.paths import resolve_asset_tex
 from sim2rim.render.bl_dsl import (
     ShaderGraph, add_batched_weights, bind_vertex_weights, fill_mesh, get_verts, link_shape_key_action,
 )
-from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _compact_vertices, _nrm, _shoe_weights, _sock_cuff_faces
+from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _compact_vertices, _leg_swing_mask, _nrm, _shoe_weights, _sock_cuff_faces
 
 _CAP_UNDER = ("short01", "short02", "short04", "cortu_short_messy_hair")
 _CARD_ROUGH = {"hair": 0.55, "eyebrows": 0.7, "eyelashes": 0.6}
@@ -239,7 +239,7 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
     else:
         for side, sign in (("l", 1), ("r", -1)):
             swing = _cloth_lag(joints[:, J[side + "_knee"]] - pelvis, fps, cuts)
-            shift("Leg swing " + side, hem * (sign * lateral > 0), [0, -0.72, 0.33], (swing * forward).sum(1) / 1.5)
+            shift("Leg swing " + side, hem * _leg_swing_mask(lateral, sign), [0, -0.72, 0.33], (swing * forward).sum(1) / 1.5)
     animate(ob.data.shape_keys, extra=curves)
 
 
@@ -286,19 +286,19 @@ def _garment_shading(p, shells, s, micro_bump=True):
             if kind == "jersey":
                 band = V[np.abs(V[:, 2] - np.percentile(V[:, 2], 60)) < 0.06]
                 side_x = float(np.abs(band[:, 0]).max()) * 0.86 if len(band) else 0.2
-                collar = sg.math("LESS_THAN", binding, 0.012 * s)
+                trim_edges = sg.math("LESS_THAN", binding, 0.012 * s)
                 if style == "plain":
-                    fac = collar
+                    fac = trim_edges
                 elif style == "pinstripe":
-                    fac = sg.math("MAXIMUM", sg.math("LESS_THAN", sg.math("FRACT", sg.math("DIVIDE", sep.outputs["X"], 0.042 * s)), 0.14), collar)
+                    fac = sg.math("MAXIMUM", sg.math("LESS_THAN", sg.math("FRACT", sg.math("DIVIDE", sep.outputs["X"], 0.042 * s)), 0.14), trim_edges)
                 elif style == "chest_band":
-                    fac = sg.math("MAXIMUM", sg.math("MULTIPLY", sg.math("GREATER_THAN", zz, z0 + 0.10 * (z1 - z0)), sg.math("LESS_THAN", zz, z0 + 0.24 * (z1 - z0))), collar)
+                    fac = sg.math("MAXIMUM", sg.math("MULTIPLY", sg.math("GREATER_THAN", zz, z0 + 0.10 * (z1 - z0)), sg.math("LESS_THAN", zz, z0 + 0.24 * (z1 - z0))), trim_edges)
                 elif style == "yoke":
                     fac = sg.math("GREATER_THAN", zz, z1 - 0.13 * s)
                 elif style == "gradient":
-                    fac = sg.math("MAXIMUM", sg.math("MINIMUM", sg.math("MULTIPLY", sg.math("SUBTRACT", z1, zz), 0.75 / max(z1 - z0, 1e-3)), 1.0), collar)
+                    fac = sg.math("MAXIMUM", sg.math("MINIMUM", sg.math("MULTIPLY", sg.math("SUBTRACT", z1, zz), 0.75 / max(z1 - z0, 1e-3)), 1.0), trim_edges)
                 else:
-                    fac = sg.math("MAXIMUM", sg.math("GREATER_THAN", ax, side_x), collar)
+                    fac = sg.math("MAXIMUM", sg.math("GREATER_THAN", ax, side_x), trim_edges)
             else:
                 side_x = float(np.abs(V[:, 0]).max()) * 0.88
                 fac = (sg.math("GREATER_THAN", zz, 1e6) if style == "plain" else sg.math("LESS_THAN", zz, z0 + 0.035 * s) if style == "hem"

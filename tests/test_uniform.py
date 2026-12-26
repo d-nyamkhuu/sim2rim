@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _jersey_offset
+from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _jersey_offset, _leg_swing_mask
 
 
 class UniformTests(unittest.TestCase):
@@ -27,6 +27,13 @@ class UniformTests(unittest.TestCase):
         v = np.array([[0, 0, 0], [1, 0, 1], [1, 0, 2], [0, 0, 1], [0.5, 0, 0.57]])
         dist = _binding_distance(v, [[i, (i + 1) % 4, 4] for i in range(4)])
         np.testing.assert_allclose(dist, [0, 0, 0, 0, 0.07 / np.sqrt(2)], atol=1e-9)
+
+    def test_shorts_join_blends_out_opposite_leg_motion(self):
+        x = np.array([-0.08, -0.0175, -0.001, 0, 0.001, 0.0175, 0.08])
+        left, right = _leg_swing_mask(x, 1), _leg_swing_mask(x, -1)
+        np.testing.assert_allclose(left, right[::-1])
+        np.testing.assert_allclose(left[[0, 3, 5, 6]], [0, 0, 0.5, 1])
+        self.assertLess(np.ptp((left - right)[2:5]), 0.01)
 
     def test_lag_tracks_acceleration_and_resets_on_cuts(self):
         x = np.r_[0:5, np.full(5, 4), 100:105].astype(float)[:, None]

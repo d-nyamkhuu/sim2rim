@@ -212,6 +212,12 @@ def _jersey_offset(verts, hip_z, chest_z, scale, fit):
     return scale * (0.011 + 0.008 * depth + (0.5 + 0.5 * fit) * slack * (0.5 + 0.5 * release))
 
 
+def _leg_swing_mask(lateral, sign):
+    """Distribute thigh swing across the joining panel without a hard crease."""
+    weight = np.clip(sign * lateral / 0.035, 0, 1)
+    return weight ** 2 * (3 - 2 * weight)
+
+
 def _cloth_lag(points, fps, cuts):
     """Velocity relative to a short trailing mean, reset across play discontinuities."""
     vel = np.diff(points, axis=0, prepend=points[:1]) * fps
@@ -527,7 +533,7 @@ def _face_landmarks(V, d, names):
 __all__ = [
     "_Regions", "_body_geometry", "_boundary_edges", "_bridge_hollows", "_cuff_planes",
     "_drape_jersey", "_face_landmarks", "_fit_shell_edges", "_flare_shorts", "_jersey_offset",
-    "_binding_distance", "_cloth_lag", "_nrm", "_poly_edges", "_round_shell_edges", "_sew_uniform",
+    "_binding_distance", "_cloth_lag", "_leg_swing_mask", "_nrm", "_poly_edges", "_round_shell_edges", "_sew_uniform",
     "_shell_geometry", "_shoe_weights", "_shorts_weights", "_sock_cuff_faces", "_tailor_openings",
     "_triangulate", "_unit", "_vertex_normals",
 ]
