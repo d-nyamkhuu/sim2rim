@@ -8,7 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sim2rim.core.skeleton import J
-from tools.realism.rig_data import rotation, validate
+from tools.realism.rig_data import joint_tracks, rotation, validate
 
 
 def kabsch(rest, posed):
@@ -24,11 +24,12 @@ def pitch_of(matrix):
 
 def measure(clip, path):
     rows = []
-    with np.load(path) as data, np.load(Path(clip) / "gt.npz") as gt:
+    joints, tracks = joint_tracks(clip)
+    with np.load(path) as data:
         players, _ = validate(clip, data)
         groups = list(data["groups"])
-        joints = gt["joints"]
-        for pid, k in players.items():
+        for pid in players:
+            k = tracks[pid]
             rest, weights = data[f"p{pid}_rest"], data[f"p{pid}_w"]
             masks = [
                 weights[:, groups.index(name)] > threshold for name, threshold in (("pelvis", 0.5), ("spine_01", 0.6), ("spine_03", 0.9))

@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -23,6 +24,17 @@ class RigTests(unittest.TestCase):
         child[2, 3] += 0.012
         results = bone_audit.measure(parent, child, rest, child_rest)
         np.testing.assert_allclose(results, [0, 0, 1.2, 1.2, 0.9, -45, 25], atol=1e-6)
+
+    def test_rom_uses_recorded_player_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracks = np.zeros((3, 2, 29, 3))
+            tracks[:, 1, :, 2] = 1.5
+            np.savez(Path(tmp) / "gt.npz", joints=tracks, track_ids=[9, 3])
+            with patch.object(rom_check, "Envelope"), patch.object(rom_check, "flags", return_value=([], {})) as flags:
+                rom_check.check_clip(tmp, pids=[3])
+                np.testing.assert_equal(flags.call_args.args[1], tracks[:, 1])
+                with self.assertRaisesRegex(ValueError, "player id"):
+                    rom_check.check_clip(tmp, pids=[0])
 
     def test_pitch_is_independent_of_translation_and_yaw(self):
         points = np.random.default_rng(1).normal(size=(120, 3))

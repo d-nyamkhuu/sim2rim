@@ -11,6 +11,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tools.realism.rig_data import validate
 from tools.realism.rom_check import forearm_twist
 
 
@@ -40,6 +41,7 @@ def check(clip):
                 cwd=ROOT,
             )
         with np.load(folder / "bodies.npz") as bodies, np.load(folder / "bones.npz") as bones, np.load(clip / "gt.npz") as gt:
+            tracks, _ = validate(clip, bodies)
             for archive in (bodies, bones):
                 np.testing.assert_array_equal(archive["frames"], [0, 1])
                 np.testing.assert_array_equal(archive["pids"], [0, 2])
@@ -61,7 +63,7 @@ def check(clip):
                     world = bones[prefix + "mw"]
                     np.testing.assert_allclose(matrices[:, :3, 3] @ world[:3, :3].T + world[:3, 3], heads, atol=1e-5)
                     pelvis = heads[list(bodies[prefix + "posebones"]).index("pelvis")]
-                    assert np.linalg.norm(pelvis[:2] - gt["pos"][frame, pid]) < 0.6
+                    assert np.linalg.norm(pelvis[:2] - gt["pos"][frame, tracks[pid]]) < 0.6
         twists = forearm_twist(folder / "bodies.npz")
         assert set(twists) == {(p, side) for p in (0, 2) for side in ("left", "right")}
 

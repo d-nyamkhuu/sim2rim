@@ -25,6 +25,11 @@ error returns a nonzero exit code. The tactical
 wall metric uses the minimum gym wall distances before the renderer places
 the camera. The [synthetic catalog](MOTION_CATALOG.md) has its own preview.
 
+The [motion review tools](../tools/realism/README.md) score actions across
+openings, compare off-ball spacing and check poses against local joint tracks.
+The [footage guide](FOOTAGE.md) explains how to align two rendered clips with
+a local video and inspect shooter, defender and off-ball motion frame by frame.
+
 ## Review the scenario gallery
 
 ```sh
@@ -71,3 +76,7 @@ Omit `GALLERY_ONLY` from both commands to see all 89 base motions in
 front and side views. Change the portrait mode to `face` for face and
 whole-body images. The body inspector reports bone alignment and eye
 positions. The stretch check compares animated bones with rest lengths.
+
+Use the [Blender geometry exporters](../tools/realism/README.md#sample-rendered-geometry)
+to inspect individual frames for arm and ball contact, body overlap, forearm
+twist and differences between simulated lean and rendered pitch.

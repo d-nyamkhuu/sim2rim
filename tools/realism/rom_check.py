@@ -33,6 +33,7 @@ from scipy.spatial import cKDTree
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
 from sim2rim.core.skeleton import J
+from tools.realism.rig_data import joint_tracks, validate
 
 OUT = os.path.join("out", "_dev", "rom")
 REF = os.path.join(OUT, "ref_s33.npz")
@@ -482,8 +483,6 @@ def forearm_twist(bodies, clip=None):
     (thumb-up with the elbow bent), nan where the elbow is nearly straight and the hinge plane is undefined."""
     with np.load(bodies) as b:
         if clip is not None and (Path(clip) / "scene.json").exists():
-            from tools.realism.rig_data import validate
-
             validate(clip, b)
         frames = [int(f) for f in b["frames"]]
         pids = sorted({int(k[1:].split("_")[0]) for k in b.files if k.startswith("p") and k.endswith("_posebones")})
@@ -538,11 +537,10 @@ def rig_flags(bodies, clip=None, window=None):
 def clip_flags(clip, out_json=None, env=None):
     """Every flagged run in a prepared clip (gt.npz), all players, worst first; written to out_json if given."""
     env = env or Envelope()
-    with np.load(os.path.join(clip, "gt.npz")) as g:
-        jt = g["joints"].astype(float)
+    jt, tracks = joint_tracks(clip)
     res = []
-    for pid in range(jt.shape[1]):
-        fl, _ = flags(env, jt[:, pid])
+    for pid, k in tracks.items():
+        fl, _ = flags(env, jt[:, k])
         for f in fl:
             res.append(
                 {
@@ -569,17 +567,16 @@ def clip_flags(clip, out_json=None, env=None):
 
 def check_clip(clip, pids=None, frames=None, reference=REF):
     env = Envelope(reference)
-    with np.load(os.path.join(clip, "gt.npz")) as g:
-        jt = g["joints"].astype(float)
+    jt, tracks = joint_tracks(clip)
     lo, hi = frames if frames else (0, len(jt) - 1)
     if not 0 <= lo <= hi < len(jt):
         raise ValueError("Frame endpoints must fall within the clip")
     bodies = Path(clip) / "bodies.npz"
     rig = rig_flags(bodies, clip, (lo, hi)) if bodies.exists() else []
-    for pid in pids if pids is not None else range(jt.shape[1]):
-        if not 0 <= pid < jt.shape[1]:
+    for pid in pids if pids is not None else tracks:
+        if pid not in tracks:
             raise ValueError("Invalid player id")
-        fl, _ = flags(env, jt[lo : hi + 1, pid])
+        fl, _ = flags(env, jt[lo : hi + 1, tracks[pid]])
         for f in sorted(rig, key=lambda f: -f["score"]):
             if f["pid"] == pid:
                 print(f["text"])

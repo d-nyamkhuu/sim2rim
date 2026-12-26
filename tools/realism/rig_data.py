@@ -15,6 +15,19 @@ def rotation(matrix):
     return u @ vt
 
 
+def joint_tracks(clip):
+    """Resolve recorded player IDs to columns, including older archives without track_ids."""
+    with np.load(Path(clip) / "gt.npz") as gt:
+        joints = gt["joints"].astype(float)
+        ids = gt["track_ids"].tolist() if "track_ids" in gt else None
+    if ids is None:
+        scene = Path(clip) / "scene.json"
+        ids = [p["pid"] for p in json.loads(scene.read_text())["people"]] if scene.exists() else list(range(joints.shape[1]))
+    if len(ids) != joints.shape[1] or len(set(ids)) != len(ids):
+        raise ValueError("Expected one unique ID per joint track")
+    return joints, {pid: k for k, pid in enumerate(ids)}
+
+
 def validate(clip, archive):
     """Validate clip alignment when known. Older exports only carry frame and track IDs."""
     scene = json.loads((Path(clip) / "scene.json").read_text())
