@@ -146,6 +146,6 @@ class GameTests(unittest.TestCase):
 
     def test_invalid_inputs(self):
         for kw in (dict(scenario="unknown"), dict(duration=0), dict(court="fake"),
-                   dict(pace=.2), dict(hand="either"), dict(defense="none")):
+                   dict(pace=0.), dict(hand="either"), dict(defense="none")):
             with self.assertRaises(ValueError):
                 simulate(**kw)

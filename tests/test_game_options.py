@@ -45,6 +45,16 @@ class GameOptions(unittest.TestCase):
         self.assertEqual(g.primary, int(g.actors[2]["hand"] == "right"))
         self.assertTrue(g.hands[g.t, 2, g.primary])
 
+    def test_positive_pace_scales_events_inside_physical_limits(self):
+        rates = [.2, .84, 1.19, 1.47, 3.]
+        times = []
+        for pace in rates:
+            r = simulate("live", 1, 1., pace=pace, hand="random")
+            self.assertEqual(r.meta["pace"], pace)
+            self.assertTrue(.6 <= r.meta["effective_pace"] <= 1.8)
+            times.append(next(e["tick"] for e in r.events if e["type"] == "pass"))
+        self.assertTrue(all(a > b for a, b in zip(times, times[1:])))
+
     def test_invalid_options(self):
         for kw in (dict(warmup=-.1), dict(warmup=np.nan), dict(attack_sign=0)):
             with self.assertRaises(ValueError):

@@ -59,8 +59,11 @@ class Game:
             raise ValueError(f"Unknown opening {scenario}")
         if hand == "random":
             hand = "left" if rng(seed, "hand:0").random() < .18 else "right"
-        if pace not in (1., 1.5) or hand not in ("left", "right"):
-            raise ValueError("Expected pace 1 or 1.5, hand left or right")
+        if not np.isfinite(pace) or pace <= 0 or hand not in ("left", "right"):
+            raise ValueError("Expected positive finite pace and a valid shooting hand")
+        requested_pace = float(pace)
+        # Keep enough time for a plant, a single floor bounce and recovery.
+        pace = float(np.clip(pace, .6, 1.8))
         defense = "zone_23" if defense == "zone" else defense
         court = "nba" if court == "pro" else court
         if defense not in DEFENSES or court not in COURTS:
@@ -79,8 +82,8 @@ class Game:
         self.reads, self.aims = rng(seed, "reads"), rng(seed, "aims")
         self.moves = rng(seed, "ball_handling")
         self.meta = dict(scenario=scenario, source="game", seed=seed, court=court,
-                         rim=list(self.court.rim), defense=defense, hand=hand, pace=pace,
-                         warmup_ticks=self.preroll)
+                         rim=list(self.court.rim), defense=defense, hand=hand, pace=requested_pace,
+                         effective_pace=pace, warmup_ticks=self.preroll)
         self.style = rng(seed, "strides").uniform([0., .95], [1., 1.06], (13, 2))
         n = self.end + 1 + 20*HZ  # finish the last planned action before cropping
         self.ball = np.zeros((n, 3))
@@ -95,7 +98,13 @@ class Game:
             self._directed(scenario, hand)
 
     def _directed(self, scenario, hand):
-        req = request(scenario, self.seed, self.pace, hand)
+        req = request(scenario, self.seed, 1., hand)
+        # Directed windows also have a fixed landing horizon and starting
+        # velocity. Rescale the requested event intervals, never gravity.
+        rate = float(np.clip(self.pace, .91, 1.5))
+        req["pace"] = rate
+        req["windows"] = {name: [round(t/rate) for t in bounds]
+                          for name, bounds in req["windows"].items()}
         req["rim"] = self.meta["rim"]
         result = plan(req)
         choices = result.meta["attempts"]
@@ -692,7 +701,7 @@ def main():
     parser.add_argument("--duration", type=float, default=6.)
     parser.add_argument("--warmup", type=float, default=0.)
     parser.add_argument("--attack-sign", type=int, choices=(-1, 1), default=1)
-    parser.add_argument("--pace", type=float, choices=[1., 1.5], default=1.)
+    parser.add_argument("--pace", type=float, default=1.)
     parser.add_argument("--hand", choices=["left", "right", "random"], default="right")
     parser.add_argument("--court", choices=(*COURTS, "pro"), default="nba")
     parser.add_argument("--defense", choices=(*DEFENSES, "zone"), default="man")
