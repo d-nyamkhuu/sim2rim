@@ -74,3 +74,33 @@ class ShotTests(unittest.TestCase):
                 e = trace.events[0]
                 at_tick = ballistic(e["position"], e["velocity"], e["tick"] - e["contact_tick"])
                 np.testing.assert_allclose(trace.positions[e["tick"]], at_tick)
+
+    def test_board_outline_setback_and_thickness(self):
+        from rim.dimensions import court_for
+        from rim.physics import shot
+        for league in ("nba", "wnba", "fiba"):
+            for side in (-1, 1):
+                for profile, hits in (("rect", True), ("fan", False)):
+                    c = court_for(league, profile)
+                    rim = c.rim_center(side)
+                    v = [side*4, 0., .65]
+                    start = [c.board*side-.5*side, .65, c.backboard_bottom+.91]
+                    trace = shot(start, v, 21, rim, court=c)
+                    self.assertEqual(bool(trace.events), hits)
+                    if hits:
+                        self.assertAlmostEqual(trace.events[0]["position"][0]*side, c.board-c.ball_radius)
+                    rear = [c.board*side+.5*side, 0., c.backboard_bottom+.5]
+                    rebound = shot(rear, [-side*4, 0., .65], 21, rim, court=c)
+                    self.assertAlmostEqual(rebound.events[0]["position"][0]*side,
+                                           c.board+c.backboard_thickness+c.ball_radius)
+
+    def test_venue_and_ball_specific_floor(self):
+        from rim.dimensions import court_for
+        tight = court_for("wnba", environment="gym")
+        open_air = court_for("wnba", environment="outdoor")
+        for c in (tight, open_air):
+            trace = flight([0, 7, 1.2], [0., 6., 0.], 66, court=c)
+            impacts = {e["type"]: e for e in trace.events}
+            self.assertEqual("wall_hit" in impacts, c == tight)
+            self.assertEqual(impacts["bounce"]["position"][2], .1155)
+            self.assertTrue((trace.positions[:, 2] >= .1155).all())

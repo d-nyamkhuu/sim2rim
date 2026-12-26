@@ -4,11 +4,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .dimensions import COURTS
 from .timeline import HZ
 
 GRAVITY = 9.81
-RADIUS = 0.12
-RING_RADIUS = 0.2286  # clear inside radius
+NBA = COURTS["nba"]
+RADIUS = NBA.ball_radius
+RING_RADIUS = NBA.rim_radius
 FLOOR_RESTITUTION = .78
 _G = np.array([0., 0., -GRAVITY])
 
@@ -42,83 +44,27 @@ class Flight:
     events: list[dict]
 
 
-def flight(start, velocity, intervals, *, rim=None):
-    """Generate launch through the last sample, inclusive.
-
-    Event ticks are relative to launch. Floor contacts occur at the exact
-    fractional time and are announced at the first tick at or after contact.
-    The prototype admits clean shots only. Ring and board intersections reject
-    an arc during planning, never redirect a committed shot.
-    """
-    point = np.asarray(start, float)
-    v = np.array(velocity, float)
-    if point[2] < RADIUS or intervals < 0:
-        raise ValueError("Invalid start of flight")
-    samples = np.arange(intervals + 1)
-    path = ballistic(point, v, samples)
-    events = []
-    impact = downward_time(point[2], v[2], RADIUS) * HZ
-    if point[2] == RADIUS and v[2] <= 0:
-        impact = 0.
-
-    if rim is not None:
-        rim = np.asarray(rim)
-        through = downward_time(point[2], v[2], rim[2]) * HZ
-        # Conservative swept test. Over a subinterval of 1/8 tick a point
-        # can move at most max_speed / (16 HZ) from the nearest sample.
-        duration = min(impact, intervals)
-        end_velocity = v + _G * duration / HZ
-        pad = max(np.linalg.norm(v), np.linalg.norm(end_velocity)) / (16 * HZ)
-        sweep = ballistic(point, v, np.linspace(0, duration, int(np.ceil(duration * 8)) + 1))
-        dx, dy, dz = (sweep - rim).T
-        ring = np.hypot(np.hypot(dx, dy) - (RING_RADIUS + .009), dz)
-        # Simple rectangular board, .381 m behind hoop centre, normal to X.
-        board = np.hypot(np.abs(dx - np.copysign(.381, rim[0])),
-                         np.hypot(np.maximum(0, abs(dy) - .915),
-                                  np.maximum(0, abs(dz - .38) - .535)))
-        if np.min(ring) < RADIUS + .009 + pad or np.min(board) < RADIUS + pad:
-            raise ValueError("Ring or board collision")
-        if through <= duration + 1e-9:
-            crossing = ballistic(point, v, through)
-            if np.linalg.norm(crossing[:2] - rim[:2]) + RADIUS <= RING_RADIUS:
-                events.append(dict(tick=int(np.ceil(through - 1e-9)), type="score"))
-
-    elapsed = 0.
-    while impact <= intervals:
-        point = ballistic(point, v, impact - elapsed)
-        point[2] = RADIUS
-        v[2] = -FLOOR_RESTITUTION * (v[2] - GRAVITY * (impact - elapsed) / HZ)
-        v[:2] *= .93
-        tick = int(np.ceil(impact))
-        if v[2] < .1:  # stop resolving sub-millimetre hops
-            v[:] = 0
-        events.append(dict(tick=tick, type="bounce", contact_tick=float(impact),
-                           position=point.tolist(), velocity=v.tolist()))
-        if v[2] == 0:
-            path[tick:] = point
-            break
-        path[tick:] = ballistic(point, v, samples[tick:] - impact)
-        elapsed = impact
-        impact += 2 * v[2] * HZ / GRAVITY
-    return Flight(path, events)
+def flight(start, velocity, intervals, *, rim=None, court=NBA):
+    """Pass or clean-arc probe, with floor and venue wall collisions."""
+    return shot(start, velocity, intervals, rim, court=court, clean=True)
 
 
-def bounce_aim(start, target, ticks):
+def bounce_aim(start, target, ticks, *, court=NBA):
     """Solve a one-bounce pass, catching on the rise.
 
     Bisect the impact time using the vertical endpoint residual. Then account
     for the loss of horizontal speed across the floor in the range equation.
     """
-    if ticks <= 0 or min(start[2], target[2]) <= RADIUS:
+    if ticks <= 0 or min(start[2], target[2]) <= court.ball_radius:
         raise ValueError("Invalid bounce contacts")
     total = ticks / HZ
     lo, hi = 0., total
     for _ in range(48):
         before = (lo + hi) * .5
         after = total - before
-        vz = (RADIUS - start[2]) / before + .5 * GRAVITY * before
+        vz = (court.ball_radius - start[2]) / before + .5 * GRAVITY * before
         rebound = FLOOR_RESTITUTION * (GRAVITY * before - vz)
-        height = RADIUS + after * (rebound - .5 * GRAVITY * after)
+        height = court.ball_radius + after * (rebound - .5 * GRAVITY * after)
         if height > target[2]:
             lo = before
         else:
@@ -129,28 +75,56 @@ def bounce_aim(start, target, ticks):
     return np.r_[horizontal, vz]
 
 
-def _obstacle_offset(position, rim, ring):
+def _obstacle_offset(position, rim, ring, court):
     """Vector from the nearest point on the hoop centreline or board."""
     offset = position - rim
     if ring:
         flat = offset[..., :2]
         radius = np.linalg.norm(flat, axis=-1, keepdims=True)
         direction = np.where(radius < 1e-12, [1., 0.], flat/np.maximum(radius, 1e-12))
-        flat -= (RING_RADIUS + .009)*direction
+        flat -= (court.rim_radius + court.rim_tube)*direction
     else:
-        offset[..., 0] -= np.copysign(.381, rim[0])
-        offset[..., 1] -= np.clip(offset[..., 1], -.915, .915)
-        offset[..., 2] -= np.clip(offset[..., 2], -.155, .915)
+        # The surveyed X coordinate is the front face. Extrude away from
+        # the playing surface. For fan boards project onto the nearest
+        # perimeter segment only when outside the convex profile.
+        side = np.copysign(1., rim[0])
+        x = offset[..., 0]*side - court.setback
+        offset[..., 0] = side*(x - np.clip(x, 0., court.backboard_thickness))
+        yz = offset.reshape(-1, 3)[:, 1:]
+        yz[:, 1] += court.rim_height
+        if court.board_shape == "fan":
+            near = abs(offset[..., 0]).reshape(-1) <= court.ball_radius
+            outline = court.board_profile()
+            edges = np.roll(outline, -1, axis=0)-outline
+            delta = yz[near, None] - outline
+            outside = np.any(edges[:, 0]*delta[:, :, 1] < edges[:, 1]*delta[:, :, 0], axis=1)
+            u = np.sum(delta*edges, axis=-1)/np.sum(edges*edges, axis=-1)
+            normal = delta - edges*np.clip(u, 0., 1.)[..., None]
+            nearest = np.argmin(np.sum(normal*normal, axis=2), axis=1)
+            yz[near] = normal[np.arange(len(nearest)), nearest]*outside[:, None]
+        else:
+            width = court.backboard_width / 2
+            yz[:, 0] -= np.clip(yz[:, 0], -width, width)
+            bottom = court.backboard_bottom
+            yz[:, 1] -= np.clip(yz[:, 1], bottom, bottom + court.backboard_height)
     return offset
 
 
-def _first_hit(point, velocity, duration, rim):
+def _first_hit(point, velocity, duration, rim, court):
     """Bracket contacts at sub-tick resolution, bisect to the sphere surface."""
+    hits = []
+    for axis, extent in enumerate(court.walls):
+        if velocity[axis]:
+            wall = np.copysign(extent-court.ball_radius, velocity[axis])
+            dt = (wall-point[axis])*HZ / velocity[axis]
+            if -1e-8 <= dt <= duration:
+                hits.append((max(0., dt), "wall_hit", -np.sign(wall)*np.eye(3)[axis]))
+    if rim is None:
+        return min(hits, key=lambda item: item[0], default=(np.inf, None, None))
     times = np.linspace(0., duration, int(np.ceil(duration*8))+1)
     samples = ballistic(point, velocity, times)
-    hits = []
-    for ring, radius in ((True, RADIUS+.009), (False, RADIUS)):
-        offsets = _obstacle_offset(samples, rim, ring)
+    for ring, radius in ((True, court.ball_radius+court.rim_tube), (False, court.ball_radius)):
+        offsets = _obstacle_offset(samples, rim, ring, court)
         inside = np.linalg.norm(offsets, axis=-1) < radius - 1e-9
         entries = np.flatnonzero(inside[1:] & ~inside[:-1])
         if not len(entries):
@@ -159,24 +133,26 @@ def _first_hit(point, velocity, duration, rim):
         lo, hi = times[k:k+2]
         for _ in range(26):
             middle = (lo+hi)*.5
-            offset = _obstacle_offset(ballistic(point, velocity, middle), rim, ring)
+            offset = _obstacle_offset(ballistic(point, velocity, middle), rim, ring, court)
             if np.linalg.norm(offset) < radius:
                 hi = middle
             else:
                 lo = middle
         hits.append((lo, "rim_hit" if ring else "board_hit", offset/np.linalg.norm(offset)))
-    return min(hits, default=(np.inf, None, None))
+    return min(hits, key=lambda item: item[0], default=(np.inf, None, None))
 
 
-def shot(start, velocity, intervals, rim):
+def shot(start, velocity, intervals, rim, *, court=NBA, clean=False):
     """Resolve rim and board rebounds, net drag and subsequent floor bounces.
 
-    Contact normals use the tube of the rim and rectangular board, including
+    Contact normals use the tube of the rim and extruded board, including
     its edges. The net is a dissipative impulse below a made basket. Each
     impulse records the outgoing velocity at its fractional contact tick.
     """
-    point, v, rim = (np.asarray(x, float) for x in (start, velocity, rim))
-    if intervals < 0 or point[2] < RADIUS:
+    point, v = np.asarray(start, float), np.asarray(velocity, float)
+    if rim is not None:
+        rim = np.asarray(rim, float)
+    if intervals < 0 or point[2] < court.ball_radius:
         raise ValueError("Invalid start of shot")
     path = np.empty((intervals+1, 3))
     events = []
@@ -184,20 +160,20 @@ def shot(start, velocity, intervals, rim):
     scored = net = grounded = False
     for _ in range(128):
         remaining = intervals-elapsed
-        floor = downward_time(point[2], v[2], RADIUS)*HZ
-        if point[2] == RADIUS and v[2] <= 0:
+        floor = downward_time(point[2], v[2], court.ball_radius)*HZ
+        if point[2] == court.ball_radius and v[2] <= 0:
             floor = 0.
-        dt, kind, normal = _first_hit(point, v, min(floor, remaining), rim)
+        dt, kind, normal = _first_hit(point, v, min(floor, remaining), rim, court)
         if floor < dt:
             dt, kind = floor, "bounce"
-        if not grounded and not scored:
+        if rim is not None and not grounded and not scored:
             crossing = downward_time(point[2], v[2], rim[2])*HZ
             if crossing <= min(remaining, dt)+1e-9:
                 location = ballistic(point, v, crossing)
-                if np.linalg.norm(location[:2]-rim[:2]) <= RING_RADIUS-RADIUS:
+                if np.linalg.norm(location[:2]-rim[:2]) <= court.rim_radius-court.ball_radius:
                     scored = True
                     events.append(dict(tick=int(np.ceil(elapsed+crossing-1e-9)), type="score"))
-        if scored and not net:
+        if scored and not net and not clean:
             drag = downward_time(point[2], v[2], rim[2]-.17)*HZ
             if drag < dt:
                 dt, kind = drag, "net"
@@ -207,12 +183,14 @@ def shot(start, velocity, intervals, rim):
         path[first:end+1] = ballistic(point, v, np.arange(first, end+1)-elapsed)
         if dt > remaining:
             return Flight(path, events)
+        if clean and kind in ("board_hit", "rim_hit"):
+            raise ValueError("Ring or board collision")
         point = ballistic(point, v, dt)
         v = v + _G*dt/HZ
         elapsed += dt
         if kind == "bounce":
             grounded = True
-            point[2] = RADIUS
+            point[2] = court.ball_radius
             v *= [.93, .93, -FLOOR_RESTITUTION]
             if v[2] < .1:
                 v[:] = 0.
@@ -220,7 +198,7 @@ def shot(start, velocity, intervals, rim):
             net = True
             v *= [.18, .18, .7]
         else:
-            restitution = .68 if kind == "rim_hit" else .76
+            restitution = {"rim_hit": .68, "board_hit": .76, "wall_hit": .55}[kind]
             radial = np.dot(v, normal)*normal
             v = .95*(v-radial) - restitution*radial
         tick = int(np.ceil(elapsed))
