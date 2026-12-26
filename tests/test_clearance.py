@@ -90,3 +90,14 @@ class ClearanceTests(unittest.TestCase):
             self.assertLess(gap, .69)
             self.assertTrue((np.abs(targets[1]) < floor.half).all())
             self.assertGreater(np.linalg.norm(targets[1]+[.14, 0.]-crossing), .32)
+
+    def test_expired_period_recovery(self):
+        r = rules.simulate(start="buzzer_beater", duration=5., seed=0, pace=.6,
+                           hand="right", attack_sign=1, max_event_attempts=1)
+        ticks = {e["type"]: e["tick"] for e in r.events}
+        self.assertLess(ticks["release"], ticks["buzzer"])
+        self.assertLess(ticks["buzzer"], ticks["score"])
+        self.assertLess(ticks["score"], ticks["catch"])
+        self.assertNotIn("inbound", ticks)
+        self.assertEqual(sum(e["type"] == "possession" for e in r.events), 1)
+        self.check_window(r, ticks["score"], ticks["catch"])

@@ -549,7 +549,10 @@ class Game:
             self.event("miss", tick=release+result, kind=kind, outcome="miss_"+kind)
         # Predict an attainable intercept after a bounce if necessary. Only
         # the current tick's realized reach can authorize the touch.
-        eligible = (np.array([shooter]) if not restart else
+        # Once a period has expired there is no live restart and no need
+        # to send the shooter back across the court for a dead ball.
+        expired = not restart and score is not None and self.game_clock <= result/HZ
+        eligible = (np.array([shooter]) if not restart and not expired else
                     sides(shooter)[1] if score else np.arange(10))
         path = trace.positions
         out = out_bounce(trace.events, self.court) if not score and restart else None
@@ -611,6 +614,8 @@ class Game:
             # player or report a rebound that was not actually secured.
             raise Infeasible("Loose ball could not be recovered within the pursuit window")
         self._trace(trace, release, self.t)
+        if expired:
+            self._control(catch)  # Dead-ball handling does not start a new possession.
         self.give(catch)
         self.event("catch")
         if not restart:
