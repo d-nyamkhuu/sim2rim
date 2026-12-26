@@ -7,18 +7,18 @@ corner colours, decimated. Written to <assets_dir>/crowd/c{VERSION}_{i:02d}.npz:
     V [n,3] float32   metres; origin = floor under the pelvis, +x = facing, +z = up
     F [m,3] int32     triangles
     C [m,3,3] uint8   sRGB corner colours
-    M [m] uint8       1 = clothing (may be re-tinted per instance), 0 = skin / hair / shoes
-    pose              "sit" | "sit_fwd" | "sit_arms" | "stand" | "stand_clap"
+    M [m] uint8       1 = upper garment (tinted per instance), 0 = other
+    far_V/F/C/M       lower detail for distant rows, same shape conventions
+    pose              one of the seated / standing names in POSES
 No textures or alpha at render time: spectators stay cheap (opaque, one material).
 """
-import json
 import math
 import os
 import sys
 
 import bpy
 import numpy as np
-from mathutils import Euler, Matrix
+from mathutils import Matrix, Vector
 
 VERSION = 1
 argv = sys.argv[sys.argv.index("--") + 1:]
@@ -34,41 +34,81 @@ if mod not in bpy.context.preferences.addons:
     bpy.ops.preferences.addon_enable(module=mod)
 from bl_ext.user_default.mpfb.services.humanservice import HumanService  # noqa: E402
 
-SUITS_M = ["male_casualsuit01", "male_casualsuit02", "male_casualsuit03", "male_casualsuit04", "male_casualsuit05",
-           "male_casualsuit06", "male_worksuit01", "male_elegantsuit01"]
-SUITS_F = ["female_casualsuit01", "female_casualsuit02", "female_casualsuit01", "female_casualsuit02", "female_sportsuit01",
-           "female_elegantsuit01"]
-HAIR_M = ["short01", "short02", "short03", "short04", "afro01", None, None, "cortu_short_messy_hair", "culturalibre_hair_01"]
-HAIR_F = ["bob01", "bob02", "long01", "ponytail01", "braid01", "afro01", "short03", "o4saken_long01", "toigo_blunt_bob",
-          "rehmanpolanski_hair_bun_brown", "elvs_french_braid_variation", "toigo_curled_under_bob"]
+SUITS_M = ["male_casualsuit02", "male_casualsuit03", "male_casualsuit04", "male_casualsuit05",
+           "male_casualsuit06", "male_elegantsuit01"]
+SUITS_F = ["female_casualsuit01", "female_casualsuit02"]
+HAIR_M = ["short01", "short02", "short03", "short04", "cortu_short_messy_hair", None, "afro01"]
+HAIR_F = ["braid01", "bob02", "long01", "ponytail01", "bob02", "afro01", "short03", "o4saken_long01", "toigo_blunt_bob",
+          "rehmanpolanski_hair_bun_brown", "short04", "toigo_curled_under_bob"]
 SHOES = ["shoes01", "shoes02", "shoes03", "shoes04", "shoes05", "shoes06"]
-SKINS = {("african", "m"): ["young_african_male", "middleage_african_male", "old_african_male"],
-         ("african", "f"): ["young_african_female", "middleage_african_female", "old_african_female"],
-         ("asian", "m"): ["young_asian_male", "middleage_asian_male", "old_asian_male"],
-         ("asian", "f"): ["young_asian_female", "middleage_asian_female", "old_asian_female"],
-         ("caucasian", "m"): ["young_caucasian_male", "middleage_caucasian_male", "old_caucasian_male"],
-         ("caucasian", "f"): ["young_caucasian_female", "middleage_caucasian_female", "old_caucasian_female"]}
-# pose: ordered (bone, armature-space axis, degrees), parents first. Armature frame: +x = left, -y = front, +z = up.
-# thigh x-90 = hip flexion (knee forward); calf x+90 = knee bend; spine x+ = lean forward; upperarm_l y+ / _r y- =
-# arm down; lowerarm x- = forearm forward.
-def _legs(flex=86, knee=88, spread=6):
-    return [("thigh_l", "x", -flex), ("thigh_l", "z", spread), ("thigh_r", "x", -flex), ("thigh_r", "z", -spread),
-            ("calf_l", "x", knee), ("calf_r", "x", knee)]
+# Armature frame +X left, -Y forward, +Z up. Directions are in spectator
+# coordinates (forward, outwards, up) and mirrored for the right arm.
+REST = ((0.33, 0.08, -1), (1, -0.24, -0.43))
+LAP = ((0.10, 0.08, -1), (1, -0.37, -0.33))
+CLAP = ((0.68, 0.08, -1), (0.43, -0.49, 0.98))
+RAISE = ((0.48, 0.25, 1), (0.20, -0.28, 1))
+DOWN = ((0, 0.12, -1), (0.32, 0.12, -1))
+LEAN = ((0.44, 0.07, -1), (1, -0.41, -0.29))
 
-
-def _arms(down=42, fwd=8, elbow=40, inward=0):
-    return [("upperarm_l", "y", down), ("upperarm_l", "x", -fwd), ("upperarm_r", "y", -down), ("upperarm_r", "x", -fwd),
-            ("lowerarm_l", "x", -elbow), ("lowerarm_l", "z", -inward), ("lowerarm_r", "x", -elbow), ("lowerarm_r", "z", inward)]
-
-
+# Lean at the waist, then the two arm gestures. Staff draw only from stand.
 POSES = {
-    "sit": [("spine_01", "x", -4)] + _legs() + _arms(),
-    "sit_fwd": [("spine_01", "x", 16), ("spine_02", "x", 10), ("neck_01", "x", -20)] + _legs(80, 96, 10) + _arms(40, 42, 28, 12),
-    "sit_arms": [("spine_01", "x", -8)] + _legs(88, 80, 4) + _arms(44, 12, 85, 50),
-    "stand": _arms(45, 2, 8),
-    "stand_clap": _arms(40, 35, 70, 30),
+    "sit": (2, LAP, REST),
+    "sit_lean": (19, LEAN, LEAN),
+    "sit_clap": (4, CLAP, CLAP),
+    "sit_relax": (-7, REST, LAP),
+    "sit_wave": (0, RAISE, LAP),
+    "sit_lap": (9, LAP, LAP),
+    "stand": (0, DOWN, DOWN),
+    "stand_clap": (5, CLAP, CLAP),
+    "stand_cheer": (-4, RAISE, RAISE),
 }
-POSE_ORDER = ["sit", "sit", "sit_fwd", "sit", "sit_arms", "sit", "sit_fwd", "stand", "sit", "stand_clap"]
+POSE_ORDER = ["sit", "sit_lap", "sit_lean", "sit_relax", "sit_clap", "sit", "sit_lean", "stand",
+              "sit_wave", "stand_clap", "sit_relax", "sit_lap", "sit_clap", "sit", "sit_lean",
+              "sit_lap", "sit", "stand", "sit_relax", "stand_cheer"]
+
+
+def pose_rig(rig, pose, rng):
+    bones = rig.pose.bones
+
+    def rotate(name, rotation):
+        bone = bones[name]
+        h = bone.head.copy()
+        bone.matrix = Matrix.Translation(h) @ rotation @ Matrix.Translation(-h) @ bone.matrix
+        bpy.context.view_layer.update()
+
+    def turn(name, degrees, axis="X"):
+        rotate(name, Matrix.Rotation(math.radians(degrees), 4, axis))
+
+    def aim(name, direction):
+        v = bones[name].vector.normalized()
+        rotate(name, v.rotation_difference(Vector(direction).normalized()).to_matrix().to_4x4())
+
+    lean, left, right = POSES[pose]
+    if rng.random() < 0.5:
+        left, right = right, left
+    lean += rng.uniform(-3, 3)
+    turn("spine_01", lean * 0.6)
+    turn("spine_02", lean * 0.4)
+    turn("neck_01", -lean + rng.uniform(-5, 6))
+    turn("head", rng.uniform(-21, 21), "Z")
+    for side, sign, arm in (("_l", 1, left), ("_r", -1, right)):
+        if pose.startswith("sit"):
+            foot = bones["foot" + side].vector.copy()
+            aim("thigh" + side, (sign * rng.uniform(-0.05, 0.08), -1, -0.04))
+            aim("calf" + side, (sign * rng.uniform(-0.06, 0.06), rng.uniform(0.02, 0.22), -1))
+            aim("foot" + side, foot)
+        # First bring the rest-pose arms alongside the body to keep natural
+        # shoulder twist, then aim the elbow and wrist independently.
+        turn("upperarm" + side, sign * 42, "Y")
+        if arm == RAISE:
+            turn("upperarm" + side, -155)
+        for bone, (fwd, out, up) in zip(("upperarm", "lowerarm"), arm):
+            aim(bone + side, (sign * out, -fwd + rng.uniform(-0.06, 0.06), up))
+        if arm in (REST, LAP, LEAN):
+            # Pronate the forearm so the palm lies on the lap, rather
+            # than cupping empty space between the knees.
+            axis = bones["lowerarm" + side].vector.normalized()
+            turn("lowerarm" + side, sign * (75 if arm == REST else 48), axis)
 
 
 def srgb_px(path):
@@ -92,12 +132,21 @@ def diffuse_of(folder):
     return os.path.join(folder, pn[0]) if pn else None
 
 
-def lin2srgb(c):
-    c = np.clip(c, 0, 1)
-    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
+def shirt_vertices(ob):
+    """Classify connected garments in the rest pose, before bending the waist."""
+    mesh = ob.data
+    labels = np.arange(len(mesh.vertices))
+    for edge in mesh.edges:
+        a, b = edge.vertices
+        if labels[a] != labels[b]:
+            labels[labels == labels[b]] = labels[a]
+    z = np.array([v.co.z for v in mesh.vertices])
+    highest = np.full(len(labels), -np.inf)
+    np.maximum.at(highest, labels, z)
+    return highest[labels] > z.max() - 0.20 * np.ptp(z)
 
 
-def eval_tris(ob, tex, tint=(1, 1, 1), flat=None, alpha_cut=None):
+def eval_tris(ob, tex, alpha_cut=None, clothes=False):
     """Evaluated world-space triangles of ob with corner colours sampled from tex (sRGB uint8)."""
     dg = bpy.context.evaluated_depsgraph_get()
     ev = ob.evaluated_get(dg)
@@ -113,28 +162,19 @@ def eval_tris(ob, tex, tint=(1, 1, 1), flat=None, alpha_cut=None):
     lv = np.empty(len(me.loops), np.int32)
     me.loops.foreach_get("vertex_index", lv)
     tri = lv[tl].reshape(-1, 3)
-    if flat is not None or tex is None or me.uv_layers.active is None:
-        col = np.tile(np.asarray(flat if flat is not None else (0.5, 0.5, 0.5), np.float32), (nt, 3, 1))
-        alpha = np.ones((nt, 3))
-    else:
-        uv = np.empty(len(me.loops) * 2, np.float32)
-        me.uv_layers.active.data.foreach_get("uv", uv)
-        uv = uv.reshape(-1, 2)[tl].reshape(-1, 3, 2)
-        px, w, h = tex
-        # sample at the corner and pulled 35 % towards the face centre (avoids seams bleeding in)
-        uvc = uv * 0.65 + uv.mean(1, keepdims=True) * 0.35
-        x = np.clip((uvc[..., 0] % 1.0) * w, 0, w - 1).astype(int)
-        y = np.clip((uvc[..., 1] % 1.0) * h, 0, h - 1).astype(int)
-        s = px[y, x]
-        col = lin2srgb(s[..., :3]) if False else s[..., :3]      # Image.pixels of sRGB png are already display-referred
-        alpha = s[..., 3]
+    mask = shirt_vertices(ob)[tri[:, 0]] if clothes else np.zeros(nt, bool)
+    uv = np.empty(len(me.loops) * 2, np.float32)
+    me.uv_layers.active.data.foreach_get("uv", uv)
+    uv = uv.reshape(-1, 2)[tl].reshape(-1, 3, 2)
+    px, w, h = tex
+    # Pull samples inward to avoid bleeding through texture seams.
+    uvc = uv * 0.65 + uv.mean(1, keepdims=True) * 0.35
+    x = np.clip((uvc[..., 0] % 1.0) * w, 0, w - 1).astype(int)
+    y = np.clip((uvc[..., 1] % 1.0) * h, 0, h - 1).astype(int)
+    rgba = px[y, x]
     ev.to_mesh_clear()
-    col = np.clip(col * np.asarray(tint), 0, 1)
-    P = V[tri]
-    if alpha_cut is not None:
-        keep = alpha.mean(1) > alpha_cut
-        P, col = P[keep], col[keep]
-    return P.astype(np.float32), (col * 255).astype(np.uint8)
+    keep = rgba[..., 3].mean(1) > alpha_cut if alpha_cut is not None else slice(None)
+    return V[tri[keep]], (rgba[keep, :, :3] * 255).astype(np.uint8), mask[keep].astype(np.uint8)
 
 
 def build(i, rng):
@@ -142,77 +182,104 @@ def build(i, rng):
         bpy.data.objects.remove(o)
     female = bool(rng.random() < 0.45)
     race = str(rng.choice(["african", "asian", "caucasian", "caucasian"]))
-    age = float(rng.choice([0.19, 0.27, 0.36, 0.45, 0.5, 0.55, 0.6, 0.65, 0.75, 0.9]))      # 0.19 ~ 8 y, 0.5 ~ 25 y, 0.9 ~ 80 y
+    age = float(rng.choice([0.46, 0.50, 0.56, 0.45, 0.5, 0.55, 0.6, 0.65, 0.75, 0.9]))
     macro = dict(gender=0.0 if female else 1.0, age=age, muscle=float(rng.uniform(0.2, 0.75)),
                  weight=float(np.clip(rng.normal(0.6, 0.22), 0.15, 1.0)), proportions=float(rng.uniform(0.3, 0.8)),
-                 height=float(rng.uniform(0.2, 0.85)),
+                 height=float(rng.uniform(0.35, 0.70)),
                  cupsize=0.5, firmness=0.5,
                  race={r: (1.0 if r == race else 0.0) for r in ("asian", "caucasian", "african")})
     bm = HumanService.create_human(feet_on_ground=True, macro_detail_dict=macro)
+    height = float(rng.uniform(1.57, 1.78) if female else rng.uniform(1.67, 1.92))
+    bpy.context.view_layer.update()
+    stature = float(bm.dimensions.z)
     rig = HumanService.add_builtin_rig(bm, "game_engine", import_weights=True)
-    sex = "f" if female else "m"
+    sex = "female" if female else "male"
     parts = []
     suit = str(rng.choice(SUITS_F if female else SUITS_M))
     hair = rng.choice(np.array(HAIR_F if female else HAIR_M, dtype=object))
     shoes = str(rng.choice(SHOES))
-    for kind, name, typ in (("clothes", suit, "Clothes"), ("clothes", shoes, "Clothes"), ("hair", hair, "Hair")):
+    beard = "wdg_scruffy_beard" if not female and rng.random() < 0.28 else None
+    for kind, name, typ in (("clothes", suit, "Clothes"), ("shoes", shoes, "Clothes"), ("hair", hair, "Hair"),
+                            ("eyes", "low-poly", "Eyes"), ("eyebrows", f"eyebrow{rng.integers(1, 13):03d}", "Eyebrows"),
+                            ("beard", beard, "Clothes")):
         if name is None:
             continue
-        folder = os.path.join(DATA, kind, name)
+        folder = os.path.join(DATA, "clothes" if kind in ("beard", "shoes") else kind, name)
         mh = [f for f in os.listdir(folder) if f.endswith(".mhclo")] if os.path.isdir(folder) else []
         if not mh:
-            print("CROWD: missing", folder)
-            continue
+            raise FileNotFoundError(folder)
         ob = HumanService.add_mhclo_asset(os.path.join(folder, mh[0]), bm, asset_type=typ, subdiv_levels=0,
                                           set_up_rigging=True, interpolate_weights=True, import_subrig=False,
                                           import_weights=True)
         parts.append((ob, kind, name, diffuse_of(folder)))
-    # pose
     pose = POSE_ORDER[i % len(POSE_ORDER)]
-    AX = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
-    for bn, ax, deg in POSES[pose]:
-        pb = rig.pose.bones.get(bn)
-        if pb is None:
-            continue
-        deg = deg + float(rng.normal(0, 3.0))
-        h = pb.head.copy()
-        pb.matrix = Matrix.Translation(h) @ Matrix.Rotation(math.radians(deg), 4, AX[ax]) @ Matrix.Translation(-h) @ pb.matrix
-        bpy.context.view_layer.update()
-    hb = rig.pose.bones.get("head")
-    if hb is not None:
-        h = hb.head.copy()
-        hb.matrix = Matrix.Translation(h) @ Matrix.Rotation(math.radians(rng.normal(0, 14)), 4, "Z") @ \
-            Matrix.Rotation(math.radians(rng.normal(-3, 6)), 4, "X") @ Matrix.Translation(-h) @ hb.matrix
-    bpy.context.view_layer.update()
-    # colours
-    tone = {"african": rng.uniform(0.30, 0.55), "asian": rng.uniform(0.85, 1.0), "caucasian": rng.uniform(0.9, 1.05)}[race]
-    skin_tint = float(rng.uniform(0.6, 1.15))
-    agek = "young" if age < 0.52 else ("middleage" if age < 0.7 else "old")
-    sk = [s for s in SKINS[(race, sex)] if s.startswith(agek)] or SKINS[(race, sex)]
-    skin_folder = os.path.join(DATA, "skins", sk[0])
-    skin_tex = diffuse_of(skin_folder) if os.path.isdir(skin_folder) else None
-    P, C, Mk = [], [], []
-    p, c = eval_tris(bm, srgb_px(skin_tex) if skin_tex else None, tint=(skin_tint,) * 3, flat=None if skin_tex else (0.7 * tone, 0.5 * tone, 0.4 * tone))
-    P.append(p); C.append(c); Mk.append(np.zeros(len(p), np.uint8))
-    hair_tint = np.array(rng.choice(np.array([(0.25, 0.2, 0.17), (0.5, 0.4, 0.3), (1.0, 0.9, 0.7), (0.6, 0.6, 0.62), (0.15, 0.13, 0.12)]))) * 1.6
-    for ob, kind, name, tex in parts:
-        is_hair = kind == "hair"
-        is_shoe = name.startswith("shoes")
-        p, c = eval_tris(ob, srgb_px(tex) if tex else None, tint=np.clip(hair_tint, 0, 1.4) if is_hair else (1, 1, 1),
-                         alpha_cut=0.35 if is_hair else 0.05)
-        P.append(p); C.append(c); Mk.append(np.full(len(p), 0 if (is_hair or is_shoe) else 1, np.uint8))
-    P = np.concatenate(P); C = np.concatenate(C); Mk = np.concatenate(Mk)
-    # frame: MakeHuman faces -Y in Blender -> rotate so +x is forward; origin on the floor under the pelvis
+    pose_rig(rig, pose, rng)
     pel = np.array(rig.matrix_world @ rig.pose.bones["pelvis"].head)
-    zmin = P[..., 2].min()
-    P = P - np.array([pel[0], pel[1], zmin])
-    P = np.stack([-P[..., 1], P[..., 0], P[..., 2]], -1)
-    seat_z = float(pel[2] - zmin)
-    V, F, C2, M2 = decimate(P, C, Mk, 2600 if pose.startswith("sit") else 2600)
-    np.savez_compressed(os.path.join(OUT, f"c{VERSION}_{i:02d}.npz"), V=V, F=F, C=C2, M=M2, pose=pose,
-                        pelvis_z=seat_z, female=female)
-    print(f"CROWD_OK {i} {pose} {suit} {hair} tris {len(F)} pelvis_z {seat_z:.2f} height {V[:, 2].max():.2f}")
-    return V, F, C2, M2
+    agek = "young" if age < 0.52 else ("middleage" if age < 0.7 else "old")
+    skin_folder = os.path.join(DATA, "skins", f"{agek}_{race}_{sex}")
+    skin_tint = rng.uniform(0.78, 1.02)
+    # Tint the brows and facial hair along with the scalp.
+    hair_color = rng.choice([(0.17, 0.12, 0.09), (0.32, 0.19, 0.12), (0.11, 0.08, 0.07),
+                             (0.52, 0.35, 0.19), (0.16, 0.13, 0.11)])
+    if age >= 0.70:
+        hair_color = np.full(3, rng.uniform(0.38, 0.7))
+
+    # Decimate each part separately so collapsed faces never weld through
+    # clothes or consume the tiny eye and brow geometry. Both levels use
+    # the same rig, baked colours and contact points.
+    meshes = []
+    for ob, kind, name, tex in [(bm, "skin", "", diffuse_of(skin_folder)), *parts]:
+        if kind == "eyes":
+            tex = os.path.join(DATA, "eyes", "materials", "brown_eye.png")
+        if not tex:
+            raise ValueError(f"Missing texture for {kind} {name}")
+        p, c, mask = eval_tris(ob, srgb_px(tex), clothes=kind == "clothes", alpha_cut=0.22 if kind in ("hair", "eyebrows", "beard") else None)
+        p = p - pel
+        p = np.stack([-p[..., 1], p[..., 0], p[..., 2]], -1)
+        if kind == "shoes" and suit == "female_casualsuit01":
+            # Keep the high sock under the boot-cut jeans.
+            above = p[..., 2].min(axis=1) > p[..., 2].min() + 0.12 * stature / 1.7
+            p, c, mask = p[~above], c[~above], mask[~above]
+        if kind == "clothes" and (female or suit == "male_casualsuit02"):
+            # A tiny multicolour chest print aliases badly on distant fans.
+            # Keep the cloth hue and restrict high contrast to the seams.
+            shirt = mask.astype(bool)
+            cloth = c[shirt].astype(float)
+            base = np.median(cloth, axis=(0, 1))
+            shade = np.clip(cloth.mean(2, keepdims=True) / base.mean(), 0.73, 1.12)
+            c[shirt] = np.minimum(shade * base, 255).astype(np.uint8)
+        if kind == "skin":
+            c = np.clip(c * skin_tint, 0, 255).astype(np.uint8)
+        elif kind in ("hair", "eyebrows", "beard"):
+            value = c.mean(2, keepdims=True)
+            color = hair_color if kind == "hair" else hair_color * 0.58
+            c = np.clip((0.84 + 0.16 * value / max(1, value.mean())) * color * 255, 0, 255).astype(np.uint8)
+        budget = {"skin": (5100, 1150), "clothes": (3200, 730), "hair": (1550, 460), "shoes": (880, 260),
+                  "eyes": (400, 85), "eyebrows": (120, 36), "beard": (370, 110)}[kind]
+        meshes.append((p, c, mask, budget))
+    # Normalize to a plausible height before seating. Use the unposed
+    # stature so raised hands and tall hair don't shrink the person.
+    scale = height / stature
+    arrays = {}
+    for level, prefix in enumerate(("", "far_")):
+        levels = [decimate(p, c, mask, budget[level]) for p, c, mask, budget in meshes]
+        vs, fs, cs, ms = zip(*levels)
+        offsets = np.cumsum([0] + [len(v) for v in vs[:-1]])
+        V = np.concatenate(vs) * scale
+        # Allow for small yaw and sway within a 60 cm row pitch.
+        V[:, 1] *= min(1.0, 0.267 / np.abs(V[:, 1]).max())
+        F = np.concatenate([f + off for f, off in zip(fs, offsets)]).astype(np.int32)
+        V[:, 2] -= V[:, 2].min()
+        if pose.startswith("sit"):
+            # Adjust shin length to match the cushion, leaving the upper
+            # body, lap, thighs and shoe soles rigid.
+            seat = V[(V[:, 0] < 0.135) & (V[:, 0] > -0.18), 2].min()
+            V[:, 2] += (0.439 - seat) * np.clip((V[:, 2] - 0.08) / (seat - 0.08), 0, 1)
+        for key, data in zip(("V", "F", "C", "M"), (V, F, np.concatenate(cs), np.concatenate(ms))):
+            arrays[prefix + key] = data
+    np.savez_compressed(os.path.join(OUT, f"c{VERSION}_{i:02d}.npz"), **arrays, pose=pose, female=female)
+    print(f"CROWD_OK {i} {pose} {suit} {hair} tris {len(arrays['F'])} {len(F)} height {V[:, 2].max():.2f}")
+    return tuple(arrays[key] for key in ("V", "F", "C", "M"))
 
 
 def decimate(P, C, Mk, target):
@@ -246,7 +313,13 @@ def decimate(P, C, Mk, target):
     F = lv[tl].reshape(-1, 3)
     ob.evaluated_get(dg).to_mesh_clear()
     bpy.data.objects.remove(ob)
-    return V.reshape(-1, 3), F.astype(np.int32), (col[..., :3] * 255).astype(np.uint8), (col[..., 3].mean(1) > 0.5).astype(np.uint8)
+    bpy.data.meshes.remove(me)
+    # A collapsed triangle may span several texture samples. Reconcile
+    # their colours at each shared vertex to avoid a patchwork of facets.
+    rgb = np.zeros((len(V) // 3, 3), np.float64)
+    np.add.at(rgb, F.ravel(), col[..., :3].reshape(-1, 3))
+    rgb /= np.maximum(1, np.bincount(F.ravel(), minlength=len(rgb)))[:, None]
+    return V.reshape(-1, 3), F, (rgb[F] * 255).astype(np.uint8), (col[..., 3].mean(1) > 0.5).astype(np.uint8)
 
 
 def preview(models, path):
@@ -282,15 +355,10 @@ def preview(models, path):
 
 
 if __name__ == "__main__":
-    rng = np.random.default_rng(20261117)
     models = []
     for i in range(N):
-        try:
-            models.append(build(i, np.random.default_rng([20261117, i])))
-        except Exception as e:  # noqa: BLE001
-            import traceback
-            traceback.print_exc()
-            print("CROWD_FAIL", i, e)
+        models.append(build(i, np.random.default_rng([20261117, i])))
+        bpy.data.orphans_purge(do_recursive=True)
     if PREVIEW and models:
         preview(models, PREVIEW)
     print("CROWD_DONE", len(models))
