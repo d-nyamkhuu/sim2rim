@@ -236,6 +236,7 @@ def preferred_request(name):
         return "halfcourt", name
     start = {
         "referee_signal:timeout": "timeout",
+        "referee_signal:ref_count": "inbound",
         "referee_signal:goaltending": "goaltending",
         "referee_signal:ref_whistle": "double_dribble",
         "jump_ball": "jump_ball",
@@ -266,6 +267,7 @@ def preferred_request(name):
     }.get(name, "halfcourt")
     outcome = {
         "referee_signal": "tov_travel",
+        "referee_signal:ref_three": "make_three",
         "referee_signal:ref_travel": "tov_travel",
         "referee_signal:ref_charge": "tov_charge",
         "referee_signal:ref_point": "tov_step_out",

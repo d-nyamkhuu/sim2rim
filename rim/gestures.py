@@ -58,31 +58,43 @@ def _greet(r, event):
 
 def _signal(r, event):
     when = event["tick"]
-    peak = when + 34
+    kind = {"score": "ref_three", "inbound": "ref_count"}.get(event["type"], _SIGNALS.get(event.get("kind"), "ref_whistle"))
+    rise, duration = 34, 108
+    if kind == "ref_count":
+        release = next(
+            (e["tick"] for e in r.events if e["type"] == "pass" and e["actor"] == event["actor"] and e["tick"] >= when), when + 78
+        )
+        rise = min(28, release - when)
+        duration = release - when + 24
+    peak = when + rise
     if peak >= len(r):
         return
-    span = slice(when, min(len(r), when + 109))
+    span = slice(when, min(len(r), when + duration + 1))
     refs = [i for i in range(10, 13) if not r.hands[span, i].any()]
     if not refs:
         return
-    ref = min(
-        refs, key=lambda i: np.linalg.norm(r.joints[when, i, J["chest"]] - r.ball[when])
-    )
-    kind = _SIGNALS.get(event.get("kind"), "ref_whistle")
+    ref = min(refs, key=lambda i: np.linalg.norm(r.joints[when, i, J["chest"]] - r.ball[when]))
     pose = r.joints[span, ref]
     dt = np.arange(span.stop - span.start)
-    amount = smooth(dt / 34) * smooth((108 - dt) / 37)
+    amount = smooth(dt / max(1, rise)) * smooth((duration - dt) / min(37, duration - rise))
     left = unit(pose[:, J["l_shoulder"]] - pose[:, J["r_shoulder"]])
     f = unit(np.cross(left, UP))
-    if kind == "ref_travel":
+    if kind == "ref_three":
+        for side, sign in (("l", 1), ("r", -1)):
+            goal = pose[:, J[f"{side}_shoulder"]] + 0.68 * UP + sign * 0.10 * left
+            _reach(r, ref, span, goal, amount, side)
+    elif kind == "ref_count":
+        sweep = 0.22 * np.cos((dt[:, None] - rise) * np.pi / 54.0)
+        goal = pose[:, J["r_shoulder"]] + 0.18 * f - 0.54 * left + sweep * UP
+        _reach(r, ref, span, goal, amount)
+    elif kind == "ref_travel":
         for side, direction in (("l", 1), ("r", -1)):
             turn = dt[:, None] * 0.145
             goal = (
                 pose[:, J["chest"]]
                 + 0.38 * f
                 + 0.10 * UP
-                + direction
-                * (0.096 * np.cos(turn) * UP + 0.068 * np.sin(turn) * f + 0.07 * left)
+                + direction * (0.096 * np.cos(turn) * UP + 0.068 * np.sin(turn) * f + 0.07 * left)
             )
             _reach(r, ref, span, goal, amount, side)
     elif kind == "timeout":
@@ -103,14 +115,16 @@ def _signal(r, event):
             "type": "referee_signal",
             "actor": ref,
             "kind": kind,
-            "whistle_tick": when,
+            "begin_tick": when,
+            "end_tick": when + duration,
+            f"{event['type']}_tick": when,
         }
     )
 
 
 def apply(r):
     for event in list(r.events):
-        if event["type"] == "whistle":
+        if event["type"] in ("whistle", "inbound") or (event["type"] == "score" and event["points"] == 3):
             _signal(r, event)
         elif event["type"] == "action" and event.get("kind") == "charge_fall":
             from .charge import pose

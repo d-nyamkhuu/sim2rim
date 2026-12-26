@@ -173,3 +173,24 @@ class Officiating(unittest.TestCase):
             cos = (a * b).sum(1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
             self.assertLessEqual(np.degrees(np.arccos(cos.min())), 172.0)
         self.assertEqual(ACTION_MAP["charge_fall"], "defend")
+
+    def test_count_and_made_three_gestures(self):
+        from rim.rules import simulate as native
+
+        for kind, cause in (("ref_count", "inbound"), ("ref_three", "score")):
+            r = native(duration=3.0, seed=15, require_event="referee_signal:" + kind, max_event_attempts=1)
+            event = next(e for e in r.events if e.get("kind") == kind)
+            trigger = next(e for e in r.events if e["type"] == cause)
+            self.assertEqual(event[cause + "_tick"], trigger["tick"])
+            who, tick = event["actor"], event["tick"]
+            self.assertGreaterEqual(who, 10)
+            self.assertFalse(r.hands[tick, who].any())
+            points = r.joints[tick, who]
+            if cause == "score":
+                self.assertEqual(trigger["points"], 3)
+                for side in ("l", "r"):
+                    self.assertGreater(points[J[side + "_hand"], 2], points[J["head"], 2])
+            else:
+                throw = next(e for e in r.events if e["type"] == "pass")
+                self.assertLessEqual(tick, throw["tick"])
+                self.assertGreater(np.linalg.norm(points[J["r_hand"]] - points[J["r_shoulder"]]), 0.5)
