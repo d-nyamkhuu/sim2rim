@@ -32,3 +32,23 @@ class ClearanceTests(unittest.TestCase):
                 catch = next(e for e in r.events if e["type"] == "catch" and e["tick"] > net)
                 self.assertEqual(catch["actor"] % 2, 1)
                 self.check_window(r, net, catch["tick"])
+
+    def test_pass_clears_crossing_players_and_reaches_receiver(self):
+        from rim.physics import ballistic
+
+        for name, seed, inbound in (("jump_ball", 1, False), ("drive_kick", 3, False),
+                                    ("tov_charge", 2, False), ("alley_oop", 2, True),
+                                    ("putback", 1, True), ("double_dribble", 1, True)):
+            with self.subTest(name=name, seed=seed):
+                r = clip(name, seed)
+                launch = next(e for e in r.events if e["type"] == "pass"
+                              and e.get("inbound") == inbound)
+                start = launch["tick"]
+                catch = next(e for e in r.events if e["type"] == "catch" and e["tick"] > start)
+                stop = catch["tick"]
+                self.assertEqual(catch["actor"], launch["target"])
+                self.assertTrue((r.owner[start:stop] == -1).all())
+                self.assertEqual(r.owner[stop], launch["target"])
+                expected = ballistic(r.ball[start], launch["velocity"], np.arange(stop-start+1))
+                np.testing.assert_allclose(r.ball[start:stop+1], expected, atol=1e-6)
+                self.check_window(r, start, stop)

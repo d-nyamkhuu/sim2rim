@@ -292,6 +292,50 @@ class Game:
             return int(guards[col]), int(send + elapsed[row])
         return None
 
+    def _pass_path(self, target, send, end, bounce, skip, contested):
+        """Try a higher two-handed pass when a player crosses the flight path.
+
+        Anticipate the forward lean of a crouched defender. Pose solving
+        comes later, so reserve extra space for stride, turn and head motion.
+        A legal interception truncates the path before scoring clearance.
+        """
+        span = slice(send, end+1)
+        floor = self.floor
+        stance = floor.defend[span]
+        heights = np.array([person["height"] for person in self.actors])
+        xy = floor.xy[span] + (.08+.12*stance)[..., None]*floor.facing[span]
+        z = (.91-.05*stance)*heights + floor.jump[span]
+        heads = np.concatenate((xy, z[..., None]), axis=2)
+        options = [((.48, 0., .89) if skip else (.53, 0., .72), (.48, 0., .71))]
+        if not bounce:
+            options.extend([((.46, 0., .93), (.47, 0., .81)),
+                            ((.41, 0., 1.01), (.43, 0., .93)),
+                            ((.39, .17, 1.01), (.42, -.13, .93)),
+                            ((.39, -.17, 1.01), (.42, .13, .93))])
+        best = -1.
+        for release, receive in options:
+            launch = self.grip(self.handler, send, *release)
+            catch = self.grip(target, end, *receive)
+            v = (physics.bounce_aim(launch, catch, end-send, court=self.court)
+                 if bounce else physics.aim(launch, catch, end-send))
+            trace = physics.flight(launch, v, end-send, court=self.court)
+            steal = self._interception(send, end, trace) if contested else None
+            n = (steal[1] if steal else end) - send + 1
+            # A low throw through the chest must not outrank a playable
+            # overhead pass just because it misses the head by more.
+            delta = trace.positions[:n, None] - heads[:n]
+            delta[..., 2] = np.maximum(delta[..., 2], 0.)
+            gap = np.linalg.norm(delta, axis=2)
+            # Exempt only the reach window of each intended contact.
+            gap[:8, self.handler] = np.inf
+            gap[-8:, steal[0] if steal else target] = np.inf
+            gap = gap.min()
+            if gap > best:
+                best, path = gap, (release, v, trace, steal)
+            if best >= self.court.ball_radius + .22:
+                break
+        return path
+
     def pass_to(self, target, bounce=False, *, inbound=False, contested=False, skip=False):
         actor, start = self.handler, self.t
         send = start + round(42/self.pace)
@@ -302,31 +346,23 @@ class Game:
         origin = self.xy[actor].copy()
         throw_in = inbound and np.any(np.abs(origin) > self.floor.half)
         self.advance(send, origin, "throw_in" if throw_in else "pass", paused=inbound, target=target)
-        self.carry(start, .48 if skip else .53, 0., .89 if skip else .72)
-        if contested:
-            # Preview writes only uncommitted motion. Isolate the steering
-            # state so the actual step can end at an interception instead.
-            probe = copy(self.floor)
-            probe.marks = self.floor.marks.copy()
-            probe.velocity = self.floor.velocity.copy()
-            probe.switches = []
-            probe.move(end, actor, origin, "pass", target=target)
-        else:
-            self.advance(end, origin, "pass", paused=inbound, target=target)
-        target_point = self.grip(target, end, .48, 0., .71)
-        launch = self.ball[send]
-        v = (physics.bounce_aim(launch, target_point, end-send, court=self.court)
-             if bounce else physics.aim(launch, target_point, end-send))
-        trace = physics.flight(launch, v, end-send, court=self.court)
-        steal = self._interception(send, end, trace) if contested else None
-        if contested:
-            if steal:
-                end = steal[1]
-            self.advance(end, origin, "pass", paused=inbound, target=target)
+        # Preview writes only uncommitted motion. Isolate the steering
+        # state so the actual step can end at an interception instead.
+        probe = copy(self.floor)
+        probe.marks = self.floor.marks.copy()
+        probe.velocity = self.floor.velocity.copy()
+        probe.switches = []
+        probe.move(end, actor, origin, "pass", target=target)
+        release, v, trace, steal = self._pass_path(target, send, end, bounce, skip, contested)
+        self.carry(start, *release)
+        if steal:
+            end = steal[1]
+        self.advance(end, origin, "pass", paused=inbound, target=target)
         self._trace(trace, send, end)
         self.owner[send:end] = -1
         self.event("pass", tick=send, target=int(target), velocity=v.tolist(), bounce=bounce,
-                   kind="bounce" if bounce else "skip" if skip else "chest", inbound=bool(throw_in))
+                   kind="bounce" if bounce else "skip" if skip else "lob" if release[2] > .9 else "chest",
+                   inbound=bool(throw_in))
         if steal:
             self.give(steal[0])
             self.event("steal", kind="pass", from_actor=actor, outcome="steal_pass")
