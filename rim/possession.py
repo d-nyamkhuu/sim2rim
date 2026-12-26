@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import numpy as np
 
+from . import shooting
 from .dimensions import recorded_court
 from .physics import GRAVITY, aim, bounce_aim, flight, shot as simulate_shot
 from .routes import curve, right, unit
@@ -146,22 +147,19 @@ def propose(req, choice, tracks, compact=0.):
         if release - gather < 23:
             raise ValueError("Insufficient time to gather")
         owner[release:] = -1
-        hands[gather:release+1, 0] = True
+        ball[begin[0][0]:gather+1] = (curve(t[begin[0][0]:gather+1], begin)
+                                      if len(begin) > 1 else begin[0][1])
+        span = slice(gather, release+1)
+        actor = tracks[0]
+        hands[gather, 0] = True
         hands[release+1:, 0] = False
-        hands[release-10:, 0, 1-primary] = False
-        # Rotate the shooting palm underneath the ball as the guide hand
-        # leaves. Constrain the palm surface, not the wrist or fingertips.
-        shoot = np.c_[-.56*tracks[0].facing, -np.ones(n)]
-        u = np.clip((t-gather)/max(1, release-gather-9), 0, 1)[:, None]
-        offset = targets[:, 0, primary]
-        offset[gather:] = unit(offset*(1-u) + unit(shoot)*u)[gather:]
-        ball[release] = grip(0, release, .43, .16, 1.076)
+        grips = np.empty((release-gather+1, 2, 3))
+        shooting.lift(ball[span], hands[span, 0], grips, actor.xy[span],
+                      actor.facing[span], actor.jump[span], req["actors"][0]["height"],
+                      court.ball_radius, primary, scenario)
+        targets[gather+1:release+1, 0] = (grips[1:]-ball[gather+1:release+1, None])/court.ball_radius
         arc = np.linalg.norm(ball[release, :2] - req["rim"][:2])
         rise = req["rim"][2] - ball[release, 2]
         hang = round(HZ*np.sqrt(2*(rise + 1.1*arc)/GRAVITY))
-        v = connect("release", 0, release, release+hang, req["rim"])
-        set_tick = release-16
-        ball[begin[0][0]:release] = curve(t[begin[0][0]:release], begin + [
-            (set_tick, grip(0, set_tick, .4, .13, .90), [0., 0., 3.]),
-            (release, ball[release], .7*v)])
+        connect("release", 0, release, release+hang, req["rim"])
     return Ball(ball, owner, hands, ball[:, None, None] + court.ball_radius*targets, events)

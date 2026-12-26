@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import offball, physics
+from . import offball, physics, shooting
 from .body import solve
 from .dimensions import COURTS, court_for
 from .dribble import clear_dribbles
@@ -510,15 +510,8 @@ class Game:
                 self.floor.xy[plant, actor] = target
                 self.floor.facing[plant, actor] = self.floor.facing[start, actor]
                 self.floor.locked[actor] = release+13
-        # On a hard backpedal the head comes forward as the player
-        # brakes. Keep the gather lower until the feet are set.
-        retreat = -self.floor.velocity[actor] @ self.floor.facing[start, actor]
-        gather = .74-.055*np.clip((retreat-1.)/2., 0., 1.)
-        if kind == "set_shot":
-            gather = .66
         self.event("gather")
         self.advance(takeoff, target, "shoot", paused=paused)
-        self.carry(start, .37, .07, gather)
         # A player dribbling with the weak hand now has a two-hand gather.
         self._control(actor)
         if not paused:
@@ -533,12 +526,7 @@ class Game:
                 airborne = self._jump(guard, challenge+53, against=actor)
                 self.event("contest", guard, challenge, airborne=airborne)
         self.advance(release, target, "shoot", paused=paused)
-        self.carry(takeoff, .38, .14, 1.052)
-        self.hands[release-9:release+1, actor, 1-self.primary] = False
-        finish = slice(release-14, release+1)
-        down = np.c_[-.53*self.floor.facing[finish, actor], -np.ones(15)]
-        self.targets[finish, actor, self.primary] = self.ball[finish]+self.court.ball_radius*unit(down)
-        launch = self.ball[release]
+        launch = shooting.gather(self, start, release, kind)
         length = distance(launch[:2], hoop[:2])
         rise = max(.1, hoop[2]-launch[2])
         hang = round(HZ*np.sqrt(2*(rise+1.12*length)/physics.GRAVITY))

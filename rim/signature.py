@@ -4,6 +4,7 @@ import itertools
 
 import numpy as np
 
+from . import shooting
 from .physics import GRAVITY, NBA, aim, bounce_aim, flight, shot
 from .routes import curve, headings, right, unit
 from .rules import MOVES, Infeasible
@@ -341,25 +342,15 @@ def _finish(game, move, outcome):
     weight = np.linspace(0., 1., len(ticks))[:, None]
     game.floor.facing[begin:takeoff, actor] = unit(
         game.floor.facing[begin, actor]*(1-weight) + weight*release_facing)
+    pose = move if move in ("finger_roll", "reverse_layup") else kind
+    launch = shooting.gather(game, begin, release, pose)
     contest = None
     if outcome == "block":
-        launch = game.grip(actor, release, .35, .15, 1.04)
         v = _arc(launch, rim, kind, True, court=game.court)
         contest = _plan_block(game, launch, v, release, f)
     game.event("gather", actor, begin)
     game.advance(takeoff, plant, "shoot")
-    game.carry(begin, .39, .08, .71)
     game.advance(release, goal, "shoot")
-    level = {"hook": 1.09, "floater": 1.083, "dunk": 1.123}.get(kind, 1.04)
-    reach = .52 if move in ("finger_roll", "reverse_layup") else .35
-    across_hand = -.26 if kind == "hook" else .15
-    if dunk:
-        reach, across_hand = .39, .28
-    game.carry(takeoff, reach, across_hand, level)
-    game.hands[release-13:release+1, actor, 1-game.primary] = False
-    offset = unit(np.r_[-.53*release_facing, -1.])
-    game.targets[release-17:release+1, actor, game.primary] = (
-        game.ball[release-17:release+1] + game.court.ball_radius*offset)
     return kind, contest
 
 
