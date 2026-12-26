@@ -1,0 +1,65 @@
+"""Offline batch metrics and optional local reference tracks."""
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from tools.motion_catalog import sample
+from tools.realism import rom_check, scorecard
+
+
+class QualityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.args = ["--workers", "1", "--seeds", "1", "--dur", "0.5", "--starts", "halfcourt", "--out", str(self.root / "report")]
+
+    def test_batch_and_comparison(self):
+        with redirect_stdout(io.StringIO()), patch.object(rom_check, "available", return_value=False):
+            scorecard.main(self.args)
+            summary = json.loads((self.root / "report.json").read_text())
+            self.assertFalse(summary["rom"])
+            self.assertEqual(summary["ok"], 1)
+            actions = summary["actions"]
+            self.assertGreater(len(actions), 1)
+            self.assertAlmostEqual(sum(s["share"] for s in actions.values()), 1)
+            self.assertEqual(sum(s["frames"] for s in actions.values()), 15 * 13)
+            action, other = list(actions)[:2]
+            actions[action]["flip_rate"] = 999.0
+            previous = self.root / "before.json"
+            previous.write_text(json.dumps(summary))
+            scorecard.main([*self.args, "--compare", str(previous), "--only", action])
+            report = (self.root / "report.md").read_text()
+            self.assertIn("999→", report)
+            self.assertNotIn(f"| {other} |", report)
+            self.assertIn("ROM gates skipped", report)
+            self.assertIn(other, json.loads((self.root / "report.json").read_text())["actions"])
+
+    def test_optional_envelope(self):
+        clips = self.root / "clips"
+        clips.mkdir()
+        for action in ("dunk", "stepback", "layup", "dribble", "clap", "walk"):
+            data, _ = sample(action)
+            np.savez(clips / f"{action}.npz", joints=data["joints"])
+        path = self.root / "reference.npz"
+        with redirect_stdout(io.StringIO()):
+            rom_check.build(clips, output=path)
+            scorecard.main([*self.args, "--reference", str(path)])
+        summary = json.loads((self.root / "report.json").read_text())
+        self.assertTrue(summary["rom"])
+        self.assertTrue(all(row["rom_pose_out"] is not None for row in summary["actions"].values()))
+        tracks = sample("layup")[0]["joints"][:, None]
+        env = rom_check.Envelope(path)
+        self.assertLess(np.max(rom_check.frame_scores(env, tracks)["pose"]), 1e-4)
+        np.savez(self.root / "gt.npz", joints=tracks)
+        flags = rom_check.clip_flags(self.root, self.root / "flags.json", env)
+        self.assertEqual(flags, json.loads((self.root / "flags.json").read_text()))
+        with self.assertRaisesRegex(ValueError, "Frame endpoints"):
+            rom_check.check_clip(self.root, frames=(-1, 10), reference=path)

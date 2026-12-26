@@ -1,0 +1,28 @@
+# Motion review
+
+Use the production dependencies and run these commands at the checkout root. All reports are derived from the recorded poses. The thresholds are review aids and do not establish real-world motion accuracy.
+
+## Batch action scorecard
+
+```sh
+python tools/realism/scorecard.py --workers 4 --out out/base
+python tools/realism/scorecard.py --compare out/base.json --only layup,euro_step --out out/new
+python tools/realism/scorecard.py --starts halfcourt euro_step --seeds 2 --dur 4 --workers 1 --out out/quick
+```
+
+The default batch samples openings and targeted events at 30 fps. The same gate definitions drive the [offline replay inspector](../../docs/FIXED_REPLAY.md), which examines 120 Hz samples. Short runs can miss requested events. Inspect the JSON fields `unmatched` and `errors`. The Markdown table bolds gate failures and shows changes from the previous report. Filtering with `--only` retains all actions in JSON. With explicit starts each opening runs once per seed, starting at zero.
+
+## Optional range of motion
+
+Build an envelope from local NPZ files containing one canonical `joints` array per file, shaped (frames, 29, 3). Use a separate output folder. To keep variants in the same held-out fold supply `--groups groups.csv` with columns `clip,variant_group`, using file stems as clip IDs. The reference requires two populated folds and variation across limbs. A synthetic library is useful to test the workflow. Its coverage describes that library only.
+
+```sh
+python tools/realism/rom_check.py build out/tracks --out out/reference.npz
+python tools/realism/rom_check.py clip out/game --pids 0,2 --frames 10-30 --reference out/reference.npz
+python tools/realism/rom_check.py sims --reference out/reference.npz --workers 4 --json out/flags.json
+python tools/realism/scorecard.py --reference out/reference.npz --out out/scored
+```
+
+Without an explicit path, the tools look for `out/_dev/rom/ref_s33.npz`. The scorecard skips both ROM gates when this file is absent. No reference data ships with the tools. The pose check uses the 99.9th percentile of held-out nearest-neighbor distances. Angle checks use directions with at least 150 reference samples. Joint flags start at more than 5 degrees beyond the reference range. The scorecard reports the most extreme runs with player and frame indices. A prepared clip can also include a local `bodies.npz` archive for forearm twist checks.
+
+For tracking a single player or defender in source footage see [Frame review](../../docs/FOOTAGE.md).
