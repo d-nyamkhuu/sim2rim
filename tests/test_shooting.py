@@ -5,7 +5,7 @@ import numpy as np
 
 from rim.anatomy import norm, unit
 from rim.rules import simulate
-from rim.timeline import J
+from rim.timeline import HZ, J
 
 
 def angle(first, second):
@@ -51,3 +51,24 @@ class ShotTests(unittest.TestCase):
                 self.assertGreater((palm[hold, 2]-pose[hold, J["head_top"], 2]).min(), .06)
                 if result == "make_layup":
                     self.assertGreater(palm[t, 2]-guide[t, 2], .52)
+
+    def test_special_finishes_keep_the_aimed_release_connected(self):
+        for start, result in (("halfcourt", "make_hook"), ("halfcourt", "make_floater"),
+                              ("halfcourt", "alley_oop_layup"), ("halfcourt", "putback"),
+                              ("onehand_dunk", None), ("finger_roll", None),
+                              ("free_throw", None)):
+            with self.subTest(start=start, result=result):
+                r = simulate(start=start, seed=13, hand="right", duration=3., warmup=.6,
+                             outcomes=[result] if result else None)
+                shot = [e for e in r.events if e["type"] == "release"][-1]
+                t, a = shot["tick"], shot["actor"]
+                side = "l_" if r.actors[a]["left_handed"] else "r_"
+                shoulder, elbow, wrist, hand = (r.joints[t, a, J[side+j]] for j in
+                                                ("shoulder", "elbow", "wrist", "hand"))
+                extension = angle(elbow-shoulder, wrist-elbow)
+                self.assertLess(extension, 55. if shot["kind"] == "dunk" else 32.)
+                self.assertAlmostEqual(norm(hand-r.ball[t]), r.meta["ball_radius"], places=5)
+                velocity = np.asarray(shot["velocity"])
+                held = (r.ball[t]-r.ball[t-1])*HZ
+                self.assertGreater(held @ velocity, .60*(velocity @ velocity))
+                self.assertFalse(r.hands[t+1, a].any())

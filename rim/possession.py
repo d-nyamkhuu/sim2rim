@@ -154,12 +154,14 @@ def propose(req, choice, tracks, compact=0.):
         hands[gather, 0] = True
         hands[release+1:, 0] = False
         grips = np.empty((release-gather+1, 2, 3))
+        grips[0] = ball[gather] + court.ball_radius*targets[gather, 0]
         shooting.lift(ball[span], hands[span, 0], grips, actor.xy[span],
                       actor.facing[span], actor.jump[span], req["actors"][0]["height"],
-                      court.ball_radius, primary, scenario)
+                      court.ball_radius, primary, scenario, compact)
         targets[gather+1:release+1, 0] = (grips[1:]-ball[gather+1:release+1, None])/court.ball_radius
         arc = np.linalg.norm(ball[release, :2] - req["rim"][:2])
         rise = req["rim"][2] - ball[release, 2]
         hang = round(HZ*np.sqrt(2*(rise + 1.1*arc)/GRAVITY))
-        connect("release", 0, release, release+hang, req["rim"])
+        velocity = connect("release", 0, release, release+hang, req["rim"])
+        shooting.push(ball, release, velocity)
     return Ball(ball, owner, hands, ball[:, None, None] + court.ball_radius*targets, events)

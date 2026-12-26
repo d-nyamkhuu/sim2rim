@@ -3,9 +3,10 @@ import numpy as np
 
 from .anatomy import UP, axes, smooth, unit, xyz
 from .routes import curve
+from .timeline import HZ
 
 
-def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind):
+def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind, compact=0.):
     """Write the gather-to-release interval (inclusive), in the moving body frame.
 
     Keep the incoming catch intact. Load near the hip, lift past the brow,
@@ -36,13 +37,20 @@ def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind):
     set_tick = max(-23, int(.58*t[0]))
     width = .102 if running else .071
     knots = [(t[0], initial, [0., 0., 0.])]
-    if t[0] < -48:
-        knots.append((-40, [.213, .062, .622], [0., 0., .32]))
     knots.extend([
         (set_tick, [.174, width, .842], [0., .22, 1.68]),
         (0, end, [.7, 0., .57]),
     ])
-    ahead, across, z = curve(t, knots).T
+    path = curve(t, knots)
+    if t[0] < -44:
+        # Give the dip more time and depth on a longer gather.
+        load = max(-40, t[0]//2-10)
+        knots.insert(1, (load, [.213, .062, .622], [0., 0., .32]))
+        path += smooth((-t[0]-44)/20)*(curve(t, knots)-path)
+    ahead, across, z = path.T
+    # Each fitting retry shortens the set and launch together. Retain
+    # enough room to clear the face and extend the shooting elbow.
+    ahead -= smooth((t-t[0])/12)*min(.018, compact/height)
     ball[:] = origin + height*(ahead[:, None]*f + across[:, None]*outside + z[:, None]*UP)
     hands[1:] = True
     separate = 18 if running or kind in ("hook", "dunk") else 9
@@ -55,9 +63,30 @@ def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind):
     radial = unit((1-u)*support + u*under)
     if kind == "dunk":
         radial = dunk_grip(radial, f, outside, t)
-    targets[1:, primary] = (ball + radius*radial)[1:]
     guide = unit(-outside-.32*f-.09*UP)
-    targets[1:, 1-primary] = (ball + radius*guide)[1:]
+    for hand, direction in ((primary, radial), (1-primary, guide)):
+        if np.isfinite(targets[0, hand]).all() and hands[0, hand]:
+            incoming = unit(targets[0, hand]-ball[0])
+            mix = smooth((t-t[0])/12)[:, None]
+            direction = unit((1-mix)*incoming+mix*direction)
+        targets[1:, hand] = (ball + radius*direction)[1:]
+
+
+def push(ball, release, velocity, targets=None):
+    """Wind up the final wrist push toward the committed flight velocity.
+
+    Add a Hermite tangent correction with zero displacement at both ends.
+    At the last held tick the ball already travels most of the launch
+    speed. Aiming and every free-flight sample remain unchanged.
+    """
+    steps = np.arange(-8, 0)
+    ticks = release+steps
+    speed = (ball[release]-ball[release-1])*HZ
+    delta = .68*np.asarray(velocity)-speed
+    offset = (steps*((steps+8)/7)**2)[:, None]*delta/HZ
+    ball[ticks] += offset
+    if targets is not None:
+        targets[ticks] += offset[:, None]
 
 
 def dunk_level(height, radius):
@@ -93,6 +122,8 @@ def follow(shots, hand, h, palm, shoulder, f, outward, ball, active):
     """
     pose = np.zeros((3, len(palm)))
     for release, kind, primary in shots:
+        if not 0 <= release < len(palm):
+            continue
         strong = hand == primary
         raised = kind in ("jumper", "three", "set_shot", "free_throw")
         dunk = kind in ("dunk", "alley_oop")

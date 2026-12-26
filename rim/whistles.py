@@ -400,6 +400,7 @@ def _swat(g):
     g.advance(launch, g.xy[0], "shoot")
     shooting.gather(g, 0, launch, "set_shot")
     v = aim(g.ball[launch], goal, touch - launch)
+    shooting.push(g.ball, launch, v, g.targets[:, 0])
     g.event("release", kind="jumper", velocity=v.tolist())
     g.advance(touch, g.xy[0], "shoot")
     g.owner[launch] = -1

@@ -141,7 +141,7 @@ def _move(game, move, destination, side, exit_velocity):
             ahead, across, catch, wide = .36, .38, .33, .32
             if move == "stepback_three":
                 # Keep the returning bounce clear of the lowered shoulder.
-                catch, wide = .42, .38
+                catch, wide = .49, .38
         launch = xy[k]+ahead*facing[k]+across*lateral
         contact = xy[stop]+catch*facing[stop]+wide*(2*end_hand-1)*right(facing[stop])
         point = np.r_[launch, .56*game.actors[actor]["height"]]
@@ -242,6 +242,7 @@ def _transfer(game, outcome):
     launch = game.ball[send]
     if putback:
         v = aim(launch, rim-np.r_[.25*f, 0.], 103)
+        shooting.push(game.ball, send, v, game.targets[:, shooter])
         path = shot(launch, v, 205, rim, court=game.court)
         hit = next((e["tick"] for e in path.events if e["type"] == "rim_hit"), None)
         if not hit:
@@ -477,6 +478,7 @@ def opening(game, start, outcome=None):
         velocity = bank_velocity(launch, rim, court=game.court)
     else:
         velocity = _arc(launch, rim, kind, make, game.court)
+    shooting.push(game.ball, release, velocity, game.targets[:, game.handler])
     if outcome == "block":
         _block(game, velocity, contest)
         return

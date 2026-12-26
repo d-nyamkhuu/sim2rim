@@ -583,6 +583,7 @@ class Game:
             if required is not None or fallback is None:
                 raise Infeasible("No admissible launch within 20 shot attempts")
             feasible = fallback
+        shooting.push(self.ball, release, feasible, self.targets[:, actor])
         self.finish_shot(release, feasible, kind, required, restart=restart, period_end=period_end)
 
     def finish_shot(self, release, velocity, kind, make=None, restart=True, *, period_end=False):
