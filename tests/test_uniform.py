@@ -49,6 +49,53 @@ class UniformTests(unittest.TestCase):
             layers.append(weights[:, 0] * shell[:, 1] + weights[:, 1] * (shell[:, 2] - 1.1))
         self.assertTrue(np.all(layers[0] - layers[1] > 0.012))
 
+    def test_rear_panel_tapers_from_hip_to_number_without_a_roll(self):
+        # A 10 cm deep seat and an 8.5 cm number panel on a lean torso.
+        body = np.array([[0.18, -0.025, 1.1], [0, 0.10, 1.1], [0, -0.15, 1.1]])
+        z = np.linspace(0.015, 0.225, 43)
+        skin = np.column_stack((np.zeros_like(z), 0.08 - 0.15 * z, 1.1 + z))
+        for scale in (0.85, 1.15):
+            with self.subTest(scale=scale):
+                shell = skin.copy()
+                shell[:, 1] = 0.085
+                shell *= scale
+                weights = np.tile([1., 0., 0.], (len(z), 1))
+                _waist_panel(shell, skin * scale, weights, ["pelvis", "thigh_l", "thigh_r"],
+                             1.1 * scale, scale, True, body * scale)
+                back = shell[:, 1] / scale
+                self.assertGreater(back[0], 0.11)
+                self.assertLess(back[0], 0.125)
+                self.assertLess(np.max(np.abs(np.diff(back) / np.diff(z))), 0.4)
+                self.assertTrue(np.all(np.diff(shell[:, 2]) > 0))
+                self.assertAlmostEqual(back[-1], 0.085)
+
+    def test_waistband_sits_inside_hem_even_at_front_and_sides(self):
+        a = np.linspace(-np.pi, np.pi, 32, endpoint=False)
+        body = np.column_stack((0.18 * np.cos(a), 0.125 * np.sin(a) - 0.025, np.full_like(a, 1.1)))
+        layers = []
+        for jersey in (True, False):
+            shell = body.copy()
+            weights = np.tile([0.6, 0.2, 0.2], (len(a), 1))
+            _waist_panel(shell, body, weights, ["pelvis", "thigh_l", "thigh_r"], 1.1, 1, jersey, body)
+            layers.append(shell)
+        shirt, shorts = layers
+        radial = np.column_stack((np.cos(a), np.sin(a)))
+        self.assertTrue(np.all(np.sum((shorts - body)[:, :2] * radial, axis=1) > 0))
+        clearance = np.sum((shirt - shorts)[:, :2] * radial, axis=1)
+        self.assertTrue(np.all((clearance > 0.014) & (clearance < 0.025)))
+
+    def test_full_waist_clears_skin_and_inner_legs_remain_free(self):
+        body = np.array([[0.18, 0., 1.1], [0, 0.13, 1.1], [0, -0.10, 1.1]])
+        skin = np.array([[0, -0.12, 1.18], [0, 0.13, 1.18], [0, -0.06, 1.0]])
+        for jersey in (True, False):
+            shell = skin.copy()
+            weights = np.tile([1., 0., 0.], (len(skin), 1))
+            _waist_panel(shell, skin, weights, ["pelvis", "thigh_l", "thigh_r"], 1.1, 1, jersey, body)
+            self.assertLess(shell[0, 1], skin[0, 1])
+            self.assertGreater(shell[1, 1], skin[1, 1])
+            if not jersey:
+                np.testing.assert_allclose(shell[2], skin[2])
+
     def test_shorts_join_blends_out_opposite_leg_motion(self):
         x = np.array([-0.08, -0.0175, -0.001, 0, 0.001, 0.0175, 0.08])
         left, right = _leg_swing_mask(x, 1), _leg_swing_mask(x, -1)

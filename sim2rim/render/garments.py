@@ -195,7 +195,7 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
             slope = height - ((R.heads["upperarm_" + side][2] - hip) / H - 0.07) - 0.50 * (x - 0.08)
             fold("Arm raise " + side, 0.007 * flank * np.exp(-(slope / 0.057) ** 2) * np.cos(95 * slope), (1 + (upper * up).sum(1)) * 0.6)
             waist = height - 0.038 + 0.30 * (x - 0.08)
-            fold("Waist " + side, 0.006 * flank * np.exp(-(waist / 0.043) ** 2) * np.cos(110 * waist), comp)
+            fold("Waist " + side, 0.003 * flank * np.exp(-(waist / 0.043) ** 2) * np.cos(110 * waist), comp)
         else:
             crease = height + 0.055 - 0.40 * (x - 0.07)
             fold("Hip flex " + side, 0.005 * flank * np.exp(-(crease / 0.059) ** 2) * np.cos(94 * crease), comp)
@@ -219,7 +219,8 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
     # The waistband stays anchored while slack rolls up on takeoff and
     # settles on landing. Shorts respond to the swing of each leg as well.
     if kind == "jersey":
-        hem *= np.clip((height + 0.005) / 0.036, 0, 1)
+        # Anchor the seam, then allow the loose panel to respond to motion.
+        hem *= np.clip((height - 0.020) / 0.045, 0, 1)
         lag += 0.40 * _cloth_lag(joints[:, J["neck"]] - pelvis, fps, cuts)
     amp = (0.010 if kind == "jersey" else 0.012) * H * fit
 

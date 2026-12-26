@@ -235,37 +235,56 @@ def _waist_panel(verts, skin, weights, names, hip_z, scale, jersey, body):
     """Span both hips with one panel, including the unstitched edge of the jersey."""
     x, y, z = skin.T
     height = (z - hip_z) / scale
-    rear = np.clip((y / scale + 0.045) / 0.085, 0, 1)
-    band = np.clip((0.18 - height) / 0.10, 0, 1)
-    band *= np.clip((height + 0.16) / 0.105, 0, 1)
-    # Detach the waistband from the thighs gradually. Retain some pull on
-    # the sides of the shorts as a knee drives up.
-    share = band * (0.45 + 0.55 * rear) * 0.95
+    # A continuous waistband follows the pelvis. Release the thighs
+    # progressively below it so a lifted knee cannot fold the shirt in half.
+    band = np.clip((0.21 - height) / 0.165, 0, 1)
+    band *= np.clip((height + 0.16) / 0.14, 0, 1)
+    band = band ** 2 * (3 - 2 * band)
+    rear = np.clip((y / scale + 0.060) / 0.14, 0, 1)
+    share = band * (0.38 + 0.55 * rear)
     for side in ("l", "r"):
         thigh = names.index("thigh_" + side)
         transfer = weights[:, thigh] * share
         weights[:, thigh] -= transfer
         weights[:, names.index("pelvis")] += transfer
 
-    # The centreline has closely spaced vertices with normals pointing
-    # at one another. Extruding those individually can invert the back panel.
-    rim = body[(abs(body[:, 2] - hip_z) < 0.060 * scale) & (body[:, 1] > 0)]
+    # Fit the two layers to the same hip section. The section spans the
+    # centre hollow, where following individual skin normals inverts quads.
+    rim = body[abs(body[:, 2] - hip_z) < 0.060 * scale]
     if not len(rim):
         return
-    width = max(float(abs(rim[:, 0]).max()), 1e-6)
-    depth = rim[:, 1].max()
-    u = x / width
-    # Continue the same oval profile under the jersey. An independently
-    # fitted waistband pokes through the shirt when the hip turns.
-    a = np.arctan2((y + 0.025 * scale) / (depth + 0.025 * scale), u)
-    ease = scale * (0.031 + 0.004 * np.sin(7 * a + height * 8)) if jersey else 0.004 * scale
-    blend = band * np.clip((y / scale + 0.09) / 0.105, 0, 1)
-    verts[:, 0] += blend * ((width + ease) * np.cos(a) - verts[:, 0])
-    verts[:, 1] += blend * ((depth + ease + 0.033 * scale) * np.sin(a) - 0.025 * scale - verts[:, 1])
+    # Measure at the belt line. Below it the section already widens over
+    # the thighs. Avoid carrying that extra width up onto the torso.
+    width = max(float(np.max(abs(rim[:, 0]) - 0.20 * abs(rim[:, 2] - hip_z))), 1e-6)
+    front, back = rim[:, 1].min(), rim[:, 1].max()
+    center = (back + front) / 2 if front < 0 < back else 0.0
+    depth = max(back - center, 1e-6)
+    u, v = x / width, (y - center) / depth
+    a = np.arctan2(v, u)
+    # Let the panel taper immediately above the hip. Carrying full seat
+    # depth up the back makes a horizontal roll just below the number.
+    taper = np.clip(height, 0, 0.16)
+    ease = scale * (0.021 + 0.003 * np.sin(7 * a + height * 8)) if jersey else 0.002 * scale
+    # In front, make room for the abdomen instead of cinching the hem
+    # under it. A small amount of slack there also clears the rising thigh.
+    radius = ease + scale * ((0.08 - 0.22 * rear) if jersey else -0.14) * taper
+    radius += scale * np.maximum(-height, 0) * (0.08 + 0.12 * np.cos(a) ** 2)
+    # Keep the target outside fuller sections without tracing hollows.
+    # Release the inner legs before the two panels split at the crotch.
+    distance = np.hypot(u, v)
+    gap = scale * (0.014 if jersey else 0.001)
+    rx = np.maximum(width + radius, width * distance + gap)
+    ry = np.maximum(depth + radius, depth * distance + gap)
+    blend = band * np.clip((distance - 0.25) / 0.32, 0, 1)
+    outer = np.maximum(abs(x) / scale - 0.01, y / scale)
+    blend *= np.clip(np.maximum(height + 0.10, outer) / 0.05, 0, 1)
+    verts[:, 0] += blend * (rx * np.cos(a) - verts[:, 0])
+    verts[:, 1] += blend * (ry * np.sin(a) + center - verts[:, 1])
     if jersey:
-        # Retain the rounded cut height from _fit_shell_edges. Replacing
-        # it with the original body sample would reinstate one-face steps.
-        verts[:, 2] += blend * scale * (0.022 + 0.005 * np.sin(4 * u))
+        # Preserve the rounded edge from _fit_shell_edges and compensate for
+        # the lower front cut. Fade the lift smoothly into the torso panel.
+        lift = np.clip((0.04 - y / scale) / 0.16, 0, 1)
+        verts[:, 2] += band * scale * (0.016 + 0.010 * lift + 0.003 * np.sin(4 * a))
 
 
 def _drape_jersey(verts, skin, normals, polys, clearance, hip_z, chest_z, tree):
@@ -419,14 +438,17 @@ def _shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_wei
     polys = [remap[f] for f in fl]
     verts, weights = _fit_shell_edges(V, N, used, polys, off_v, surface, skin_weights, cuff_bones, uniform_ease)
     seam_ease = uniform_ease[used] if uniform_ease is not None else None
+    if jersey_torso is not None or shorts_hem is not None:
+        # Hands on the rest rig can reach hip height. Measure only the pelvis.
+        hips = V[skin_weights[:, names.index("pelvis")] > 0.1]
     if jersey_torso is not None:
         hip_z, chest_z, scale = jersey_torso
         _drape_jersey(verts, V[used], N[used], polys, off_v * seam_ease, hip_z, chest_z, surface[0])
-        _waist_panel(verts, V[used], weights, names, hip_z, scale, True, V)
+        _waist_panel(verts, V[used], weights, names, hip_z, scale, True, hips)
     if shorts_hem is not None:
         weights = _shorts_weights(weights, names)
         verts, weights, seam_ease = _flare_shorts(verts, N[used], polys, fu, weights, seam_ease, off_v, *shorts_hem)
-        _waist_panel(verts[:len(used)], V[used], weights[:len(used)], names, shorts_hem[0], shorts_hem[2], False, V)
+        _waist_panel(verts[:len(used)], V[used], weights[:len(used)], names, shorts_hem[0], shorts_hem[2], False, hips)
     skin_patch = None
     if len(strip_ids):
         extra = [fv[starts[f]:starts[f] + counts[f]] for f in strip_ids]
