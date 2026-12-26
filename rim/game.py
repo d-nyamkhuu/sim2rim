@@ -251,21 +251,28 @@ class Game:
             # Stay outside the knee on a regular dribble. Leave room
             # ahead of both legs when the ball changes hands.
             height = self.actors[actor]["height"]
-            ahead = (.255 if crossover else .18)*height
-            across = .205*height
-            self.tuck(start, send, ahead, across)
+            ahead = .255 if crossover else .18
+            across = .205
+            first, last = self.floor.facing[[send, end], actor]
+            turn = _ease(np.clip((.7-first @ last)/.85, 0., 1.))
+            outside = (first[0]*last[1]-first[1]*last[0])*self.side > 0
+            # When the handling arm leads the turn, keep the return in
+            # front of the new facing. On the outside of a turn, instead
+            # bring the release across the front of the pivoting knee.
+            forward, wide = .275, .04
+            if outside:
+                ahead += turn*(.285-ahead)
+                across += turn*(-.075-across)
+                forward, wide = (.26, -.08) if crossover else (.142, .222)
+            self.tuck(start, send, ahead*height, across*height)
             if crossover:
                 self.side *= -1
                 self.primary = 1-self.primary
                 self.event("crossover", tick=send, receive=end,
                            hand="right" if self.primary else "left")
                 crossover = False
-            # On a sharp pivot the return must lead the new facing.
-            # Keeping a wide pocket here can send the ball back through
-            # the rotating thigh on the way up from the floor.
-            turn = 1.-self.floor.facing[send, actor] @ self.floor.facing[end, actor]
-            lead = _ease(np.clip((turn-.65)/.8, 0., 1.))
-            target = self.grip(actor, end, (.18+.095*lead)*height, (.17-.13*lead)*height, .56)
+            target = self.grip(actor, end, (.18+turn*(forward-.18))*height,
+                               (.17+turn*(wide-.17))*height, .56)
             v = physics.bounce_aim(self.ball[send], target, end-send, court=self.court)
             trace = physics.flight(self.ball[send], v, end-send, court=self.court)
             self._trace(trace, send, end)

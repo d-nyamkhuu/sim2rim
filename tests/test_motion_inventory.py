@@ -140,3 +140,12 @@ class MotionInventory(unittest.TestCase):
         delta = ball-p[:, J["r_knee"]]
         u = np.clip((axis*delta).sum(1)/(axis*axis).sum(1), 0., 1.)
         self.assertGreater(np.linalg.norm(delta-u[:, None]*axis, axis=1).min(), .235)
+
+    def test_turn_direction_keeps_post_catch_bounce_outside_the_legs(self):
+        for scene in ("toe_on_line", "free_throw", "make_three", "make_floater", "stepback_three"):
+            with self.subTest(scene=scene):
+                req = dict(start="halfcourt", outcomes=[scene]) if scene.startswith("make_") else dict(start=scene)
+                clip = simulate(**req, seed=1, fps=HZ, duration=6.)
+                metrics = measure(clip)["overall"]
+                self.assertGreater(metrics["ball_to_shin_or_shoe_axis_m"]["min"], .18)
+                self.assertLess(metrics["palm_landmark_error_m"]["max"], .04)
