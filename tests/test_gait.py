@@ -202,3 +202,27 @@ class Footwork(unittest.TestCase):
         yaw = np.arctan2(shoe[..., 1], shoe[..., 0])
         np.testing.assert_allclose(np.diff(yaw, axis=0), 0., atol=1e-10)
         self.assertLess(np.abs(yaw-angle[:, None]).max(), np.deg2rad(45.))
+
+    def test_cut_flexes_the_free_knee_before_extension(self):
+        from rim.anatomy import UP, limb
+        from rim.body import _swing_reach
+        t = np.arange(61)
+        hip = np.tile(UP, (len(t), 1))
+        ankle = hip - (.86 + .20*np.sin(np.pi*t/60))[:, None]*UP
+        planted = (t < 4) | (t > 56)
+        ankle[1] = -.10*UP
+        free = _swing_reach(hip, ankle, planted, 1.)
+        np.testing.assert_array_equal(free[planted], ankle[planted])
+        np.testing.assert_array_equal(free[[4, 56]], ankle[[4, 56]])
+        knee, _, error = limb(hip, free, np.tile([1., 0., 0.], (len(t), 1)),
+                              .5, .5, (6, 146))
+        self.assertLess(error[~planted].max(), 1.e-9)
+        self.assertGreater(knee[30, 0], .1)
+        locked, _, _ = limb(hip, ankle, np.tile([1., 0., 0.], (len(t), 1)),
+                             .5, .5, (6, 146))
+
+        def peak_change(k):
+            v = HZ*np.diff(k[4:57], axis=0)
+            return np.linalg.norm(np.diff(v, axis=0), axis=-1).max()
+
+        self.assertLess(peak_change(knee), .25*peak_change(locked))

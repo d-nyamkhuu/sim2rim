@@ -18,6 +18,30 @@ class Motion:
     support: np.ndarray
 
 
+def _swing_reach(hip, ankle, ground, span):
+    """Ease a free leg into extension before solving its knee angle.
+
+    A target passing out of reach during a cut can drive the knee into
+    hard extension for several ticks. Leave room for flexion on the free
+    leg and taper that reserve to zero at each ground contact.
+    """
+    delta = ankle - hip
+    ticks = np.arange(len(ground))
+    duration = .075*HZ
+    previous = np.maximum.accumulate(np.where(ground, ticks, -duration))
+    following = np.minimum.accumulate(np.where(ground, ticks, len(ticks)+duration)[::-1])[::-1]
+    swing = smooth(np.minimum(ticks-previous, following-ticks)/duration)
+    # Equal leg segments at 6 to 26 degrees of flexion give this reach.
+    # A quadratic transition matches both velocity and position at the
+    # two joins, leaving already-bent legs and all planted targets intact.
+    excess = norm(delta)/span - np.cos(np.deg2rad(3.+10.*swing))
+    margin = .035*swing
+    ramp = np.clip(.5*(excess+margin), 0., margin)
+    shorten = ramp**2/np.maximum(margin, 1.e-9) + np.maximum(0., excess-margin)
+    shorten[ground] = 0.
+    return ankle - unit(delta, -UP)*(shorten*span)[:, None]
+
+
 def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath):
     h = rig.height
     bob = np.cos(4*np.pi*gait.cycle)*gait.drive
@@ -64,7 +88,8 @@ def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath):
     for i, prefix in enumerate(("l_", "r_")):
         hip = pelvis + offset[:, i]
         pole = f + (1-2*i)*(.14 + .18*defender[:, None])*left
-        knee, ankle, error = limb(hip, gait.ankle[:, i], pole, *rig.leg, (6, 146))
+        target = _swing_reach(hip, gait.ankle[:, i], gait.feet[:, i], sum(rig.leg))
+        knee, ankle, error = limb(hip, target, pole, *rig.leg, (6, 146))
         # A free shoe follows the solved ankle. Report any failure to put
         # a supporting shoe at its prescribed contact instead of stretching.
         shift = ankle - gait.ankle[:, i]
