@@ -207,3 +207,22 @@ class JobTests(unittest.TestCase):
             self.assertEqual(render.call_count, 2)
             self.assertTrue(is_clip_done(self.root, more))
             self.assertTrue(Path(view_dirs(self.root)[0], "labels/crops/crops.jsonl").is_file())
+
+    def test_combined_render_routes_ray_labels_separately_from_gpu_frames(self):
+        cases = (("gpu", "1", True, False, {("rgb_id", "gpu"), ("labels", "cpu")}),
+                 ("gpu", "1", False, False, {("rgb", "gpu"), ("labels", "cpu")}),
+                 ("gpu", "1", True, True, {("rgb", "gpu")}),
+                 ("gpu", "0", False, False, {("rgb_labels", "gpu")}),
+                 ("cpu", "1", True, False, {("all", "cpu")}))
+        for device, split, masks, video, expected in cases:
+            cfg = replace(self.cfg, render=True, id_pass=masks, video_only=video)
+            env = {"SIM2RIM_DEVICE": device, "SIM2RIM_SPLIT_LABELS": split}
+            with (self.subTest(device=device, split=split, masks=masks, video=video),
+                  patch("sim2rim.pipeline.run_blender") as run,
+                  patch("sim2rim.pipeline._complete_passes", return_value=True),
+                  patch("sim2rim.export.post.postprocess_frames"),
+                  patch("sim2rim.pipeline.finish_clip")):
+                generate_clip(cfg, self.root, progress=lambda _: None, env=env)
+                self.assertEqual({(c.kwargs["stage"], c.kwargs["env"]["SIM2RIM_DEVICE"]) for c in run.call_args_list},
+                                 expected)
+                self.assertEqual(env["SIM2RIM_DEVICE"], device)
