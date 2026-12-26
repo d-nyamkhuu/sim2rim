@@ -19,7 +19,7 @@ for view, master in masters.items():
     (folder / "master.json").write_text(json.dumps(master, allow_nan=False))
 ```
 
-Use the same replay, view, frame rate, resolution and distortion coefficients for rendering and annotation. Pass `video="side.mp4"` to `export` to include RGB frames under `images/`. Add `"crops"` to the format list for per-actor and ball images under `crops/`. This requires FFmpeg and ffprobe. Use constant-rate clips covering the entire replay. The decoder checks resolution, average frame rate and frame count. Keep the same shot and crop settings throughout.
+Use the same replay, view, frame rate, resolution and distortion coefficients for rendering and annotation. Pass `video="side.mp4"` to `export` to include RGB frames under `images/`. Add `"crops"` to the format list for per-actor and ball images under `crops/`. This requires FFmpeg and ffprobe. Use constant-rate clips covering the entire replay. The decoder checks resolution, average frame rate, frame count and timestamps. Keep the same shot and crop settings throughout.
 
 ## Master records
 
@@ -34,7 +34,7 @@ Use the same replay, view, frame rate, resolution and distortion coefficients fo
 
 ## Exports
 
-`export(master, destination, formats=("coco",), video=None)` validates the input and returns the generated paths. Use a fresh destination per view. In label-only jobs, image references assume one-based filenames like `images/000001.png`.
+`export(master, destination, formats=("coco",), video=None)` validates the input and returns the generated paths. Use a fresh destination per view. Existing output files or subdirectories with the same name cause a conflict error. In label-only jobs, image references assume one-based filenames like `images/000001.png`.
 
 | Format | Output |
 | --- | --- |

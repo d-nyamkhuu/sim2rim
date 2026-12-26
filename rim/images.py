@@ -34,19 +34,37 @@ def extract(master, root, video, crops):
         raise ValueError("Expected a local video file")
     probe = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-        "stream=width,height,avg_frame_rate", "-of", "json", str(source)])
-    streams = json.loads(probe)["streams"]
+        "stream=width,height,avg_frame_rate,time_base:frame=best_effort_timestamp_time",
+        "-of", "json", str(source)], timeout=120)
+    metadata = json.loads(probe)
+    streams = metadata["streams"]
     if not streams:
         raise ValueError("Expected a video stream")
     stream = streams[0]
     w, h = master["width"], master["height"]
+    try:
+        rate = float(Fraction(stream["avg_frame_rate"]))
+        tolerance = float(Fraction(stream["time_base"])) + 1e-6
+    except (KeyError, ZeroDivisionError, ValueError) as exc:
+        raise ValueError("Missing or invalid video timing") from exc
     if ((stream["width"], stream["height"]) != (w, h)
-            or abs(float(Fraction(stream["avg_frame_rate"])) - master["fps"]) > 1e-5):
+            or abs(rate - master["fps"]) > 1e-5):
         raise ValueError("Video dimensions or frame rate disagree with calibration")
+    frames = metadata.get("frames", [])
+    if len(frames) != len(master["frames"]):
+        raise ValueError("Video frame count disagrees with labels")
+    try:
+        times = np.array([float(f["best_effort_timestamp_time"]) for f in frames])
+    except (KeyError, ValueError) as exc:
+        raise ValueError("Missing video timestamp") from exc
+    relative = times - times[0]
+    if (not np.isfinite(relative).all() or np.any(np.diff(times) <= 0)
+            or np.max(abs(relative - np.arange(len(times))/rate)) > tolerance):
+        raise ValueError("Video timestamps disagree with labels")
     paths = []
     with TemporaryDirectory(dir=root) as directory:
         temp = Path(directory)
-        command = ["ffmpeg", "-nostdin", "-v", "error", "-noautorotate", "-i", str(source),
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode", "-noautorotate", "-i", str(source),
                    "-map", "0:v:0", "-vsync", "0", "-pix_fmt", "rgb24",
                    "-f", "rawvideo", "-"]
         with subprocess.Popen(command, stdout=subprocess.PIPE) as process:

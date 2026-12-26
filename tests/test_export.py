@@ -56,6 +56,15 @@ class ExportTests(unittest.TestCase):
             self.assertTrue(all(a["start"] < a["stop"] for a in actions))
             self.assertTrue(any(a["action"] == "possession" for a in actions))
 
+    def test_conflicts_do_not_leave_partial_files(self):
+        with TemporaryDirectory() as tmp:
+            existing = Path(tmp)/"events.json"
+            existing.write_text("preserve")
+            with self.assertRaises(FileExistsError):
+                export(self.master, tmp, ("coco", "events"))
+            self.assertEqual(existing.read_text(), "preserve")
+            self.assertFalse((Path(tmp)/"coco.json").exists())
+
     def test_invalid_options(self):
         with TemporaryDirectory() as tmp:
             for options in ([], ["unknown"], ["mot", "mot"], ["crops"]):
@@ -86,6 +95,12 @@ class ExportTests(unittest.TestCase):
             rgb = np.frombuffer(decode(image), np.uint8).reshape(180, 320, 3)
             x, y, w, h = self.master["frames"][0]["players"][0]["bbox"]
             self.assertEqual(decode(crop), rgb[y:y+h, x:x+w].tobytes())
+            short = root/"short.mkv"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
+                            "-frames:v", str(count-1), "-c:v", "copy", str(short)], check=True)
+            with self.assertRaisesRegex(ValueError, "frame count"):
+                export(self.master, root/"short", ("crops",), video=short)
+            self.assertEqual(list((root/"short").iterdir()), [])
             wrong_rate = annotate(plan(request()), fps=3, width=320, height=180)["broadcast"]
             with self.assertRaisesRegex(ValueError, "frame rate"):
                 export(wrong_rate, root, ("crops",), video=video)

@@ -2,9 +2,11 @@
 
 import csv
 import json
+import math
 import os
 import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .timeline import HZ, J
 from .world import validate
@@ -124,7 +126,7 @@ def _tracknet(master, root):
 
 def _actions(master):
     """Intervals are half-open. Split supported actions at cuts and state changes."""
-    cuts = {int((t * master["fps"] + HZ - 1)//HZ) for t in master["meta"].get("cuts", [])}
+    cuts = {math.ceil(t * master["fps"]/HZ) for t in master["meta"].get("cuts", [])}
     active = {}
     for n in range(len(master["frames"])+1):
         now = set()
@@ -167,6 +169,19 @@ def export(master, destination, formats=("coco",), *, video=None):
     if "crops" in formats and video is None:
         raise ValueError("Crops require matching video")
     root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root) as directory:
+        temp = Path(directory)
+        paths = _write(master, temp, formats, video)
+        outputs = list(temp.iterdir())
+        for path in outputs:
+            if (root/path.name).exists() or (root/path.name).is_symlink():
+                raise FileExistsError(f"Output already exists: {root/path.name}")
+        for path in outputs:
+            path.rename(root/path.name)
+        return [root/path.relative_to(temp) for path in paths]
+
+
+def _write(master, root, formats, video):
     paths = []
     if video is not None:
         from .images import extract
