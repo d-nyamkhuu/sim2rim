@@ -300,8 +300,9 @@ def simulate(
 ):
     """Play a fixed-clock clip, optionally searching for committed event names.
 
-    Outcome lists address successive possessions. They never lengthen the
-    requested recording. To insist an action fits the clip use require_event.
+    Outcome lists address successive possessions. After a free-throw
+    opening the first request goes to the next live possession. Requests
+    never lengthen the recording. To insist an action fits the clip use require_event.
     """
     from . import game, gestures, moves
 
@@ -351,13 +352,16 @@ def simulate(
         def opener(state):
             idx = state.possession
             name = actual if not idx else "halfcourt"
-            result = ordered[idx] if idx < len(ordered) else None
+            # A free throw has its own result. Reserve the ordered field
+            # goals and turnovers for the ensuing live-ball possessions.
+            plan_index = idx - int(actual == "free_throw")
+            result = ordered[plan_index] if 0 <= plan_index < len(ordered) else None
             if (
                 result is None
                 and weights is not None
                 and name in (*CORE[:-1], *SETS, "tipoff")
             ):
-                result = sample_outcome(trial, weights, idx)
+                result = sample_outcome(trial, weights, plan_index)
             chosen_move = move if name == "halfcourt" and not idx else None
             if name == "halfcourt" and result is None and not chosen_move:
                 return
