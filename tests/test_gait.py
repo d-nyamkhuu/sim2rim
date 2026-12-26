@@ -76,3 +76,28 @@ class Footwork(unittest.TestCase):
                 self.assertLess(abs(yaw-angle_rad)[gait.feet[:, i]].max(), np.deg2rad(36))
                 for a, b in runs(gait.feet[:, i]):
                     self.assertLess(np.ptp(yaw[a:b]), 1e-9)
+
+    def test_half_turn_during_swing_distributes_yaw_across_ticks(self):
+        t = np.arange(72)
+        angle = np.pi*np.clip((t-20)/31, 0, 1)
+        forward, left = axes(np.column_stack((np.cos(angle), np.sin(angle))))
+        support = np.ones((len(t), 2), bool)
+        support[21:51, 0] = False
+        gait = steps(Rig(1.94), np.zeros_like(forward), forward, left, 0.*t,
+                     0., 1., False, support, 1)
+        shoe = gait.toe[:, 0]-gait.heel[:, 0]
+        yaw = np.unwrap(np.arctan2(shoe[:, 1], shoe[:, 0]))
+        self.assertAlmostEqual(yaw[-1]-yaw[0], np.pi)
+        self.assertLess(abs(np.diff(yaw)).max(), .16)
+
+    def test_partial_swing_at_clip_edge_does_not_snap_to_the_plant_yaw(self):
+        t = np.arange(72)
+        angle = np.linspace(0., np.pi/2, len(t))
+        forward, left = axes(np.column_stack((np.cos(angle), np.sin(angle))))
+        support = np.ones((len(t), 2), bool)
+        support[[0, -1], 0] = False
+        gait = steps(Rig(1.94), np.zeros_like(forward), forward, left, 0.*t,
+                     0., 1., False, support, 1)
+        shoe = gait.toe[:, 0]-gait.heel[:, 0]
+        yaw = np.unwrap(np.arctan2(shoe[:, 1], shoe[:, 0]))
+        self.assertLess(abs(np.diff(yaw)).max(), .1)

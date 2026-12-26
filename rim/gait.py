@@ -93,7 +93,10 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
     approach = (velocity*forward).sum(axis=-1)
     heading = unit(forward + sign*.105*left + .34*drive[:, None]*travel)
     placement = root + sign*h*width[:, None]*left
-    base, yaw = placement.copy(), heading.copy()
+    base = placement.copy()
+    # Interpolate unwrapped angles. Blending vectors near a half turn
+    # passes through zero and can spin the shoe almost 180° in one tick.
+    yaw = np.unwrap(np.arctan2(heading[:, 1], heading[:, 0]))
     pitch = np.zeros(len(root))
     for a, b in runs(ground):
         k = (a+b-1)//2
@@ -107,7 +110,7 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
         if a > 0 and jump[a-1] > 0:
             anchor = .75*placement[a] + .25*anchor
         base[a:b] = anchor
-        yaw[a:b] = heading[k]
+        yaw[a:b] = yaw[k]
         progress = np.linspace(0, 1, b-a) if b-a > 1 else np.array([.5])
         # Landing heel, full sole and toe pivot at push-off. Reverse the
         # sequence for backpedalling. Taper the roll in a lateral shuffle.
@@ -122,12 +125,15 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
         lo, hi = max(a-1, 0), min(b, len(root)-1)
         # In an incomplete first/last step the unseen end of the stride
         # must not force the shoe to traverse half a stride in one tick.
+        edge_turn = 2*np.pi*(hi-lo)/HZ
         if a == 0 and b < len(root):
             base[lo] = base[hi] + root[lo] - root[hi]
             pitch[lo] = pitch[hi]
+            yaw[lo] = yaw[hi] + np.clip(yaw[lo]-yaw[hi], -edge_turn, edge_turn)
         if b == len(root) and a > 0:
             base[hi] = base[lo] + root[hi] - root[lo]
             pitch[hi] = pitch[lo]
+            yaw[hi] = yaw[lo] + np.clip(yaw[hi]-yaw[lo], -edge_turn, edge_turn)
         u = (np.arange(a, b) - lo)/max(1, hi-lo)
         weight = smooth(u)
         arc = np.sin(np.pi*u)**2
@@ -135,7 +141,7 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
         swing = slice(a, b)
         # Rotating the shoe around the ankle makes its toes clear the
         # floor until the next heel strike. Arc has zero endpoint velocity.
-        yaw[swing] = unit(yaw[lo] + (yaw[hi]-yaw[lo])*weight[:, None], heading[swing])
+        yaw[swing] = yaw[lo] + (yaw[hi]-yaw[lo])*weight
         base[swing] = base[lo] + (base[hi]-base[lo])*weight[:, None]
         pitch[swing] = pitch[lo] + (pitch[hi]-pitch[lo])*weight
         intensity = min(1, duration/.18)
@@ -151,7 +157,8 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
             base[swing, :2] += (relative-base[swing, :2])*arc[:, None]
             base[swing, 2] += jump[swing] + (.102 if lead else .03)*h*arc
             pitch[swing] += (.12 if lead else .34)*arc
-    return rig.foot(base, yaw, pitch)
+    direction = np.column_stack((np.cos(yaw), np.sin(yaw), np.zeros(len(yaw))))
+    return rig.foot(base, direction, pitch)
 
 
 def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side):
