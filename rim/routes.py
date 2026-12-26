@@ -57,7 +57,7 @@ def request(scenario="layup", seed=1, pace=1., hand="right"):
     # Event density changes. Initial speed, gravity and playback rate do not.
     windows = {name: [round(t / pace) for t in bounds] for name, bounds in windows.items()}
     return dict(scenario=scenario, seed=seed, hand=hand, pace=pace, actors=players,
-                ticks=276 if scenario == "outlet" else 360, rim=[12.7254, 0, 3.048],
+                ticks={"layup": 360, "stepback": 456, "outlet": 276}[scenario], rim=[12.7254, 0, 3.048],
                 ball=[*center.tolist(), p["height"]*(.48 if owner == 0 else .72)],
                 ball_velocity=[0., 0., 0.], owner=owner, windows=windows)
 
