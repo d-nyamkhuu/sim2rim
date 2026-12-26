@@ -669,7 +669,7 @@ def _reverse_end(replay):
                 record[field] = [-value[0], -value[1], *value[2:]]
 
     for e in replay.events:
-        rotate(e, "position", "velocity", "goal", "xy", "point", "direction")
+        rotate(e, "position", "velocity", "goal", "xy", "point", "direction", "spin_delta")
     for actor in replay.actors:
         rotate(actor, "xy", "facing", "velocity")
     for decision in replay.meta["decisions"]:

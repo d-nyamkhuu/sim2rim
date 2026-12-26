@@ -19,6 +19,13 @@ class GameOptions(unittest.TestCase):
         dead = next(e for e in r.events if e["type"] == "bounce")
         self.assertLess(dead["position"][0], 0.)
 
+    def test_reverse_end_rotates_angular_impulse(self):
+        def impulse(g):
+            g.event("tip", spin_delta=[.1, .2, .3])
+        r = simulate("live", 1, .3, opening=impulse, attack_sign=-1)
+        tip = next(e for e in r.events if e["type"] == "tip")
+        self.assertEqual(tip["spin_delta"], [-.1, -.2, .3])
+
     def test_warmup_preserves_recording_clock(self):
         r = simulate("live", 2, 2., warmup=1.4)
         self.assertEqual(r.meta["warmup_ticks"], 168)
