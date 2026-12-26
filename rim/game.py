@@ -1,0 +1,490 @@
+"""Seeded full-court simulation with optional directed opening possessions."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from . import physics
+from .body import solve
+from .dimensions import COURTS
+from .gait import blur
+from .play import plan, request
+from .possession import propose
+from .routes import SCENARIOS, right, routes, unit
+from .strategy import DEFENSES, distance, evaluate, sides
+from .team import Floor, lineup, opening as formation
+from .timeline import HZ, JOINTS, Replay, rng
+
+
+def _ease(t):
+    return t*t*(3.-2.*t)
+
+
+class Game:
+    """Mutable planning window, published as a single sampled Replay."""
+
+    def __init__(self, scenario, seed, duration, pace, hand, defense, court):
+        if not np.isfinite(duration) or duration <= 0:
+            raise ValueError("Expected a positive finite duration")
+        if scenario not in (*SCENARIOS, "live"):
+            raise ValueError(f"Unknown opening {scenario}")
+        if pace not in (1., 1.5) or hand not in ("left", "right"):
+            raise ValueError("Expected pace 1 or 1.5, hand left or right")
+        defense = "zone_23" if defense == "zone" else defense
+        court = "nba" if court == "pro" else court
+        if defense not in DEFENSES or court not in COURTS:
+            raise ValueError("Unknown coverage or court")
+        self.end = max(0, round(duration*HZ)-1)
+        self.seed, self.pace, self.court = seed, pace, COURTS[court]
+        self.side = 1 if hand == "right" else -1
+        self.primary = int(self.side > 0)
+        self.handler = self.possession = self.drives = self.passes = 0
+        self.previous = -1
+        self.reset_clock = 30. if court == 'ncaa' else 24.
+        self.game_clock, self.shot_clock = 720., self.reset_clock
+        self.score = [0, 0]
+        self.events, self.decisions, self.clocks = [], [], []
+        self.reads, self.aims = rng(seed, "reads"), rng(seed, "aims")
+        self.meta = dict(scenario=scenario, source="game", seed=seed, court=court,
+                         rim=list(self.court.rim), defense=defense, hand=hand, pace=pace)
+        self.style = rng(seed, "strides").uniform([0., .95], [1., 1.06], (13, 2))
+        n = self.end + 1 + 20*HZ  # finish the last planned action before cropping
+        self.ball = np.zeros((n, 3))
+        self.owner = np.full(n, -1, np.int16)
+        self.hands = np.zeros((n, 13, 2), bool)
+        self.targets = np.full((n, 13, 2, 3), np.nan)
+        self.actors = lineup(seed)
+        self.floor = Floor(n, self.court, seed, defense, pace, formation(seed, self.court, scenario, hand))
+        if scenario == "live":
+            self.set_start(self.floor.xy[0], 0)
+        else:
+            self._directed(scenario, hand)
+
+    def _directed(self, scenario, hand):
+        req = request(scenario, self.seed, self.pace, hand)
+        req["rim"] = self.meta["rim"]
+        result = plan(req)
+        choices = result.meta["attempts"]
+        best = next(x for x in choices if x.get("committed"))
+        group, _ = routes(req, best)
+        ball = propose(req, best, group, best["compact"])
+        self.meta.update(request=req, attempts=choices)
+        self.actors = lineup(self.seed, req["actors"])
+        for i in range(len(group)):
+            self.style[i] = best["phase"]+.23*i+.5*(self.side < 0), best["cadence"]
+        self.floor = Floor(len(self.owner), self.court, self.seed, self.floor.defense, self.pace,
+                           self.floor.xy[0].copy(), group)
+        release = next(e for e in result.events if e["type"] in ("release", "dribble")
+                       and (scenario == "outlet" or e["type"] == "release"))
+        stop = release["tick"]
+        self.handler = req["owner"]
+        self.event("possession", team=0, number=0)
+        self.events.extend(e for e in result.events if e["tick"] < stop or e["type"] == "land")
+        self.ball[:stop+1] = ball.path[:stop+1]
+        self.owner[:stop+1] = ball.owner[:stop+1]
+        self.hands[:stop+1, :len(group)] = ball.hands[:stop+1]
+        self.targets[:stop+1, :len(group)] = ball.targets[:stop+1]
+        if self.handler:
+            self.advance(best["times"]["catch"], self.floor.xy[0, self.handler], "pass", target=0)
+            self.handler = 0
+        self.advance(stop, self.floor.xy[stop, 0], "drive")
+        if scenario == "outlet":
+            self.drive(self.rim()[:2], 2)
+        else:
+            self.finish_shot(stop, release["velocity"], "layup" if scenario == "layup" else "three")
+
+    @property
+    def t(self):
+        return self.floor.t
+
+    @property
+    def xy(self):
+        return self.floor.xy[self.t]
+
+    def rim(self):
+        return np.r_[self.floor.hoop(self.handler), self.court.rim[2]]
+
+    def set_start(self, xy, handler):
+        if self.t:
+            raise ValueError("Opening has already been committed")
+        self.floor.xy[0, :len(xy)] = xy
+        self.handler = handler
+        self.floor.facing[0] = unit(self.xy[handler]-self.xy)
+        self.floor.facing[0, handler] = unit(self.rim()[:2]-self.xy[handler])
+        self.ball[0] = self.grip(handler, 0)
+        self.owner[0] = handler
+        self.hands[0] = False
+        self.hands[0, handler] = True
+        self.events[:] = [e for e in self.events if e["type"] != "possession"]
+        self.event("possession", team=handler%2, number=self.possession)
+
+    def event(self, type, actor=None, tick=None, **kw):
+        event = dict(type=type, actor=int(self.handler if actor is None else actor),
+                     tick=int(self.t if tick is None else tick), **kw)
+        self.events.append(event)
+        return event
+
+    def advance(self, stop, goal, action, paused=False, **kwargs):
+        if not self.t <= stop < len(self.owner):
+            raise ValueError("Action outside simulation window")
+        dt = 0. if paused else (stop-self.t)/HZ
+        self.clocks.append(dict(tick=self.t, shot=self.shot_clock, game=self.game_clock,
+                                paused=bool(paused)))
+        self.floor.move(stop, self.handler, goal, action, **kwargs)
+        self.shot_clock = max(0., self.shot_clock-dt)
+        self.game_clock = max(0., self.game_clock-dt)
+
+    def grip(self, actor, ticks, ahead=.39, across=0., height=.68):
+        forward = self.floor.facing[ticks, actor]
+        pos = self.floor.xy[ticks, actor] + ahead*forward + self.side*across*right(forward)
+        z = self.actors[actor]["height"]*height + self.floor.jump[ticks, actor]
+        return np.concatenate((pos, np.asarray(z)[..., None]), axis=-1)
+
+    def carry(self, start, ahead=.39, across=0., height=.68, *, one=False):
+        actor = self.handler
+        ticks = np.arange(start+1, self.t+1)
+        u = _ease(np.minimum(1., (ticks-start)/min(19, max(1, self.t-start))))[:, None]
+        grip = self.grip(actor, ticks, ahead, across, height)
+        residual = self.ball[start]-self.grip(actor, start, ahead, across, height)
+        self.ball[ticks] = grip + residual*(1.-u)
+        self.owner[ticks] = actor
+        self.hands[ticks, actor, self.primary] = True
+        self.hands[ticks, actor, 1-self.primary] = not one
+
+    def hold(self, ticks, goal=None, paused=False):
+        start = self.t
+        dest = self.xy[self.handler] if goal is None else goal
+        self.advance(start+ticks, dest, "hold", paused)
+        self.carry(start)
+
+    def give(self, actor):
+        previous = self.handler
+        self.handler = int(actor)
+        self.owner[self.t] = actor
+        self.hands[self.t] = False
+        self.hands[self.t, actor] = True
+        if actor%2 != previous%2:
+            self.shot_clock = self.reset_clock
+            self.possession += 1
+            self.drives = self.passes = 0
+            self.previous = -1
+            self.event("possession", team=actor%2, number=self.possession)
+        else:
+            self.previous = previous
+
+    def _trace(self, trace, start, stop):
+        self.ball[start:stop+1] = trace.positions[:stop+1-start]
+        for raw in trace.events:
+            e = dict(raw, tick=int(raw["tick"]+start), actor=self.handler)
+            if "contact_tick" in e:
+                e["contact_tick"] += start
+            if e["tick"] <= stop and e["type"] != "score":
+                self.events.append(e)
+
+    def drive(self, goal, cycles=2):
+        actor = self.handler
+        for _ in range(cycles):
+            start = self.t
+            send = start + 15
+            end = send + round(47./np.sqrt(self.pace))
+            self.advance(end, goal, "drive")
+            self.tuck(start, send)
+            target = self.grip(actor, end, .36, .24, .56)
+            v = physics.bounce_aim(self.ball[send], target, end-send)
+            self._trace(physics.flight(self.ball[send], v, end-send), send, end)
+            self.owner[start:end+1] = actor
+            self.hands[end, actor, self.primary] = True
+            self.targets[end, actor, self.primary] = target+[0., 0., physics.RADIUS]
+            self.event("dribble", tick=send, velocity=v.tolist())
+            self.event("receive", tick=end)
+        self.drives += 1
+
+    def tuck(self, start, send):
+        actor = self.handler
+        ticks = np.arange(start+1, send+1)
+        u = (ticks-start)/(send-start)
+        pocket = self.grip(actor, ticks, .34, .27, .55)
+        pocket[:, 2] += .073*np.sin(np.pi*u)
+        pocket += (1.-_ease(u[:, None])) * (self.ball[start]-self.grip(actor, start, .34, .27, .55))
+        self.ball[ticks] = pocket
+        self.hands[ticks, actor, self.primary] = True
+        self.targets[ticks, actor, self.primary] = pocket + [0., 0., physics.RADIUS]
+
+    def pass_to(self, target, bounce=False, *, inbound=False):
+        actor, start = self.handler, self.t
+        send = start + round(42/self.pace)
+        length = float(distance(self.xy[actor], self.xy[target]))
+        end = send + round(HZ*np.clip(length/12.8, .29, 1.25))
+        origin = self.xy[actor].copy()
+        self.advance(send, origin, "pass", paused=inbound, target=target)
+        self.carry(start, .53, 0., .72)
+        self.advance(end, origin, "pass", paused=inbound, target=target)
+        target_point = self.grip(target, end, .48, 0., .71)
+        launch = self.ball[send]
+        v = (physics.bounce_aim if bounce else physics.aim)(launch, target_point, end-send)
+        trace = physics.flight(launch, v, end-send)
+        self._trace(trace, send, end)
+        self.owner[send:end] = -1
+        self.event("pass", tick=send, target=int(target), velocity=v.tolist(), bounce=bounce,
+                   kind="bounce" if bounce else "chest")
+        self.give(target)
+        self.event("catch")
+        self.passes += 1
+
+    def inbound(self, team=None, sideline=False):
+        """Walk behind the line, then play a real pass to restart the clock."""
+        if team is not None and team != self.handler%2:
+            mates = np.arange(team, 10, 2)
+            nearest = mates[distance(self.xy[mates], self.xy[self.handler]).argmin()]
+            self.pass_to(int(nearest), inbound=True)
+        actor = self.handler
+        spot = self.xy[actor].copy()
+        sign = 1 if actor%2 else -1
+        if sideline:
+            spot[1] = np.copysign(self.court.width/2+.44, spot[1])
+        else:
+            spot = np.array([sign*(self.court.length/2+.46), np.copysign(1.36, spot[1])])
+        start = self.t
+        ticks = round(HZ*(.78+distance(spot, self.xy[actor])/4.3))
+        self.advance(start+ticks, spot, "inbound", paused=True)
+        self.carry(start)
+        receivers = np.arange(actor%2, 10, 2)
+        receivers = receivers[receivers != actor]
+        target = int(receivers[distance(self.xy[receivers], self.xy[actor]).argmin()])
+        self.event("inbound", target=target, sideline=bool(sideline))
+        self.pass_to(target, inbound=True)
+
+    def shot(self, kind="jumper", make=None, restart=True):
+        actor = self.handler
+        start = self.t
+        release = start + round(69/np.sqrt(self.pace))
+        takeoff, land = release-23, release+38
+        hoop = self.rim()
+        target = self.xy[actor].copy()
+        self.event("gather")
+        if kind != "free_throw":
+            ticks = np.arange(takeoff, land+1)
+            self.floor.jump[ticks, actor] = .5*physics.GRAVITY*(ticks-takeoff)*(land-ticks)/HZ**2
+            self.event("takeoff", tick=takeoff)
+            self.event("land", tick=land)
+            opponents = sides(actor)[1]
+            guard = int(opponents[distance(self.xy[opponents], target).argmin()])
+            if distance(target, self.xy[guard]) < 2.25:
+                delay = int(self.floor.delay[guard//2])
+                self.floor.jump[ticks+delay, guard] = .78*self.floor.jump[ticks, actor]
+                self.event("contest", guard, takeoff+delay)
+        self.advance(takeoff, target, "shoot")
+        self.carry(start, .37, .07, .74)
+        self.advance(release, target, "shoot")
+        self.carry(takeoff, .38, .14, 1.052)
+        self.hands[release-9:release+1, actor, 1-self.primary] = False
+        finish = slice(release-14, release+1)
+        down = np.c_[-.53*self.floor.facing[finish, actor], -np.ones(15)]
+        self.targets[finish, actor, self.primary] = self.ball[finish]+physics.RADIUS*unit(down)
+        launch = self.ball[release]
+        length = distance(launch[:2], hoop[:2])
+        rise = max(.1, hoop[2]-launch[2])
+        hang = round(HZ*np.sqrt(2*(rise+1.12*length)/physics.GRAVITY))
+        hang = max(78, hang)
+        space = distance(self.xy[actor], self.xy[sides(actor)[1]]).min()
+        if make is None:
+            accuracy = np.clip(.78-.046*length+.14*(space-1.5)-.14*self.floor.fatigue[actor], .24, .89)
+            make = self.aims.random() < accuracy
+        # Sample the aim before commitment. Prefer a rebound off the iron over
+        # a long airball. The flight solver alone determines the result.
+        feasible = None
+        for attempt in range(20):
+            aim = hoop.copy()
+            if not make:
+                angle = self.aims.uniform(-1.3, 1.3)
+                aim[:2] += self.aims.uniform(.14, .27)*np.array([-np.sign(hoop[0])*np.cos(angle), np.sin(angle)])
+            elif attempt == 0:
+                aim[:2] += self.aims.normal(0., .018, 2)
+            v = physics.aim(launch, aim, hang + attempt*2)
+            arc = physics.shot(launch, v, hang+235, hoop)
+            if any(e["type"] == "score" for e in arc.events) != make:
+                continue
+            feasible = v
+            if np.max(abs(arc.positions[:hang+145, 0])) <= self.court.length/2-.22:
+                break
+        self.finish_shot(release, feasible if feasible is not None else v, kind, make, restart=restart)
+
+    def finish_shot(self, release, velocity, kind, make=None, restart=True):
+        """Commit a flight through the cylinder or off the iron and recover it."""
+        shooter = self.handler
+        hoop = self.rim()
+        self.owner[release] = -1
+        trace = physics.shot(self.ball[release], velocity, 6*HZ, hoop)
+        score = next((e for e in trace.events if e["type"] == "score"), None)
+        if make is not None and (score is not None) != make:
+            raise ValueError("Shot failed to realize the requested result")
+        self.event("release", tick=release, kind=kind, velocity=np.asarray(velocity).tolist())
+        contact = next((e["tick"] for e in trace.events if e["type"] in ("rim_hit", "board_hit", "bounce")), 0)
+        result = score["tick"] if score else contact
+        if score:
+            x = self.floor.xy[max(0, release-23), shooter]
+            three = abs(x[1]) > self.court.corner or distance(x, hoop[:2]) > self.court.arc
+            points = 1 if kind == "free_throw" else 2+int(three)
+            self.score[shooter%2] += points
+            self.event("score", tick=release+result, kind=kind, points=points,
+                       team=shooter%2, score=self.score.copy(), outcome="make_"+kind)
+        else:
+            self.event("miss", tick=release+result, kind=kind, outcome="miss_"+kind)
+        # Predict an attainable intercept after a bounce if necessary. Only
+        # the current tick's realized reach can authorize the touch.
+        eligible = (np.array([shooter]) if not restart else
+                    sides(shooter)[1] if score else np.arange(10))
+        path = trace.positions
+        ceiling = self.floor.half-.29
+        samples = np.flatnonzero((np.arange(len(path)) > result) &
+                                  (path[:, 2] > .83) & (path[:, 2] < 1.89))
+        catch = None
+        for _ in range(5):
+            available = samples[samples > self.t-release]
+            if not len(available):
+                break
+            p = self.xy[eligible]
+            reach = distance(path[available, None, :2], p)
+            time = (release + available[:, None] - self.t)/HZ
+            cost = np.maximum(0., reach - 3.5*np.maximum(0., time-.29) - .38)
+            cost += .42*abs(path[available, None, 2]-1.36)+.95*time+.17*reach
+            k, r = np.unravel_index(cost.argmin(), cost.shape)
+            who = int(eligible[r])
+            horizon = int(available[k])
+            focus = np.clip(path[horizon, :2], -ceiling, ceiling)
+            until = release+horizon
+            self.advance(until, self.xy[shooter], "rebound", focus=focus, chase=who)
+            pos = path[horizon]
+            offsets = pos[:2]-self.xy[eligible]
+            gaps = np.linalg.norm(offsets, axis=1)
+            forward = np.sum(offsets*self.floor.facing[until, eligible], axis=1)
+            cost = abs(gaps-.39)+.65*np.maximum(0., .22-forward)
+            best = cost.argmin()
+            if gaps[best] < .69 and forward[best] > -.06:
+                catch = int(eligible[best])
+                break
+            samples = samples[samples > horizon+12]
+        if catch is None:
+            # A loose ball may genuinely get away. Preserve its trajectory
+            # through the boundary. A subsequent dead ball is a camera cut.
+            first_out = np.flatnonzero((abs(path[:, :2]) > self.floor.half).any(axis=1))
+            tick = int(first_out[0]) if len(first_out) else self.t-release
+            self.event("out_of_bounds" if len(first_out) else "loose_ball", tick=release+tick)
+            self._trace(trace, release, self.t)
+            self.meta.setdefault("cuts", []).append(self.t+1)
+            catch = int(eligible[distance(self.xy[eligible], hoop[:2]).argmin()])
+            self.advance(self.t+1, self.xy[shooter], "hold", paused=True)
+            self.ball[self.t] = self.grip(catch, self.t)
+        else:
+            self._trace(trace, release, self.t)
+        self.give(catch)
+        self.event("catch")
+        if not restart:
+            self.shot_clock = self.reset_clock
+            return
+        if score:
+            self.inbound()
+        else:
+            self.event("rebound", offensive=catch%2 == shooter%2)
+            if catch%2 == shooter%2:
+                self.shot_clock = 14.
+                self.passes = self.drives = 0
+
+    def play(self, opening=None):
+        last_called = -1
+        while self.t < self.end:
+            if opening and self.possession != last_called:
+                last_called = self.possession
+                before = self.t
+                opening(self)
+                if self.t > before:
+                    continue
+            i = self.handler
+            here = self.xy[i]
+            hoop = self.rim()[:2]
+            options = evaluate(self.xy, self.floor.velocity, i, hoop,
+                               min(self.game_clock, self.shot_clock),
+                               self.floor.fatigue, self.reads,
+                               passes=self.passes, previous=self.previous, drives=self.drives)
+            self.decisions.append(dict(tick=self.t, actor=i, choices=[v.record() for v in options]))
+            read = options[0]
+            if read.action == "drive":
+                self.drive(read.goal, cycles=2)
+            elif read.action == "pass":
+                self.pass_to(read.target)
+            else:
+                near = distance(hoop, here)
+                three = near > self.court.arc or abs(here[1]) > self.court.corner
+                self.shot("three" if three else "layup" if near < 2.4 else "jumper")
+        return self.replay()
+
+    def replay(self):
+        n = self.end+1
+        floor = self.floor
+        context = min(len(self.owner), self.t+1, n+POSE_MARGIN)
+        joints = np.empty((n, 13, len(JOINTS), 3), np.float32)
+        feet = np.empty((n, 13, 2), bool)
+        events = sorted([e for e in (*self.events, *floor.switches) if 0 <= e["tick"] < n],
+                        key=lambda e: e["tick"])
+        stance = blur(floor.defend[:context], 56)
+        ball = self.ball[:context]
+        for i, person in enumerate(self.actors):
+            face = floor.facing[:context, i]
+            palms = self.targets[:context, i]
+            radial = right(face)[:, None]*np.array([-1., 1.])[None, :, None]-.58*face[:, None]
+            support = unit(np.concatenate((radial, np.full((*radial.shape[:2], 1), -.25)), axis=2))
+            targets = np.where(np.isnan(palms), ball[:, None]+physics.RADIUS*support, palms)
+            look = ball.copy()
+            for e in events:
+                if e["actor"] == i and e["type"] == "release":
+                    hoop = np.array(self.court.rim) * [1-2*(i%2), 1, 1]
+                    look[max(0, e["tick"]-45):e["tick"]+7] = hoop
+            motion = solve(person["height"], floor.xy[:context, i], face, ball,
+                           self.hands[:context, i], jump=floor.jump[:context, i],
+                           phase=self.style[i, 0], cadence=self.style[i, 1],
+                           defender=stance[:, i], side=self.side, targets=targets, focus=look)
+            joints[:, i] = motion.joints[:n]
+            feet[:, i] = motion.feet[:n]
+        score = [0, 0]
+        for event in events:
+            if event["type"] == "score":
+                score[event["actor"]%2] += event["points"]
+        meta = dict(self.meta, score=score, decisions=[d for d in self.decisions if d["tick"] < n],
+                    clocks=[c for c in self.clocks if c["tick"] < n],
+                    cuts=[i for i in self.meta.get("cuts", []) if i < n])
+        return Replay(joints, self.ball[:n], self.owner[:n], feet, self.hands[:n],
+                      events, self.actors, meta)
+
+
+POSE_MARGIN = HZ//2
+
+
+def simulate(scenario="layup", seed=1, duration=6., *, pace=1., hand="right",
+             defense="man", court="nba", opening=None):
+    """Run for duration seconds at 120 Hz with stable team and official IDs."""
+    return Game(scenario, seed, duration, pace, hand, defense, court).play(opening)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=(*SCENARIOS, "live"), default="layup")
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--duration", type=float, default=6.)
+    parser.add_argument("--pace", type=float, choices=[1., 1.5], default=1.)
+    parser.add_argument("--hand", choices=["left", "right"], default="right")
+    parser.add_argument("--court", choices=(*COURTS, "pro"), default="nba")
+    parser.add_argument("--defense", choices=(*DEFENSES, "zone"), default="man")
+    parser.add_argument("--out", type=Path, required=True)
+    options = vars(parser.parse_args())
+    out = options.pop("out")
+    replay = simulate(**options)
+    replay.save(out)
+    print(json.dumps(dict(out=str(out), ticks=len(replay), score=replay.meta["score"],
+                          events=len(replay.events))))
+
+
+if __name__ == "__main__":
+    main()
