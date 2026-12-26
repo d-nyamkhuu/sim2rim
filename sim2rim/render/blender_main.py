@@ -544,6 +544,14 @@ def skin_material(name, tex_path, tint, fallback, scalp_color=None, *, quality: 
         tn.inputs[1].default_value = tint[:3]
         sg.link(sg.image(tex_path).outputs["Color"], tn.inputs[0])
         color = tn.outputs[0]
+    # Diffuse maps are tinted to match a mean complexion. Compress only
+    # their bright tail to retain facial detail under direct arena lights.
+    maximum = sg.node("ShaderNodeSeparateColor")
+    sg._set_or_link(maximum.inputs[0], color)
+    peak = sg.math("MAXIMUM", sg.math("MAXIMUM", maximum.outputs[0], maximum.outputs[1]), maximum.outputs[2])
+    excess = sg.math("MAXIMUM", sg.math("SUBTRACT", peak, 0.35), 0.0)
+    exposure = sg.math("DIVIDE", 1.0, sg.math("MULTIPLY_ADD", excess, 1.58, 1.0))
+    color = sg.mix_rgba(1.0, color, exposure, blend_type="MULTIPLY")
     # Retain centimetre-scale tone and oil variation at draft resolution
     # and for asset packs without a skin texture or specular map.
     zones = tissue_noise(15.0, 2.5)
