@@ -92,6 +92,23 @@ class MatchingTests(unittest.TestCase):
                 self.assertLess(after["hand_gap_m"], .001)
                 self.assertLess(after["grounded_slide_mps"], .025)
 
+    def test_dunk_recovery_takes_one_side_of_the_ball(self):
+        from sim2rim.sim.constraints import _pads
+        result = simulate(**dict(self.options, start="onehand_dunk", duration=6.),
+                          solve_contacts=True, fps=120)
+        frames = slice(270, 290)
+        pose = field(result, "joints")[frames]
+        self.assertFalse(field(result, "hand_contact")[frames, 0, 1].any())
+        for part in ("r_hand", "r_wrist"):
+            velocity = np.diff(pose[:, 0, J[part]], axis=0)*120
+            self.assertLess(np.linalg.norm(velocity, axis=-1).max(), 9.)
+            self.assertLess(np.linalg.norm(np.diff(velocity, axis=0), axis=-1).max(), 3.)
+        gap, _ = _pads(pose, field(result, "ball_pos")[frames], result["court"].ball_radius)
+        self.assertGreater(gap[:, 0, 1].min(), -.001)
+        contacts = result["replay_metadata"]["contacts"]
+        self.assertGreater(contacts["before"]["free_hand_overlap_m"], .08)
+        self.assertLess(contacts["after"]["hand_gap_m"], .001)
+
     def test_free_throw_and_contest(self):
         for start in ("free_throw", "halfcourt"):
             options = dict(self.options, start=start, duration=3.0)

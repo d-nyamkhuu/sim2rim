@@ -65,6 +65,20 @@ class CoupledReach(unittest.TestCase):
         self.assertAlmostEqual(info["after"]["hand_gap_m"], gap)
         self.assertLess(gap, distance)
 
+    def test_side_step_for_crossing_ball_eases_from_both_grasps(self):
+        from sim2rim.sim.constraints import _detour, _pads
+        joints = np.tile(self.pose, (25, 1, 1, 1))
+        ball = np.tile(.5*(self.pose[J["r_hand"]]+self.pose[J["r_wrist"]]), (25, 1))
+        ball[:, 1] += np.linspace(-self.court.ball_radius, self.court.ball_radius, len(ball))
+        gap, normal = _pads(joints, ball, self.court.ball_radius)
+        grasp = np.zeros_like(gap, bool)
+        grasp[[0, -1], 0, 1] = True
+        offset, _ = _detour(joints, gap, normal, grasp, 11)
+        shift = np.linalg.norm(offset[:, 0, 1], axis=-1)
+        self.assertGreater(shift[12], .10)
+        self.assertLess(max(shift[1], shift[-2]), .005)
+        self.assertEqual(shift[0]+shift[-1], 0.)
+
     def test_raised_heel_cannot_hide_sliding_toe(self):
         frames = [self.frame(False) for _ in range(3)]
         for i, frame in enumerate(frames):

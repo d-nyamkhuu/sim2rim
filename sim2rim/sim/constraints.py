@@ -151,6 +151,48 @@ def _pads(joints, ball, radius):
     return _length(closest) - radius, normal
 
 
+def _contact_weight(fixed, width):
+    """Ease from zero on a fixed tick to one on a free trajectory."""
+    weight = np.ones_like(fixed, dtype=float)
+    weight[fixed] = 0.
+    for i in range(1, width):
+        u = i/width
+        w = u*u*(3-2*u)
+        np.minimum(weight[i:], w, out=weight[i:], where=fixed[:-i])
+        np.minimum(weight[:-i], w, out=weight[:-i], where=fixed[i:])
+    return weight
+
+
+def _detour(joints, gap, normal, grasp, width):
+    """Keep a free hand on one side during a deep ball crossing.
+
+    Nearest-surface normals can reverse almost instantly as the wrist
+    passes the centre. Choose a side perpendicular to both the hand and
+    its relative travel, then ease the offset out before the next grasp.
+    """
+    hit = (gap < 0.) & ~grasp
+    offset = np.zeros_like(normal)
+    for p, s in np.argwhere(hit.any(axis=0)):
+        ticks = np.flatnonzero(hit[:, p, s])
+        for run in np.split(ticks, np.flatnonzero(np.diff(ticks) > 1)+1):
+            depth = -gap[run, p, s].min()
+            if len(run) < 2 or depth < .05:
+                continue
+            normals = normal[run, p, s]
+            if np.dot(normals[0], normals[-1]) >= 0.:
+                continue
+            i = run[gap[run, p, s].argmin()]
+            hand = joints[i, p, HAND[s]]-joints[i, p, WRIST[s]]
+            travel = normals[-1]-normals[0]
+            side = _unit(np.cross(hand, travel))
+            if np.dot(side, normals.sum(axis=0)) < 0.:
+                side = -side
+            offset[run, p, s] = side*(depth+.012)
+    offset *= _contact_weight(grasp, width)[..., None]
+    affected = _length(offset) > 0.
+    return _ease(offset, affected | grasp, width), affected
+
+
 def _ball_body(x, r, ball, radius):
     """Ball against trunk, head and legs. Grip uses the hand pads separately."""
     relative = x[:, :, _BODY] - ball[:, None, None]
@@ -193,13 +235,7 @@ def _clearance(pose, heights, planted, owner, fps, ball, radius):
     # planted samples can displace the ankle by an entire shoe width on
     # the first free tick. Keep the derivative zero at either contact.
     window = max(2, round(.07*fps))
-    weight = np.ones_like(planted, dtype=float)
-    weight[planted] = 0.
-    for i in range(1, window):
-        u = i/window
-        w = u*u*(3-2*u)
-        np.minimum(weight[i:], w, out=weight[i:], where=planted[:-i])
-        np.minimum(weight[:-i], w, out=weight[:-i], where=planted[i:])
+    weight = _contact_weight(planted, window)
     feet *= weight[..., None]
     return root, feet
 
@@ -220,7 +256,7 @@ def _window(joints, ball, radius, owner, planted, heights, fps, contacts):
     leg_reach = np.clip(_length(joints[:, :, ANKLE]-joints[:, :, HIP]) + .002, .985*length, .9995*length)
     _settle_shoes(joints, fps)
     ankle = _plant_targets(joints, planted, fps)
-    gap, _ = _pads(joints, ball, radius)
+    gap, pad_normal = _pads(joints, ball, radius)
     arm_extension = .993 if contacts is None else .9995
     grasp = contacts
     if grasp is None:
@@ -241,6 +277,10 @@ def _window(joints, ball, radius, owner, planted, heights, fps, contacts):
         goal = ball[:, None, None] + radius*normal
         anchor = goal - hand[None, :, None, None]*wrist_dir
     pose = joints.copy()
+    detour, crossing = _detour(joints, gap, pad_normal, grasp, width)
+    active |= crossing
+    pose[:, :, WRIST] += detour
+    pose[:, :, HAND] += detour
     for _ in range(5):
         # Alternate collision and contact projections. All four limbs contribute
         # their reach residual to the same pelvis translation over nearby ticks.
@@ -322,14 +362,16 @@ def _grounded_slide(joints, feet, air, cut, fps):
 
 
 def _metrics(joints, ball, radius, owner, feet, air, cut, heights, fps, contacts):
+    pad_gap, _ = _pads(joints, ball, radius)
     if contacts is None:
-        gap, _ = _pads(joints, ball, radius)
-        gap = np.where(owner, gap.min(-1), 0.)
+        gap = np.where(owner, pad_gap.min(-1), 0.)
         overlap_hand = -gap
     else:
         signed = _length(joints[:, :, HAND] - ball[:, None, None]) - radius
         errors = np.where(contacts, signed, 0.)
         gap, overlap_hand = errors.max(-1), -errors.min(-1)
+    held = owner[..., None] if contacts is None else contacts
+    free = np.where(held, 0., -pad_gap).max(-1)
     speed = planted_speed(joints, feet, air, cut, fps)
     jump = np.zeros_like(gap)
     if len(joints) > 2:
@@ -345,6 +387,7 @@ def _metrics(joints, ball, radius, owner, feet, air, cut, heights, fps, contacts
     result = {"body_intersections": count}
     result.update(_grounded_slide(joints, feet, air, cut, fps))
     for name, values in (("hand_gap_m", gap), ("hand_overlap_m", overlap_hand),
+                         ("free_hand_overlap_m", free),
                          ("foot_slide_mps", speed), ("joint_jump_mps", jump), ("body_overlap_m", overlap),
                          ("ball_body_overlap_m", ball_depth)):
         values = np.maximum(0, np.nan_to_num(values))

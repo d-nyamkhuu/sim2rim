@@ -75,6 +75,15 @@ def measure(result):
     ankle = pair("ankle")
     width = ((ankle[:, :, 0]-ankle[:, :, 1])*left).sum(-1)
     palm = abs(norm(pair("hand")-ball[:, None, None])-radius)
+
+    def centerline(start, end, lift=0.):
+        axis = pair(end)-pair(start)
+        delta = ball[:, None, None]-pair(start)-[0., 0., lift]
+        u = (delta*axis).sum(-1)/np.maximum((axis*axis).sum(-1), 1e-12)
+        return norm(delta-np.clip(u, 0., 1.)[..., None]*axis)
+
+    hand_overlap = np.maximum(0., radius-centerline("wrist", "hand"))
+    lower_leg = np.minimum(centerline("ankle", "knee"), centerline("heel", "toe", .053))
     # Both frames must show the same landmark in support. Ignore legitimate
     # heel lift and forefoot rotation when measuring grounded slide speed.
     skid = np.full(feet.shape, np.inf)
@@ -95,6 +104,8 @@ def measure(result):
         "wrist_flexion_deg": _flexion(pair("elbow"), pair("wrist"), pair("hand")),
         "grounded_slide_mps": skid,
         "palm_landmark_error_m": np.where(hands, palm, np.nan),
+        "free_hand_overlap_m": np.where(hands, np.nan, hand_overlap),
+        "ball_to_shin_or_shoe_axis_m": lower_leg,
         "nearest_chest_m": gap.min(-1),
         "ball_to_head_center_m": norm(head-ball[:, None]),
         "ankle_width_during_slide_m": np.where(lateral, width, np.nan),
