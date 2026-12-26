@@ -18,7 +18,7 @@ from .possession import propose
 from .official import out_bounce, shot_points
 from .rules import Infeasible
 from .routes import SCENARIOS, right, routes, unit
-from .strategy import DEFENSES, distance, evaluate, sides
+from .strategy import DEFENSES, distance, evaluate, pass_timing, shot_ticks, sides
 from .team import Floor, lineup, opening as formation
 from .timeline import HZ, JOINTS, Replay, rng
 
@@ -369,11 +369,10 @@ class Game:
     def pass_to(self, target, bounce=False, *, inbound=False, contested=False, skip=False,
                 onehand=False):
         actor, start = self.handler, self.t
-        send = start + round(42/self.pace)
-        length = float(distance(self.xy[actor], self.xy[target]))
-        across = self.xy[actor, 1]*self.xy[target, 1] < 0 and abs(self.xy[actor, 1]-self.xy[target, 1]) >= 8.
-        skip = skip or (contested and across and not bounce)
-        end = send + round(HZ*np.clip(length/(11.5 if skip else 12.8), .29, 1.25))
+        prep, flight, skip = pass_timing(self.xy[actor], self.xy[target], self.pace,
+                                         contested=contested, bounce=bounce, skip=skip)
+        send = start + prep
+        end = send + flight
         origin = self.xy[actor].copy()
         throw_in = inbound and np.any(np.abs(origin) > self.floor.half)
         self.advance(send, origin, "throw_in" if throw_in else "pass", paused=inbound, target=target)
@@ -482,7 +481,7 @@ class Game:
     def shot(self, kind="jumper", make=None, restart=True, *, period_end=False):
         actor = self.handler
         start = self.t
-        release = start + round(69/np.sqrt(self.pace))
+        release = start + shot_ticks(self.pace)
         paused = kind == "free_throw"
         if not paused and (release-start)/HZ >= min(self.game_clock, self.shot_clock):
             if self.game_clock <= self.shot_clock:
@@ -703,7 +702,8 @@ class Game:
             options = evaluate(self.xy, self.floor.velocity, i, hoop,
                                min(self.game_clock, self.shot_clock),
                                self.floor.fatigue, self.reads,
-                               passes=self.passes, previous=self.previous, drives=self.drives)
+                               passes=self.passes, previous=self.previous, drives=self.drives,
+                               pace=self.pace)
             self.decisions.append(dict(tick=self.t, actor=i, choices=[v.record() for v in options]))
             read = options[0]
             if read.action == "drive":

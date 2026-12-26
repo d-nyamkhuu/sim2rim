@@ -21,6 +21,18 @@ def distance(a, b):
     return np.linalg.norm(a-b, axis=-1)
 
 
+def pass_timing(start, finish, pace, *, contested=False, bounce=False, skip=False):
+    """Return preparation ticks, flight ticks and the committed skip flag."""
+    across = start[1]*finish[1] < 0 and abs(start[1]-finish[1]) >= 8.
+    skip = bool(skip or (contested and across and not bounce))
+    seconds = float(distance(start, finish))/(11.5 if skip else 12.8)
+    return round(42/pace), round(HZ*np.clip(seconds, .29, 1.25)), skip
+
+
+def shot_ticks(pace):
+    return round(69/np.sqrt(pace))
+
+
 def clearance(start, finish, opponents):
     """Narrowest open radius along a finite lane, excluding its endpoints."""
     span = finish - start
@@ -42,7 +54,7 @@ class Read:
 
 
 def evaluate(xy, velocity, handler, hoop, clock, fatigue, stream, *,
-             passes=0, previous=-1, drives=0):
+             passes=0, previous=-1, drives=0, pace=1.):
     """Rank the shot, two driving seams and each teammate's projected catch.
 
     A possession remembers who just passed, and how long the ball has been
@@ -69,9 +81,10 @@ def evaluate(xy, velocity, handler, hoop, clock, fatigue, stream, *,
     shot = (.55 + 1.04*close + .57*(1.-pressure) - range_cost
             - .25*fatigue[handler] + .15*passes + .085*drives + 1.6*urgency)
     offer("shoot", handler, hoop, shot, open_space, open_space)
-    # Reserve the preparation and launch interval even after a two-cycle
-    # drive, or the longest permitted pass, at normal pace.
-    if clock <= (2*(15+47)+69)/HZ:
+    # Budget the actual two-cycle drive and reserve the launch interval.
+    # Rounding to ticks prevents floating point clock drift at the buzzer.
+    remaining = round(clock*HZ) - shot_ticks(pace)
+    if remaining <= 2*(15+round(47/np.sqrt(pace))):
         return options
 
     # A recovery behind the board needs a change of angle before the
@@ -91,9 +104,10 @@ def evaluate(xy, velocity, handler, hoop, clock, fatigue, stream, *,
         offer("drive", handler, goal, drive, open_space, lane)
 
     for mate in home[home != handler]:
-        reach = distance(xy[mate], here)
-        if clock <= (42+69)/HZ + np.clip(reach/12.8, .29, 1.25) + .01:
+        prep, flight, _ = pass_timing(here, xy[mate], pace, contested=True)
+        if remaining <= prep + flight:
             continue
+        reach = distance(xy[mate], here)
         lead = min(.55, reach/16.)
         goal = xy[mate] + lead*velocity[mate]
         space = distance(markers, goal).min()

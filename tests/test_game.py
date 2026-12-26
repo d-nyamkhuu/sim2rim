@@ -149,3 +149,19 @@ class GameTests(unittest.TestCase):
                    dict(pace=0.), dict(hand="either"), dict(defense="none")):
             with self.assertRaises(ValueError):
                 simulate(**kw)
+
+    def test_live_skip_pass_leaves_time_for_a_release(self):
+        for remaining in (1.90, 2.00):
+            with self.subTest(remaining=remaining):
+                game = Game("live", 0, 2., 1., "right", "man", "nba")
+                xy = game.xy.copy()
+                xy[:10] = [[0., -5.], [1., -5.5], [6.63, 5.], [4., -3.], [3., -1.],
+                           [4., -1.], [-1., -1.], [-1.1, .1], [1., 3.], [2., 3.]]
+                game.set_start(xy, 0)
+                game.shot_clock = remaining
+                replay = game.play()
+                skip = any(e.get("kind") == "skip" for e in replay.events)
+                self.assertEqual(skip, remaining == 2.)
+                self.assertFalse(any(e["type"] == "violation" for e in replay.events))
+                shot = next(e for e in replay.events if e["type"] == "release")
+                self.assertLess(shot["tick"], remaining*HZ)
