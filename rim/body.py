@@ -291,10 +291,20 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
     # front of the chest. Prepare it nearer the ball than a free catch.
     ticks = np.arange(len(p))
     catching = np.zeros(len(p))
+    falling = np.zeros(len(p))
     for k in np.flatnonzero(receive):
         dt = ticks-k
         window = smooth((dt+RECEIVE_TICKS)/24)*smooth((24-dt)/14)
         catching = np.maximum(catching, window)
+        # When a ball drops steeply, stop the trailing arm on its way
+        # back. Leave time to open both palms before meeting the ball.
+        drop = ball[k-10, 2]-ball[k, 2]
+        lead = smooth((dt+RECEIVE_TICKS+16)/26)*smooth((-dt-22)/18)
+        falling = np.maximum(falling, lead*smooth(drop/(.19*h)))
+    if falling.any():
+        # Never interrupt a prior touch or its immediate follow-through.
+        since = ticks-np.maximum.accumulate(np.where(hands.any(1), ticks, -HZ))
+        falling *= smooth((since-42)/24)
     for a, b in runs(hands.all(1)):
         window = smooth((ticks-a+20)/16)*smooth((b+8-ticks)/12)
         catching = np.maximum(catching, window)
@@ -303,6 +313,13 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
         shoulder = p[:, J[prefix+"shoulder"]]
         goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
         active = hands[:, i]
+        if falling.any():
+            # Tuck the elbow as a low hand comes up in front of the
+            # stomach. A hand already presented can continue its reach.
+            arm = (palm-shoulder)/h
+            fold = falling*smooth((-arm[:, 2]-.11)/.075)*smooth((.18-(arm*f).sum(1))/.11)
+            palm += (h*fold)[:, None]*(.158*f+.038*outward-.14*UP-arm)
+            tuck = tuck + fold*(.31-tuck)
         _cue(palm, shoulder, goal, active, ball, h, receive, outward, f)
         finish = (shooting.follow(shots, i, h, palm, shoulder, f, outward, ball, active)
                   if shots else None)

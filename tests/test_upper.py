@@ -224,6 +224,23 @@ class UpperBody(unittest.TestCase):
                 np.testing.assert_allclose(norm(radial), r.meta["ball_radius"], atol=1.e-6)
                 self.assertLess(norm(np.diff(radial, axis=0)).max(), .015)
 
+    def test_trailing_arm_folds_before_a_descending_catch(self):
+        from sim2rim.bridge import simulate
+
+        r = simulate(start="stepback_three", seed=1, hand="right", fps=HZ, duration=6.)
+        frames = r["frames"]
+        k = next(i for i, f in enumerate(frames) if f["hand_contact"][9].all())
+        self.assertGreater(frames[k-10]["ball_pos"][2]-frames[k]["ball_pos"][2], .4)
+        p = np.stack([f["joints"][9] for f in frames[k-55:k+1]])
+        shoulder, elbow, wrist = (p[:, J["r_"+joint]] for joint in ("shoulder", "elbow", "wrist"))
+        # A trailing wrist should already be near elbow height, while
+        # both palms still have time to turn toward the descending ball.
+        self.assertGreater((wrist-elbow)[:12, 2].min(), -.03)
+        self.assertLess((elbow-shoulder)[:12, 2].max(), -.25)
+        self.assertLess(norm(np.diff(wrist-shoulder, axis=0)).max()*HZ, 5.)
+        palms = p[-1, [J["l_hand"], J["r_hand"]]]
+        np.testing.assert_allclose(norm(palms-frames[k]["ball_pos"]), r["court"].ball_radius, atol=1.e-5)
+
     def test_lateral_rebound_far_arm_clears_the_chest(self):
         from rim.rules import simulate
 
