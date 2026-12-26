@@ -304,6 +304,9 @@ def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
         pivot_foot=("l", "r")[pivot] if is_holder and pivot >= 0 else None,
         steps_since_gather=steps if is_holder else 0, action=ACTION_MAP.get(action_raw),
     )
+    for key in ("build", "hand", "left_handed"):
+        if key in pm:
+            o[key] = pm[key]
     for key in ("foot_contact", "hand_contact"):
         if key in gt:
             o[key] = gt[key][fi, k].tolist()

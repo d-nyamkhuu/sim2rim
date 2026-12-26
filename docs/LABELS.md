@@ -79,7 +79,7 @@ ends of the flat bottom edge.
 | `court_kp_extended` | `xy` + `vis` for the 57 extended landmarks (incl. 3D rim centres and backboard corners) |
 
 **Person object**: `track_id` (stable for the clip), `category` (player/referee), `team` (0/1, −1 ref),
-`jersey_number`, `role` (PG…C/REF), `height_m`, `court_xy`, `velocity_xy`, `yaw`, `airborne`,
+`jersey_number`, `role` (PG…C or official position), `height_m`, `build`, `hand`, `left_handed`, `court_xy`, `velocity_xy`, `yaw`, `airborne`,
 `in_view`, `bbox`, `bbox_amodal`, `bbox_visible`, `visible_pixels`, `truncation` (fraction of mesh
 vertices outside the image), `occlusion` (fraction of on-screen surface samples hidden by *other*
 objects, from ray casts; self-occlusion excluded), `depth_m`, `keypoints_3d` / `keypoints_2d` /
@@ -88,6 +88,10 @@ lists in `coco17_index`, `halpe26_index`), `jersey_side` (front/back/side), `jer
 readable: torso facing the camera, ≥3 torso keypoints visible, torso ≥18 px, occlusion < 0.5),
 `movement` (stand/walk/jog/run/sprint/backpedal/shuffle/airborne), `action` (see taxonomy) and
 `action_raw` (engine animation name), `has_ball`.
+
+**Roster.** `build` scales the width of the rest torso before the kit and accessories are fitted.
+`hand` and `left_handed` record the athlete’s preferred hand. Use `hand_contact` for
+the hands actually touching the ball. Seeded jersey numbers are unique within each team.
 
 **Assignment and footwork.** `guarding_pid` is the current offensive matchup, or null.
 `foot_contact` and `hand_contact` contain left and right shoe support and hand-to-ball contact booleans, respectively. While the ball is held,

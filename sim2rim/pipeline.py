@@ -295,7 +295,8 @@ def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
         tex_skin, tint = skin_texture(rng, race, fem, p.kind, skin) if cfg.mpfb else (None, (1.0, 1.0, 1.0))
         look = dict(skin_texture=tex_skin, skin_tint=tint, eye_texture=eye_texture(rng, skin), buzz=buzz,
                     **pick_extras(rng, human, has_hair))
-        common = dict(pid=p.pid, height=p.body.height, human_npz=human, skin=srgb2lin(skin), hair=has_hair or buzz, **look)
+        common = dict(pid=p.pid, height=p.body.height, build=p.build, hand=p.hand, left_handed=p.left_handed,
+                      human_npz=human, skin=srgb2lin(skin), hair=has_hair or buzz, **look)
         if p.kind == "referee":
             people.append(dict(common, kind="referee", team=-1, number=-1, jersey_color=srgb2lin((0.5, 0.5, 0.52)),
                                shorts_color=srgb2lin((0.03, 0.03, 0.03)), shoe_color=srgb2lin((0.02, 0.02, 0.02)),
@@ -1041,7 +1042,7 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
                     look=str(rng.choice(["None", "AgX - Base Contrast", "AgX - Base Contrast", "AgX - Medium High Contrast"])),
                     jpeg_quality=int(rng.integers(88, 96))),
         people_meta=[dict(pid=p.pid, kind=p.kind, team=p.team, number=p.number, role=p.role, height=p.body.height,
-                          left_handed=p.left_handed) for p in g.people],
+                          build=p.build, hand=p.hand, left_handed=p.left_handed) for p in g.people],
         action_labels=[f["action"] for f in frames], loco_labels=[f["loco"] for f in frames],
         ball_state=[f["ball_state"] for f in frames], events=res["events"], camera_kind_per_frame=cam["kind"],
         save_blend=cfg.save_blend, score=[list(f["score"]) for f in frames], clip_config=asdict(cfg),

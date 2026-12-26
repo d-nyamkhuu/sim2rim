@@ -9,6 +9,7 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 from sim2rim.render import faces as facial
+from sim2rim.render.body_profile import fit_build
 from sim2rim.render.bl_dsl import bind_vertex_weights, fill_mesh
 from sim2rim.render.garment_geom import (
     _Regions, _body_geometry, _boundary_edges, _face_landmarks,
@@ -47,6 +48,7 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
                 ball=None, cuts=None, releases=(), ball_radius=0.1194, possession=None, micro_bump=True, court=None):
     """Create body, clothes, rig, and decals for person `p` (`joints: [T, NJ, 3]`). Returns `(objs, arm)`."""
     d, H = _load_human_npz(p["human_npz"]), float(p["height"])
+    d = fit_build(d, float(p.get("build", 1.0)))
     s = H / float(d["height"])
     V = d["verts"] * s
     face_rng = np.random.default_rng([seed, p["pid"], 4807])

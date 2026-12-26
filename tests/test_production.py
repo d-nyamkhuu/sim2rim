@@ -39,6 +39,13 @@ class ProductionTest(unittest.TestCase):
                     self.assertEqual(scene["court"], court)
                     self.assertTrue((root / scene["floor"]["texture"]).is_file())
                     self.assertEqual(scene["camera"], camera)
+                    for team in (0, 1):
+                        jerseys = {p["number"] for p in scene["people"] if p["team"] == team}
+                        self.assertEqual(len(jerseys), 5)
+                    for player, metadata in zip(scene["people"], world.meta["people_meta"], strict=True):
+                        for key in ("build", "hand", "left_handed"):
+                            self.assertEqual(player[key], metadata[key])
+                        self.assertEqual(player["left_handed"], player["hand"] == "left")
                     rows = [json.loads(line) for line in (view / "master.jsonl").read_text().splitlines()]
                     self.assertEqual(len(rows), 3)
                     for i, row in enumerate(rows):
@@ -49,6 +56,11 @@ class ProductionTest(unittest.TestCase):
                             pid = actor["track_id"]
                             self.assertEqual(actor["hand_contact"], world.arrays["hand_contact"][i, pid].tolist())
                             self.assertEqual(actor["team"], pid % 2 if pid < 10 else -1)
+                            player = scene["people"][pid]
+                            for key in ("build", "hand", "left_handed"):
+                                self.assertEqual(actor[key], player[key])
+                            if pid < 10:
+                                self.assertEqual(actor["jersey_number"], player["number"])
                     with np.load(view / "gt.npz", allow_pickle=False) as gt:
                         for key in ("joints", "ball_pos", "foot_contact", "hand_contact", "game_clock", "shot_clock"):
                             np.testing.assert_array_equal(gt[key], world.arrays[key])
@@ -83,3 +95,28 @@ class ProductionTest(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["environment"], "arena")
             self.assertEqual(run.call_args.kwargs["board_shape"], scene["hoop"]["board_shape"])
             self.assertTrue(scene["hoop"]["shot_clock"])
+
+
+    def test_build_scales_rest_mesh_and_bones_without_mutating_cached_bodies(self):
+        from sim2rim.render.body_profile import fit_build
+
+        class Body(dict):
+            pass
+
+        # Planted shoes, pelvis, receiving hand, head. Every point is shared
+        # between the rest mesh and skeleton to detect mismatched transforms.
+        points = np.array([[.2, 0., .1], [-.16, 0., 1.], [.6, -.3, 1.3], [.1, 0., 1.9]])
+        body = Body(height=2., verts=points, bone_heads=points, bone_tails=points)
+        for width in (.93, 1., 1.08):
+            fitted = fit_build(body, width)
+            self.assertIsInstance(fitted, Body)
+            self.assertAlmostEqual(fitted["verts"][1, 0], -.16 * width)
+            self.assertAlmostEqual(fitted["verts"][2, 0], .6 + .24 * (width - 1))
+            for key in ("verts", "bone_heads", "bone_tails"):
+                np.testing.assert_array_equal(fitted[key], fitted["verts"])
+                np.testing.assert_array_equal(fitted[key][[0, 3]], points[[0, 3]])
+                np.testing.assert_array_equal(fitted[key][:, 1:], points[:, 1:])
+            self.assertEqual(body["verts"][1, 0], -.16)
+        for width in (-1., np.inf, np.nan):
+            with self.assertRaises(ValueError):
+                fit_build(body, width)

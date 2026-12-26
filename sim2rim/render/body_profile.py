@@ -41,3 +41,25 @@ def torso_depth(joints, points, radius, height):
     r = np.sqrt((x / hw) ** 2 + ((y - yc) / hd) ** 2)
     inside = (a > -0.05) & (a < 1.0) & (r < 1.0)
     return np.where(inside, (1.0 - r) * np.minimum(hw, hd), 0.0)
+
+
+def fit_build(data, build):
+    """Fit the rest mesh and its bind skeleton before constructing clothing.
+
+    Scale the torso sideways about the midline. Taper through the calves and
+    neck so fitted shoes and facial attachments retain their original fit.
+    Translate the outstretched hands without widening individual fingers.
+    """
+    if not np.isfinite(build) or build <= 0:
+        raise ValueError("build must be finite and positive")
+    if build == 1:
+        return data
+    fitted = type(data)(data)
+    height = float(data["height"])
+    for key in ("verts", "bone_heads", "bone_tails"):
+        positions = fitted[key] = data[key].copy()
+        x = positions[:, 0]
+        z = positions[:, 2] / height
+        taper = np.interp(z, (0.12, 0.45, 0.82, 0.89), (0, 1, 1, 0))
+        x += (build - 1) * taper * np.clip(x, -0.12 * height, 0.12 * height)
+    return fitted
