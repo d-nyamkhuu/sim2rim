@@ -62,3 +62,11 @@ class DriveTests(unittest.TestCase):
         self.assertGreater(game.t, 12)
         self.assertFalse(game.events[-1]["airborne"])
         self.assertFalse(game.floor.jump[:, 1].any())
+
+    def test_scorer_balances_after_landing_before_the_retreat(self):
+        game = finish("halfcourt", "make_jumper", 13)
+        land = tick(game, "land")
+        # Watch the ball and regain balance before running back.
+        path = game.floor.xy[land:land+28, 0]
+        self.assertLess(np.linalg.norm(path[-1]-path[0]), .17)
+        self.assertLess(game.floor.xy[land+96, 0, 0], path[0, 0]-.65)

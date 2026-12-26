@@ -63,3 +63,27 @@ class TeamTests(unittest.TestCase):
         velocity = np.diff(points[:, cutter], axis=0) / dt
         self.assertLess(np.linalg.norm(velocity[1]), np.linalg.norm(velocity[0]))
         self.assertLessEqual(np.linalg.norm(velocity[1]-velocity[0]) / dt, 10.8+1e-6)
+
+    def test_corner_holds_spacing_as_one_helper_tags_the_drive(self):
+        floor = self.floor()
+        xy = floor.xy[0]
+        xy[0] = [9.7, -1.2]
+        xy[1] = [10.5, -.5]
+        xy[4] = [11., -6.6]
+        floor.velocity[0] = [2.5, 0.]
+        targets, defense = floor._goals(0, [11., -.8], "drive", -1, None, -1)
+        self.assertLess(np.linalg.norm(targets[4]-xy[4]), .15)
+        floor.velocity[0] = [0., 0.]
+        stopped, _ = floor._goals(0, [11., -.8], "drive", -1, None, -1)
+        self.assertLess(targets[9, 1], stopped[9, 1]-.5)
+        np.testing.assert_array_equal(targets[defense[1:-1]], stopped[defense[1:-1]])
+
+    def test_weak_side_can_stand_tall_and_relax_after_basket(self):
+        floor = self.floor()
+        floor.move(36, 0, floor.xy[0, 0], "hold")
+        stance = floor.defend[20]
+        self.assertEqual(stance[1], 1.)
+        self.assertLess(stance[5], .6)
+        self.assertFalse(stance[::2].any())
+        floor.move(72, 0, floor.xy[36, 0], "retrieve", chase=9, focus=floor.hoop(0))
+        self.assertLess(np.max(floor.defend[66]), .3)

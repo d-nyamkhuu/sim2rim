@@ -154,7 +154,42 @@ class Floor:
             # Shorten the last two steps to avoid flying past a pull-up.
             targets[guard] -= .1*self.velocity[guard]
 
-    def _goals(self, handler, goal, action, target, focus, chase, crossing=None):
+    def _help(self, targets, handler, defense, hoop):
+        """Pull one weak-side low defender into a penetrating drive."""
+        now = self.xy[self.t]
+        runner = now[handler]
+        lane = unit(hoop-runner)
+        depth = distance(hoop, runner)
+        if depth > 5.5 or self.velocity[handler] @ lane < 1.35:
+            return
+        weak = defense[(now[defense, 1]*runner[1] < 0.) & (distance(now[defense], runner) > 1.8)]
+        if not len(weak):
+            return
+        guard = weak[distance(now[weak], hoop).argmin()]
+        # Stay between the corner and the block. A helper who has
+        # further to come sees the drive later than the primary marker.
+        seen = self.xy[max(0, self.t-self.delay[guard//2]), handler]
+        step = np.clip((5.5-distance(hoop, seen))/2.8, 0., 1.)
+        block = hoop + [-np.sign(hoop[0])*.8, np.copysign(1.1, now[guard, 1])]
+        targets[guard] += step*(block-targets[guard])
+
+    def _stance(self, handler, defense, action, focus):
+        """Give help-side defenders room to stand taller and run."""
+        now = self.xy[self.t]
+        ball = now[handler] if focus is None else focus
+        pressure = np.clip((4.9-distance(now[defense], ball))/3., 0., 1.)
+        # A close denial stays more active even with the ball across court.
+        marks = sides(handler)[0][self.marks]
+        denial = np.clip((2.5-distance(now[defense], now[marks]))/1.7, 0., 1.)
+        ready = .16 + .18*self.phase + .32*denial
+        stance = np.zeros(13)
+        stance[defense] = ready + pressure*(1.-ready)
+        if action in ("retrieve", "inbound"):
+            stance[defense] *= .27
+        stance[defense[self.jump[self.t, defense] > 0.]] = 1.
+        return stance
+
+    def _goals(self, handler, goal, action, target, focus, chase, crossing=None, shot_tick=None):
         t = self.t
         attack, defense = sides(handler)
         now = self.xy[t]
@@ -171,6 +206,12 @@ class Floor:
         shape[:, 0] -= max(0., distance(hoop, ball)-10.)*.75
         targets = now.copy()
         targets[attack] = hoop+sign*shape
+        # A player already spacing the corner can hold for a kick-out
+        # while the other wing cuts. Avoid constant circular drift.
+        if action in ("drive", "shoot", "hold"):
+            spaced = attack[(abs(now[attack, 1]) > self.half[1]-1.6)
+                            & (abs(now[attack, 0]-hoop[0]) < 2.8)]
+            targets[spaced] = now[spaced] + .10*(targets[spaced]-now[spaced])
         targets[handler] = goal
         if action in ("pass", "throw_in"):
             targets[target] = now[target]+.22*self.velocity[target]
@@ -182,6 +223,8 @@ class Floor:
             if big != cutter and distance(ball, now[big]) < 4.5:
                 targets[big] = ball + 1.75*unit(hoop-ball) + [0, sign*.88]
         self._cover(targets, handler, attack, defense, hoop)
+        if action in ("drive", "shoot") and self.defense in ("man", "switch"):
+            self._help(targets, handler, defense, hoop)
         if action == "shoot":
             self._closeout(targets, handler, defense)
         if action == "rebound":
@@ -205,7 +248,16 @@ class Floor:
                 side = np.copysign(1., (now[nearby]-focus) @ normal)
                 targets[nearby] += (side*np.maximum(0., 1.4-side*lateral))[:, None]*normal
             else:
-                targets[attack, 0] -= 5.5*sign
+                # Perimeter players leak out first. Delay a scorer's
+                # retreat through the landing and the first braking step.
+                retreat = 1.
+                if shot_tick is not None:
+                    depth = distance(self.xy[shot_tick, attack], hoop)
+                    wait = 12 + .25*HZ*self.phase + 4.*np.maximum(0., 6.-depth)
+                    wait[attack == handler] = .59*HZ
+                    retreat = np.clip((t-shot_tick-wait)/(.36*HZ), 0., 1.)
+                    targets[handler] = now[handler]
+                targets[attack, 0] -= 5.5*sign*retreat
         targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
         if chase >= 0:
             # Leave room for the forward head lean and the horizontal travel
@@ -298,7 +350,8 @@ class Floor:
                     pairs.append((gap+.22*depth-1.5*inside, int(guard), int(attacker)))
         return min(pairs)[1:] if pairs else None
 
-    def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1, crossing=None):
+    def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1,
+             crossing=None, shot_tick=None):
         """Commit the next route through stop, leaving earlier ticks untouched."""
         stop = int(stop)
         pair = None
@@ -319,7 +372,7 @@ class Floor:
                 step = min(step, int(self.locked[fixed].min()-t))
             end, dt = t+step, step/HZ
             now, v = self.xy[t], self.velocity
-            targets, defense = self._goals(handler, goal, action, target, focus, chase, crossing)
+            targets, defense = self._goals(handler, goal, action, target, focus, chase, crossing, shot_tick)
             seal = pair and engage <= t < release
             if seal:
                 # The attacker crashes. The defender pivots to face the rim
@@ -384,8 +437,9 @@ class Floor:
             yaw = angle + u*delta_yaw
             self.facing[nxt, ~fixed] = np.stack((np.cos(yaw), np.sin(yaw)), -1)[:, ~fixed]
             self.xy[nxt, ~fixed] = (now + u[:, :, None]*(next_xy-now))[:, ~fixed]
-            stance = np.zeros(13)
-            stance[defense] = 1.
+            stance = self._stance(handler, defense, action, focus)
+            if seal:
+                stance[guard] = 1.
             self.defend[t:end] = stance
             self.defend[end] = stance
             velocity = (next_xy-now)/dt

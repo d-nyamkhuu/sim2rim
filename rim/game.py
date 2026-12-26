@@ -650,7 +650,7 @@ class Game:
             until = release+horizon
             action = "retrieve" if score or dead or not restart else "rebound"
             crossing = path[max(0, horizon-8)]
-            self.advance(until, self.xy[shooter], action, focus=focus, chase=who,
+            self.advance(until, self.xy[shooter], action, focus=focus, chase=who, shot_tick=release,
                          crossing=crossing[:2] if crossing[2] > 1.5 else None,
                          paused=dead or kind == "free_throw")
             pos = path[horizon]
