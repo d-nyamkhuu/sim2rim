@@ -295,3 +295,21 @@ class Footwork(unittest.TestCase):
             hip[:, 2] = .38*1.94
             self.assertLessEqual(np.linalg.norm(ankle[:, i]-hip, axis=1).max(), .487*1.94+1.e-8)
             np.testing.assert_allclose(np.diff(ankle[:, i], axis=0), 0.)
+
+    def test_support_limited_shoe_transfers_the_shortfall_to_its_partner(self):
+        from rim.gait import _separate
+        n = 24
+        left = np.tile([0., 1., 0.], (n, 1))
+        support = np.ones((n, 2), bool)
+        root = np.zeros_like(left)
+        heel = np.zeros((n, 2, 3))
+        heel[:, :, 0] = -.105
+        heel[:, 0, 1] = .657
+        heel[:, 1, 1] = .58
+        ankle = heel + [.08, 0., .08]
+        toe = heel + [.30, 0., 0.]
+        _separate((ankle, heel, toe), support, left, 1.94, None, root)
+        center = .65*heel[0, 0]+.35*toe[0, 0]
+        self.assertAlmostEqual(np.linalg.norm(center), .34*1.94)
+        self.assertGreater((heel[:, 0, 1]-heel[:, 1, 1]).min(), .13)
+        np.testing.assert_allclose(np.diff(ankle, axis=0), 0.)

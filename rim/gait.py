@@ -278,15 +278,22 @@ def _separate(shoes, feet, left, height, ball, root=None):
     # must hold a bounce lane. Stay within a lateral half-step even
     # if the two shoes have little room to move.
     required = np.minimum(.16*height, need/np.maximum(.25, room.sum(1)))
+    plans = []
+    delivered = np.zeros(len(ticks))
+    constrained = np.zeros(len(ticks))
+    spare = np.zeros_like(room)
     for i, sign, ground, previous, following, u, reserve in contacts:
         pressure = np.zeros(len(ticks))
         np.maximum.at(pressure, previous, required*smooth((1-u)/.58))
         np.maximum.at(pressure, following, required*smooth(u/.58))
         shifts = pressure[:, None]*left
+        extra = np.zeros_like(shifts)
+        deficit = np.zeros(len(ticks))
         for a, b in runs(ground):
             if pressure[a:b].any():
                 k = a+pressure[a:b].argmax()
                 distance = pressure[k]*(1.-reserve[k])
+                capacity = .16*height*(1.-reserve[k])
                 if root is not None:
                     # One anchor must be reachable through the entire
                     # stance. Intersect the proposed step with each hip's
@@ -295,8 +302,8 @@ def _separate(shoes, feet, left, height, ball, root=None):
                     hip[:, 2] = .38*height
                     offset = ankle[a:b, i]-hip
                     along = offset @ (sign*left[k])
-                    spare = (.487*height)**2-(offset**2).sum(1)
-                    limit = np.sqrt(np.maximum(0., along**2+spare))-along
+                    leg_room = (.487*height)**2-(offset**2).sum(1)
+                    limit = np.sqrt(np.maximum(0., along**2+leg_room))-along
                     # The shoe also has to accept the body weight. Keep
                     # its pressure center within one loaded half-stride
                     # of the pelvis even as the hip rotates over the foot.
@@ -305,11 +312,59 @@ def _separate(shoes, feet, left, height, ball, root=None):
                     advance = center @ (sign*left[k])
                     room_sq = (.34*height)**2-(center**2).sum(1)
                     support = np.sqrt(np.maximum(0., advance**2+room_sq))-advance
-                    distance = min(distance, max(0., min(limit.min(), support.min())))
-                shifts[a:b] = distance*left[k]
+                    capacity = min(capacity, max(0., min(limit.min(), support.min())))
+                take = min(distance, capacity)
+                deficit[a:b] = distance-take
+                shifts[a:b] = take*left[k]
+                extra[a:b] = (capacity-take)*left[k]
+        blends = (1.-u[:, None], u[:, None])
+        constrained += (1.-u)*deficit[previous]+u*deficit[following]
+        delivered += ((blends[0]*shifts[previous]+blends[1]*shifts[following])*left).sum(1)
+        spare[:, i] = np.maximum(0., ((blends[0]*extra[previous]+blends[1]*extra[following])*left).sum(1))
+        plans.append((i, sign, ground, previous, following, u, shifts, extra))
+    # A fully loaded foot cannot accept a wider step. Transfer any
+    # remaining deficit to the other leg within its own available range.
+    residual = np.minimum(constrained, np.maximum(0., need-delivered))
+    fraction = np.minimum(1., residual/np.maximum(1.e-9, spare.sum(1)))
+    # During a fast turn a lead shoe can point into the departing shoe
+    # even with both ankles on the correct side. Open its toe box at
+    # landing when the sideways step has exhausted its available reach.
+    gap = np.maximum(0., need-delivered-spare.sum(1))
+    for i, sign, ground, previous, following, u, shifts, extra in plans:
+        request = np.zeros_like(need)
+        np.maximum.at(request, previous, fraction*smooth((1.-u)/.45))
+        np.maximum.at(request, following, fraction*smooth(u/.45))
+        for a, b in runs(ground):
+            shifts[a:b] += request[a:b].max()*extra[a:b]
         delta = (1.-u[:, None])*shifts[previous] + u[:, None]*shifts[following]
         for point in shoes:
             point[:, i] += sign*delta
+        if (gap > .02).any():
+            axis = toe[:, i]-heel[:, i]
+            heading = np.arctan2(axis[:, 1], axis[:, 0])
+            facing = np.arctan2(-left[:, 0], left[:, 1])
+            inward = sign*np.angle(np.exp(1j*(facing-heading)))
+            landing = np.zeros(len(ticks))
+            for a, b in runs(ground):
+                if a < 1:
+                    continue
+                window = slice(max(0, a-8), min(a+5, b))
+                k = max(0, a-8)+gap[window].argmax()
+                demand = smooth((gap[k]-.02)/.07)
+                if demand and room[k, 1-i] < .85 and inward[k] > .16:
+                    turn = min(.86, inward[k]+.24*smooth((gap[k]-.07)/.08))
+                    landing[a:b] = demand*turn
+            yaw = sign*((1.-u)*landing[previous] + u*landing[following])
+            if yaw.any():
+                # Pivot around a fixed virtual heel even during toe rolls.
+                axis[:, 2] = 0.
+                pivot = np.where((heel[:, i, 2] > toe[:, i, 2])[:, None],
+                                 toe[:, i]-.15*height*unit(axis), heel[:, i]).copy()
+                c, s = np.cos(yaw), np.sin(yaw)
+                for point in shoes:
+                    x, y = (point[:, i, :2]-pivot[:, :2]).T
+                    point[:, i, 0] += (c-1)*x-s*y
+                    point[:, i, 1] += s*x+(c-1)*y
 
 
 def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None):
