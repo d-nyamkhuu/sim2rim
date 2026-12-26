@@ -226,3 +226,19 @@ class Footwork(unittest.TestCase):
             return np.linalg.norm(np.diff(v, axis=0), axis=-1).max()
 
         self.assertLess(peak_change(knee), .25*peak_change(locked))
+
+    def test_brief_support_between_jumps_cannot_snap_the_toe_pivot(self):
+        t = np.arange(32)
+        forward, left = axes(np.tile([1., 0.], (len(t), 1)))
+        for before, after in ((False, True), (True, False), (True, True)):
+            for count in (2, 3, 4, 5, 9):
+                support = (t >= 12) & (t < 12+count)
+                jump = .1*((before & (t < 12)) | (after & (t >= 12+count)))
+                ground = np.column_stack((support, support))
+                gait = steps(Rig(1.94), np.zeros_like(forward), forward, left,
+                             jump, .2, 1., False, ground, 1)
+                axis = gait.toe[support, 0]-gait.heel[support, 0]
+                pitch = np.arctan2(-axis[:, 2], np.linalg.norm(axis[:, :2], axis=1))
+                self.assertLess(np.abs(np.diff(pitch)).max(), .13)
+                if count == 9:
+                    self.assertAlmostEqual(pitch.max(), .3)

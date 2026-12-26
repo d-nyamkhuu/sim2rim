@@ -134,9 +134,8 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
     base = placement.copy()
     # Interpolate unwrapped angles. Blending vectors near a half turn
     # passes through zero and can spin the shoe almost 180° in one tick.
-    yaw = np.unwrap(np.arctan2(heading[:, 1], heading[:, 0]))
     facing = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
-    facing += 2*np.pi*round((yaw[0]-facing[0])/(2*np.pi))
+    yaw = facing + np.arctan2((heading*left).sum(1), (heading*forward).sum(1))
     pitch = np.zeros(len(root))
     for a, b in runs(ground):
         k = (a+b-1)//2
@@ -166,11 +165,14 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
         # There is then too little time to roll through a full stride.
         roll = smooth((b-a-1)/(.12*HZ))
         pitch[a:b] = roll*abs(along)*(.38*smooth((progress-.61)/.39)
-                                  - .105*smooth(1-progress/.27))
+                                       - .105*smooth(1-progress/.27))
+        # A clipped push-off or another jump immediately after landing
+        # can also leave too little time for the usual toe rise.
+        push = smooth((b-a-1)/(.06*HZ))
         if b < len(jump) and jump[b] > 0:
-            pitch[a:b] += .3*smooth(np.linspace(-1, 1, b-a))
+            pitch[a:b] += .3*push*smooth(np.linspace(-1, 1, b-a))
         if a > 0 and jump[a-1] > 0:
-            pitch[a:b] += .3*smooth(np.linspace(1, -1, b-a))
+            pitch[a:b] += .3*push*smooth(np.linspace(1, -1, b-a))
         # Always pass through a flat sole when changing the pivot.
         angles = pitch[a:b]
         for k in np.flatnonzero(angles[1:]*angles[:-1] < 0):
