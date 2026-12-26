@@ -7,6 +7,18 @@ from .gait import blur, rate, runs
 from .timeline import HZ, J
 
 
+RECEIVE_TICKS = round(.48*HZ)
+
+
+def receptions(hands):
+    """Exclude dribble returns and brief one-handed swats."""
+    receive = np.zeros(len(hands), bool)
+    for a, b in runs(~hands.any(1)):
+        if b < len(hands) and b-a >= RECEIVE_TICKS and hands[b].all():
+            receive[b] = True
+    return receive
+
+
 def _carry(hands, ball, pelvis, h):
     """Include short gaps between pushes when carrying a dribble."""
     control = hands.astype(float)
@@ -59,6 +71,24 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
     # Return to a slight oblique stance as the ball clears the set point.
     # The shooting shoulder comes forward and up, then unwinds on landing.
     ticks = np.arange(len(p))
+    # Meet a lateral rebound with the chest. The far arm otherwise
+    # reaches across the ribs while the hips still face down court.
+    for catch in np.flatnonzero(receptions(hands)):
+        ray = ball[catch]-pelvis[catch]
+        angle = np.arctan2(ray @ left[catch], ray @ f[catch])
+        twist = np.sign(angle)*np.clip(abs(angle)-.45, 0., .72)
+        twist *= smooth((abs(ray @ left[catch])/h-.08)/.12)
+        # Retain the turn during a prolonged hold on that side. A
+        # short catch-and-go unwinds as the ball rolls into the lane.
+        end = catch
+        while end < len(p) and hands[end].all():
+            lateral = (ball[end]-pelvis[end]) @ left[end]
+            if np.sign(twist)*lateral < .12*h:
+                break
+            end += 1
+        unwind = max(catch+24, end)
+        opening = smooth((ticks-catch+RECEIVE_TICKS)/(RECEIVE_TICKS-9))*smooth((unwind-ticks)/25)
+        yaw = np.clip(yaw + opening*twist, -.94, .94)
     aim = np.zeros(len(p))
     for release, kind, hand in shots:
         dt = ticks-release
@@ -189,6 +219,21 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
             guard += rise[:, None]*(.319*high-guard)
             # Lead with the arm nearest the ball. Keep the other arm
             # available for balance and to cover a pass or late gather.
-            guard += (contest*np.where(lead, 1., .17))[:, None]*(.36*high-guard)
+            challenge = contest*np.where(lead, 1., .17)
+            guard += challenge[:, None]*(.36*high-guard)
             free += defender[:, None]*(guard-free)
+            # Lower a raised arm on an arc. A linear blend towards the
+            # thigh can pass through the shoulder when the player turns
+            # away and leaves the defensive stance in the same instant.
+            raised = defender*(challenge+(1.-challenge)*rise)
+            if raised.any():
+                # The lowering arm trails the change in stance. Complete
+                # the return even when the team role changes mid-flight.
+                fall = round(.25*HZ)
+                prior = np.lib.stride_tricks.sliding_window_view(np.pad(raised, (fall, 0)), fall+1)
+                recovery = (prior*smooth(np.arange(fall+1)/fall)).max(1)
+                hold = (recovery-raised)/np.maximum(1.-raised, 1.e-6)
+                free += hold[:, None]*(.34*high-free)
+                arc = 4.*recovery*(1.-recovery)
+                free += arc[:, None]*(.155*f+.042*outward)
         yield prefix, outward, swing, shoulder + h*free

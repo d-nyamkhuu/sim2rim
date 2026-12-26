@@ -102,3 +102,43 @@ class UpperBody(unittest.TestCase):
                 radial = p[start:stop+1, J[side+"hand"]]-r.ball[start:stop+1]
                 np.testing.assert_allclose(norm(radial), r.meta["ball_radius"], atol=1.e-6)
                 self.assertLess(norm(np.diff(radial, axis=0)).max(), .015)
+
+    def test_lateral_rebound_far_arm_clears_the_chest(self):
+        from rim.rules import simulate
+
+        r = simulate(seed=1, duration=6., warmup=.6, hand="right", start="halfcourt")
+        catch = next(e["tick"] for e in r.events
+                     if e["type"] == "rebound" and e["actor"] == 8 and e["tick"] > 417)
+        p = r.joints[catch-45:catch+16, 8]
+        pelvis = p[:, J["pelvis"]]
+        up = p[:, J["neck"]]-pelvis
+        up /= norm(up)[:, None]
+        shoulder, elbow, wrist = (p[:, J["r_"+part]] for part in ("shoulder", "elbow", "wrist"))
+        for t in (0., .25, .5, .75, 1.):
+            point = elbow + t*(wrist-elbow)
+            self.assertGreater(norm(np.cross(point-pelvis, up)).min(), .09*r.actors[8]["height"])
+        self.assertLess(norm(np.diff(elbow-shoulder, axis=0)).max()*HZ, 15.)
+
+    def test_stepback_guard_recovers_around_the_shoulder(self):
+        from sim2rim.bridge import simulate
+
+        for seed, side in ((1, "r_"), (13, "l_")):
+            with self.subTest(seed=seed):
+                r = simulate(start="stepback_three", seed=seed, hand="right", fps=HZ, duration=6.)
+                p = np.stack([f["joints"][1] for f in r["frames"][200:260]])
+                elbow = p[:, J[side+"elbow"]]
+                speed = norm(np.diff(elbow, axis=0))*HZ
+                self.assertLess(speed.max(), 10.)
+
+    def test_lateral_hold_keeps_the_turn_and_centered_high_ball_is_stable(self):
+        xy, f, ball, hands = inputs()
+        hands[70:165] = True
+        for sign in (-1., 1.):
+            ball[:] = [.22, .48*sign, 1.4]
+            p = solve(1.94, xy, f, ball, hands).joints
+            across = p[:, J["r_shoulder"], 0]-p[:, J["l_shoulder"], 0]
+            self.assertGreater((sign*across[70:130]).min(), .16)
+            ball[:] = [.03, .05*sign, 2.]
+            p = solve(1.94, xy, f, ball, hands).joints
+            across = p[:, J["r_shoulder"], 0]-p[:, J["l_shoulder"], 0]
+            self.assertLess(abs(across[70:130]).max(), .03)

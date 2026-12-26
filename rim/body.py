@@ -9,7 +9,7 @@ from .anatomy import UP, Rig, axes, limb, norm, smooth, unit, xyz
 from .impulse import elevation
 from .gait import blur, runs, steps
 from .timeline import HZ, J, JOINTS
-from .upper import _arm_intent, _torso
+from .upper import RECEIVE_TICKS, _arm_intent, _torso, receptions
 
 
 @dataclass
@@ -90,10 +90,7 @@ def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots=())
     return stretch
 
 
-_RECEIVE_TICKS = round(.48*HZ)
-
-
-def _cue(palm, shoulder, goal, active, ball, h, receive, outward):
+def _cue(palm, shoulder, goal, active, ball, h, receive, outward, forward):
     """Approach a moving catch and follow a release before the arm settles."""
     if not active.any():
         return
@@ -107,7 +104,7 @@ def _cue(palm, shoulder, goal, active, ball, h, receive, outward):
             if k < 0 or k == len(palm):
                 continue
             prepare = direction < 0 and receive[k]
-            window = min(gap, _RECEIVE_TICKS if prepare else HZ*duration)
+            window = min(gap, RECEIVE_TICKS if prepare else HZ*duration)
             steps = np.arange(1, min(b-a, int(window))+1)
             ticks = k + direction*steps
             offset = goal[k]-shoulder[k]
@@ -129,7 +126,10 @@ def _cue(palm, shoulder, goal, active, ball, h, receive, outward):
                 spare = .35*h-norm(palm[ticks]-shoulder[ticks])
                 ready = smooth(steps/20)*smooth((window-steps)/36)
                 ready *= smooth(spare/(.16*h))
-                palm[ticks] += ready[:, None]*h*(.044*outward[ticks]+lift*UP)
+                # Sweep the far palm around the chest to the opposite
+                # side of the ball.
+                arc = .11*smooth((-offset @ outward[k]/h-.13)/.12)
+                palm[ticks] += ready[:, None]*h*(.044*outward[ticks]+lift*UP+arc*forward[ticks])
 
 
 def _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig, finish):
@@ -238,7 +238,7 @@ def _clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
     return True
 
 
-def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defender, ball_radius, finish):
+def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defender, ball_radius, finish, catching):
     h = rig.height
     desired = palm.copy()
     for attempt in range(5):
@@ -253,6 +253,18 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
         # shoulder, even with the hand dribbling below the waist.
         back = smooth(-((desired-shoulder)*f).sum(1)/(.31*h)) * smooth(-direction[:, 2]/.28)
         pole += back[:, None]*(1.2*outward - 1.3*UP)
+        # The far hand of a lateral catch travels across the front
+        # of the chest. Keep its elbow in front of the ribs, below the
+        # wrist, as the reach crosses the midline.
+        across = -((desired-shoulder)*outward).sum(1)/h
+        cross = catching*smooth((across-.085)/.105)*smooth((.16-direction[:, 2])/.36)
+        if cross.any():
+            # Anticipate the bend change, and let the forearm return
+            # around the ribs as the catch rolls into the next dribble.
+            margin = round(.055*HZ)
+            envelope = np.lib.stride_tricks.sliding_window_view(np.pad(cross, (0, margin)), margin+1)
+            cross = blur(envelope.max(1), 18)*(1.-back)
+            pole += cross[:, None]*(.8*f + .48*outward - .9*UP - pole)
         flex = _wrist_flexion(active, ball, desired, shoulder, swing, defender, rig, finish)
         elbow, wrist, palm, error = _articulated_arm(shoulder, desired, pole, rig.arm, flex)
 
@@ -266,22 +278,28 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
 def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side):
     reach = np.empty((len(p), 2))
     h = rig.height
-    # Both hands must be free before a planned reception. Keep the
-    # existing timing for dribble returns and brief one-hand swats.
-    receive = np.zeros(len(p), bool)
-    for a, b in runs(~hands.any(1)):
-        if b < len(p) and b-a >= _RECEIVE_TICKS and hands[b].all():
-            receive[b] = True
+    receive = receptions(hands)
+    # At a two-handed gather the guide may also have to cross in
+    # front of the chest. Prepare it nearer the ball than a free catch.
+    ticks = np.arange(len(p))
+    catching = np.zeros(len(p))
+    for k in np.flatnonzero(receive):
+        dt = ticks-k
+        window = smooth((dt+RECEIVE_TICKS)/24)*smooth((24-dt)/14)
+        catching = np.maximum(catching, window)
+    for a, b in runs(hands.all(1)):
+        window = smooth((ticks-a+20)/16)*smooth((b+8-ticks)/12)
+        catching = np.maximum(catching, window)
     intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side)
     for i, (prefix, outward, swing, palm) in enumerate(intent):
         shoulder = p[:, J[prefix+"shoulder"]]
         goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
         active = hands[:, i]
-        _cue(palm, shoulder, goal, active, ball, h, receive, outward)
+        _cue(palm, shoulder, goal, active, ball, h, receive, outward, f)
         finish = (shooting.follow(shots, i, h, palm, shoulder, f, outward, ball, active)
                   if shots else None)
         elbow, wrist, palm, error = _reach_arm(rig, shoulder, palm, f, left, outward, ball, active,
-                                               swing, defender, ball_radius, finish)
+                                               swing, defender, ball_radius, finish, catching)
         for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):
             p[:, J[prefix+name]] = point
         reach[:, i] = error*active
