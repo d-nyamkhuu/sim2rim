@@ -52,6 +52,26 @@ class MoveTests(unittest.TestCase):
         self.assertGreater(abs(g.ball[e["tick"], 1]-g.ball[g.t, 1]), 8.)
         self.assertEqual(g.handler, e["target"])
 
+    def test_help_stays_through_skip_release_at_both_pace_limits(self):
+        for pace in (.6, 1.8):
+            for defense in ("man", "zone_32"):
+                g = Game("live", 7, 4., pace, "left", defense, "nba")
+                opening(g, "pass:skip")
+                join = next(e["tick"] for e in g.events if e["type"] == "double_team")
+                send = next(e["tick"] for e in g.events if e.get("kind") == "skip")
+                xy = g.floor.xy[join:send+1]
+                gaps = np.linalg.norm(xy[:, [3, 9]] - xy[:, 8:9], axis=2)
+                self.assertLess(gaps.max(), 1.5)
+                self.assertGreater(gaps.min(), .7)
+                self.assertGreater(abs(g.ball[send, 1]-g.ball[g.t, 1]), 8.)
+
+    def test_roller_reaches_receiving_spot_on_pass_release(self):
+        for pace in (.6, 1.8):
+            g = Game("live", 7, 4., pace, "right", "man", "nba")
+            opening(g, "roll")
+            send = next(e["tick"] for e in g.events if e["type"] == "pass")
+            np.testing.assert_allclose(g.floor.xy[send, 8], [10., .86])
+
     def test_horns_cut_preserves_facing_at_both_catches(self):
         from rim.rules import simulate
         r = simulate("horns_split", 1, duration=6., outcomes=["make_layup"])

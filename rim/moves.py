@@ -57,14 +57,25 @@ def _post(g):
     formation(g, p0=(5.6, -4.1), p1=(6.6, -3.15), p8=(10.15, -3.25),
               p9=(11.44, -3.03), p4=(9.9, 6.43), p5=(9., 4.76),
               p3=(8.7, -.73), p2=(5.4, 4.2), p6=(4.5, -.65), p7=(5.7, -.6))
-    route(g, 8, 82, [10.15, -3.25], [5.6, -4.1])
-    route(g, 9, 215, [11.45, -3.], [10.15, -3.25])
-    route(g, 3, 185, [9.73, -2.26], [10.15, -3.25])
-    route(g, 4, 336, [9.9, 6.43], [10.15, -3.25])
+    # Keep the four participants in position through the actual catch,
+    # dribble and release instead of counting down from a nominal pass.
+    low_block = [10.15, -3.25]
+    finish = np.array([10.42, -3.29])
+    windup = round(42/g.pace)
+    feed = windup + round(np.linalg.norm(g.xy[8]-g.xy[0])*HZ/12.8)
+    dribble = 15 + round(47/np.sqrt(g.pace))
+    join = feed+dribble+28
+    route(g, 8, feed, low_block, g.xy[0])
+    route(g, 9, join+windup, [11.45, -3.], finish)
+    route(g, 3, join, [9.73, -2.26], finish)
+    route(g, 4, join+windup+110, [9.9, 6.43], low_block)
     g.pass_to(8)
     g.event("post_up")
-    g.drive(np.array([10.42, -3.29]), cycles=1)
+    route(g, 8, dribble, finish, g.xy[4])
+    g.drive(finish, cycles=1)
+    route(g, 8, 28, finish, g.xy[4])
     g.hold(28)
+    route(g, 3, windup, g.xy[3], finish)
     g.event("double_team", actor=9, other=3, target=8)
     g.pass_to(4, skip=True)
 
@@ -78,7 +89,9 @@ def _roll(g):
     g.event("screen", actor=8, target=0, kind="pnr", pnr_coverage=g.floor.defense)
     if g.floor.defense == "switch":
         _exchange(g, 1, 9)
-    route(g, 8, 161, [10., .86], [6.5, 2.5])
+    # Keep the roller moving to the receiving spot through the windup.
+    duration = 2*(15+round(47/np.sqrt(g.pace))) + round(42/g.pace)
+    route(g, 8, duration, [10., .86], [6.5, 2.5])
     g.event("roll", actor=8, target=0)
     g.drive(np.array([6.8, 2.72]), cycles=2)
     g.pass_to(8)
