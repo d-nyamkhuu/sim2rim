@@ -176,7 +176,10 @@ class Floor:
             targets[attack, 0] -= 5.5*sign
         targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
         if chase >= 0:
-            targets[chase] = focus - .38*unit(focus-now[chase])
+            # Leave room for the forward head lean and the horizontal travel
+            # of the descending ball before the hands close at chest height.
+            reach = .56 if action == "retrieve" and np.all(np.abs(focus) < self.half) else .38
+            targets[chase] = focus - reach*unit(focus-now[chase])
         if action in ("inbound", "throw_in"):
             targets[handler] = goal
         x, y = self.half

@@ -1,0 +1,34 @@
+"""Check the executed poses, not just the steering or ball targets."""
+import unittest
+
+import numpy as np
+
+from rim import rules
+from rim.diagnostics import ownership, palm_distance
+from rim.timeline import HZ, J
+
+
+def clip(name, seed):
+    options = dict(start=name) if name in rules.STARTS else dict(start="halfcourt", outcomes=[name])
+    return rules.simulate(**options, duration=6., warmup=.6, seed=seed)
+
+
+class ClearanceTests(unittest.TestCase):
+    def check_window(self, replay, start, stop):
+        window = slice(start, stop + 1)
+        heads = replay.joints[window, :, J["head"]]
+        gap = np.linalg.norm(replay.ball[window, None] - heads, axis=2)
+        self.assertGreater(gap.min(), .22)
+        self.assertEqual(ownership(replay), [])
+        self.assertFalse(replay.meta["cuts"])
+        self.assertLess(np.linalg.norm(np.diff(heads, axis=0), axis=2).max()*HZ, 10.)
+        self.assertLess(abs(palm_distance(replay)[stop][replay.hands[stop]]).max(), .04)
+
+    def test_retrieve_below_the_net(self):
+        for seed in (1, 2, 3, 4):
+            with self.subTest(seed=seed):
+                r = clip("make_three", seed)
+                net = next(e["tick"] for e in r.events if e["type"] == "net")
+                catch = next(e for e in r.events if e["type"] == "catch" and e["tick"] > net)
+                self.assertEqual(catch["actor"] % 2, 1)
+                self.check_window(r, net, catch["tick"])
