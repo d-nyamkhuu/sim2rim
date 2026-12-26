@@ -291,7 +291,7 @@ def build_arena(ctx, col) -> None:
         for st, f_mul, tag in ((lo, 1.0, "lo"), (up, 0.85, "up")):
             pos, yaw, I, S = st.positions()
             occ = occupancy(S, I, min(fill * f_mul, 1), rng)
-            near = occ & (I < 2) & (tag == "lo")
+            near = occ & (I < 3) & (tag == "lo")
             # Keep spectators seated in front of cameras. Both tiers are shared by every view.
             stand_frac = 0.0 if np.any(sight.cameras[:, 1] >= st.d0 - 0.2) else 0.04
             for mask, suffix, lively in ((near, "n", True), (occ & ~near, "", False)):

@@ -12,7 +12,7 @@ import numpy as np
 
 from sim2rim.core.paths import spectator_files
 from sim2rim.render.bl_dsl import ShaderGraph, animate, fill_mesh, get_verts, set_ray_visibility
-from sim2rim.render.crowd_motion import gestures, responses
+from sim2rim.render.crowd_motion import gestures, responses, sight_angles
 from sim2rim.render.seating import choose_spectator
 
 
@@ -127,8 +127,8 @@ def load_protos(root: str, mat) -> dict:
     return out
 
 
-def _gn_crowd_tree(protos: dict[str, list]):
-    """Build or reuse a Geometry Nodes instancer tree for static stand spectators."""
+def _gn_crowd_tree(protos: dict[str, list], crowd):
+    """Build or reuse a Geometry Nodes instancer tree for distant spectators."""
     if "_gn" in protos:
         return protos["_gn"]
     all_meshes = list(protos["sit"]) + list(protos["stand"])
@@ -144,6 +144,10 @@ def _gn_crowd_tree(protos: dict[str, list]):
         pob = bpy.data.objects.new(f"crowd_proto_{i:03d}", me)
         set_ray_visibility(pob, camera_cull=True)
         pcol.objects.link(pob)
+        # Share a reaction per distant gesture prototype so spectators
+        # with raised arms do not remain frozen through a made basket.
+        if crowd.t is not None and me["crowd_pose"].endswith(("_wave", "_cheer", "_clap")):
+            crowd.animate_person(pob, "tier", np.random.default_rng([i, 6042]))
     ng = bpy.data.node_groups.new(ng_name, "GeometryNodeTree")
     ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
@@ -193,9 +197,9 @@ def _seated_pool(protos, stand_frac, tag):
     return protos["sit"]
 
 
-def _spawn_gn_instances(col, protos, pos, yaw, rng, *, kind="sit", stand_frac=0.03, tag="sp",
+def _spawn_gn_instances(col, protos, pos, yaw, rng, crowd, *, kind="sit", stand_frac=0.03, tag="sp",
                         cast_shadow=False, glossy=False):
-    ng, id_map = _gn_crowd_tree(protos)
+    ng, id_map = _gn_crowd_tree(protos, crowd)
     if ng is None:
         return None
     n, seated, standing = len(pos), _seated_pool(protos, stand_frac, tag), protos["stand"]
@@ -231,14 +235,16 @@ class CrowdController:
     labels_only: bool = False
     t: np.ndarray | None = None
     reactions: np.ndarray | None = None
+    ball: np.ndarray | None = None
     team_mats: list | None = None
     coach_mat: object = None
 
-    def setup_motion(self, ctx, *, budget: int = 140) -> None:
+    def setup_motion(self, ctx, *, budget: int = 380) -> None:
         fps = float(ctx.cfg["fps"])
         self.cuts, self.budget = ctx.cuts, budget
         self.attack_sign = (ctx.cfg.get("replay_metadata") or {}).get("attack_sign", 1)
         self.t = np.arange(ctx.n_frames) / fps
+        self.ball = ctx.gt["ball_pos"] if "ball_pos" in ctx.gt else None
         self.reactions = responses(ctx.n_frames, fps, ctx.cfg.get("events", ()), ctx.cuts)
 
     def animate_person(self, ob, tag, rng):
@@ -252,16 +258,22 @@ class CrowdController:
         else:
             team = int(rng.integers(2))
             rx = np.maximum(self.reactions[team], 0.28 * self.reactions[1 - team])
-        delay = rng.uniform(0.08, 0.41)
+        delay = rng.uniform(0.08, 0.38)
+        tracked = np.zeros_like(self.ball) if self.ball is not None and tag != "tier" else None
         reaction = np.zeros_like(self.t)
         for start, end in zip([0, *self.cuts], [*self.cuts, len(self.t)]):
             t = self.t[start:end]
             if len(t):
                 reaction[start:end] = np.interp(t - delay, t, rx[start:end], left=0)
-        reaction *= rng.uniform(0.58, 1.16)
+                if tracked is not None:
+                    for axis in range(3):
+                        tracked[start:end, axis] = np.interp(t - delay * 0.55, t, self.ball[start:end, axis])
+        pose = ob.data["crowd_pose"]
+        gaze = None if tracked is None else sight_angles(tracked, ob.location, ob.rotation_euler.z, pose.startswith("sit"))
+        reaction *= rng.uniform(0.77, 1.16)
         ob.shape_key_add(name="Basis")
         curves = {}
-        for name, delta, drive in gestures(v, ob.data["crowd_pose"], self.t, reaction, rng, desk=tag == "sp_table"):
+        for name, delta, drive in gestures(v, pose, self.t, reaction, rng, desk=tag == "sp_table", gaze=gaze):
             key = ob.shape_key_add(name=name, from_mix=False)
             key.slider_min = -1
             key.data.foreach_set("co", (v + delta).astype(np.float32).ravel())
@@ -285,11 +297,15 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
     if not (standing if kind in ("stand", "coach") else seated):
         warnings.warn(f"No compatible spectator in the active crowd for {tag} ({kind})", stacklevel=2)
         return 0
+    if lively and tag != "sp_table" and len(seated) > 5:
+        # Give the front rows more applause gestures while keeping recent
+        # neighbours unique, including with a sparse external library.
+        seated = seated + [me for me in seated if me["crowd_pose"] == "sit_clap"]
     mat_ov = (ctrl.team_mats[0] if tag in ("sp_bench-1", "sp_bench2-1") and ctrl.team_mats else
               ctrl.team_mats[-1] if tag in ("sp_bench1", "sp_bench21") and ctrl.team_mats else
               ctrl.coach_mat if tag.startswith("sp_staff") else None)
     if far and not lively and mat_ov is None and not tag.startswith(("sp_bench", "sp_staff")):
-        if (gn_n := _spawn_gn_instances(col, protos, pos, yaw, rng, kind=kind, stand_frac=stand_frac,
+        if (gn_n := _spawn_gn_instances(col, protos, pos, yaw, rng, ctrl, kind=kind, stand_frac=stand_frac,
                                         tag=tag, cast_shadow=cast_shadow, glossy=glossy)) is not None:
             return gn_n
     recent = deque(maxlen=4)
@@ -311,7 +327,7 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
             # Keep courtside people independent of bowl attendance and
             # labels-only pruning. Do not consume any seat selection draws.
             motion = np.random.default_rng([seed, k, 826])
-            if not far or motion.random() < 0.62:
+            if not far or me["crowd_pose"].endswith(("_wave", "_clap", "_cheer")) or motion.random() < 0.75:
                 if far:
                     ctrl.budget -= 1
                 ctrl.animate_person(ob, tag, motion)

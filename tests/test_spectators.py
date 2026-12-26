@@ -11,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from sim2rim.core.paths import ROOT, spectator_files
-from sim2rim.render.crowd_motion import gestures, responses
+from sim2rim.render.crowd_motion import gestures, responses, sight_angles
 from sim2rim.render.seating import choose_spectator
 
 CROWD = Path(ROOT, "assets", "crowd")
@@ -68,6 +68,14 @@ class SpectatorTests(unittest.TestCase):
         self.assertTrue(np.all(rx[0, :16] == 0))
         self.assertAlmostEqual(rx[0].max(), 0.50, delta=0.01)
 
+    def test_head_turns_follow_the_ball_in_seat_space(self):
+        ball = np.array([[1., 5, 1.22], [-1., 5, 3.1]])
+        yaw, elevation = sight_angles(ball, (0, 0, 0), np.pi / 2, True)
+        self.assertLess(yaw[0], 0)
+        self.assertGreater(yaw[1], 0)
+        self.assertAlmostEqual(elevation[0], 0)
+        self.assertGreater(elevation[1], 0.3)
+
     def test_reactions_keep_hips_and_shoes_planted(self):
         t = np.arange(48) / 24
         rx = responses(48, 24, [dict(frame=1, team=0, type="made")], [])[0]
@@ -76,7 +84,9 @@ class SpectatorTests(unittest.TestCase):
                 v, pose = data["V"], str(data["pose"])
                 fixed = v[:, 2] <= (0.60 if pose.startswith("sit") else 0.96)
                 keys = list(gestures(v, pose, t, rx, np.random.default_rng(29)))
-                self.assertEqual(len(keys), 2 + int(pose.endswith(("_clap", "_wave", "_cheer"))))
+                self.assertEqual(len(keys), 2 + 2 * int(pose.endswith(("_clap", "_wave", "_cheer"))))
+                if len(keys) > 2:
+                    self.assertGreater(keys[2][2][0] - keys[2][2][12], 0.60)
                 for _, delta, curve in keys:
                     self.assertTrue(np.all(np.abs(curve) <= 1))
                     self.assertTrue(np.all(delta[fixed] == 0))
