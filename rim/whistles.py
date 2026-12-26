@@ -54,6 +54,9 @@ def _violation(g, reason):
         if g.shot_clock > 0:
             raise Infeasible("Shot clock still running")
         tick = g.t
+        evidence["released_before_buzzer"] = any(
+            e["type"] == "release" and t <= e["tick"] < tick for e in g.events
+        )
         g.event("buzzer", actor=-1, kind="shot_clock")
     elif reason == "double_dribble":
         g.drive(g.xy[actor] + [1.0, 0], cycles=1)
@@ -312,7 +315,7 @@ def _shooting_foul(g, reason):
 
 def _edge(g, reason):
     if reason == "buzzer_beater":
-        tick = round(0.91 * HZ)
+        tick = round(69 / np.sqrt(g.pace)) + round(0.20 * HZ)
         g.game_clock = tick / HZ
         g.shot("three", make=True, restart=False)
         release = next(e for e in g.events if e["type"] == "release")
@@ -321,14 +324,33 @@ def _edge(g, reason):
             raise Infeasible("Shot outside buzzer window")
         _stop_clock(g, tick)
         g.event("buzzer", actor=-1, tick=tick, kind="period_end")
-        g.event("buzzer_beater", tick=score["tick"])
+        g.event(
+            "buzzer_beater", tick=score["tick"],
+            released_before_buzzer=release["tick"] < tick,
+            margin_s=(tick - release["tick"]) / HZ,
+        )
         if g.t < g.end:
             g.hold(g.end - g.t, paused=True)
     else:
         # Place the near toe on the stripe, with both heels outside it.
         x = g.court.rim[0] - g.court.arc - 0.103 * g.actors[0]["height"]
-        formation(g, p0=(x, 0), p1=(x + 1.35, 1.0))
-        route(g, 0, round(69 / np.sqrt(g.pace)) - 23, [x, 0])
+        xy = g.xy.copy()
+        xy[[0, 1, 2]] = [[x, 0], [x + 1.35, 1.0], [x + 2.1, -2.2]]
+        g.set_start(xy, 2)
+        # A short kick-out reaches the planted shooter before the gather.
+        send, catch = 22, 57
+        route(g, 0, catch + round(69 / np.sqrt(g.pace)) - 23, [x, 0])
+        route(g, 2, catch, xy[2], xy[0])
+        g.ball[0] = g.grip(2, 0)
+        g.advance(send, xy[2], "pass", target=0)
+        g.carry(0, 0.46)
+        g.advance(catch, xy[2], "pass", target=0)
+        v = aim(g.ball[send], g.grip(0, catch), catch - send)
+        g.event("pass", 2, send, kind="chest", target=0, velocity=v.tolist())
+        g.ball[send : catch + 1] = ballistic(g.ball[send], v, np.arange(catch - send + 1))
+        g.owner[send:catch] = -1
+        g.give(0)
+        g.event("catch")
         g.shot("jumper", make=True)
         takeoff = next(e["tick"] for e in g.events if e["type"] == "takeoff")
         feet, toes = official.steps(g, 0)
