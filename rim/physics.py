@@ -188,7 +188,9 @@ def shot(start, velocity, intervals, rim, *, court=NBA, clean=False):
         point = ballistic(point, v, dt)
         v = v + _G*dt/HZ
         elapsed += dt
+        incoming = v.copy()
         if kind == "bounce":
+            normal = np.array([0., 0., 1.])
             grounded = True
             point[2] = court.ball_radius
             v *= [.93, .93, -FLOOR_RESTITUTION]
@@ -202,8 +204,13 @@ def shot(start, velocity, intervals, rim, *, court=NBA, clean=False):
             radial = np.dot(v, normal)*normal
             v = .95*(v-radial) - restitution*radial
         tick = int(np.ceil(elapsed))
-        events.append(dict(type=kind, tick=tick, contact_tick=float(elapsed),
-                           position=point.tolist(), velocity=v.tolist()))
+        event = dict(type=kind, tick=tick, contact_tick=float(elapsed),
+                     position=point.tolist(), velocity=v.tolist())
+        if kind != "net":
+            # Angular impulse r x m*dv divided by I = 2*m*r^2/3 for a
+            # hollow sphere. The radial part of dv produces no torque.
+            event["spin_delta"] = (-1.5/court.ball_radius*np.cross(normal, v-incoming)).tolist()
+        events.append(event)
         if kind == "bounce" and v[2] == 0:
             path[tick:] = point
             return Flight(path, events)

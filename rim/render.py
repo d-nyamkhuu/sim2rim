@@ -13,6 +13,7 @@ import numpy as np
 from .timeline import HZ, Replay
 from .dimensions import COURTS
 from .skin import skin
+from .spin import matrices, rotation_track
 from .camera import camera_track, VIEWS, ZERO
 
 VENUES = ("arena", "practice", "outdoor", "showcase")
@@ -25,24 +26,7 @@ PRESETS = {
 
 
 def ball_rotations(replay):
-    """Cosmetic backspin integrated on the replay clock, frozen under a hand."""
-    rotations = np.repeat(np.eye(3)[None], len(replay), axis=0)
-    cuts = set(replay.meta.get("cuts", []))
-    for i, travel in enumerate(np.diff(replay.ball, axis=0), 1):
-        if i in cuts:
-            continue
-        rotations[i] = rotations[i - 1]
-        speed = np.linalg.norm(travel[:2])
-        if speed < 1e-7 or replay.hands[i - 1].any():
-            continue
-        x, y = travel[1] / speed, -travel[0] / speed
-        cross = np.array([[0.0, 0.0, y], [0.0, 0.0, -x], [-y, x, 0.0]])
-        angle = 6.0 / HZ
-        delta = (
-            np.eye(3) + np.sin(angle) * cross + (1 - np.cos(angle)) * (cross @ cross)
-        )
-        rotations[i] = delta @ rotations[i - 1]
-    return rotations
+    return matrices(rotation_track(replay)[0])
 
 
 def configure(scene, preset, device):

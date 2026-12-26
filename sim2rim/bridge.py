@@ -13,6 +13,7 @@ from rim import rules
 from rim.dimensions import COURTS
 from rim.official import arc_distance
 from rim.physics import GRAVITY
+from rim.spin import launch_spin, rotation_track
 from rim.strategy import DEFENSES
 from rim.timeline import HZ, J, Replay
 
@@ -27,14 +28,6 @@ DEFENSE_SCHEMES = (*DEFENSES, "zone")
 
 _CONTACT = [J[name] for name in ("l_hand", "r_hand", "l_wrist", "r_wrist")]
 _SOLE = [J[name] for name in ("l_heel", "r_heel", "l_toe", "r_toe")]
-
-
-def _spin(event):
-    """World angular velocity. Use modest backspin on shots, topspin on passes."""
-    v = np.array(event["velocity"])
-    axis = np.array([v[1], -v[0], 0.0]) / max(1.0, np.hypot(*v[:2]))
-    rate = 14.0 if event["type"] == "release" else -6.0
-    return rate * axis
 
 
 def _measure_shot(replay, event, foot_tick):
@@ -56,7 +49,7 @@ def _measure_shot(replay, event, foot_tick):
             clear = float(arc_distance(feet[ground, :2], COURTS[court.name], sign).min())
     delta = court.rim_center(sign)[:2] - ball[:2]
     distance = np.linalg.norm(delta)
-    spin = _spin(event)[:2] @ [delta[1], -delta[0]] / max(distance, 1e-6)
+    spin = launch_spin(event)[:2] @ [delta[1], -delta[0]] / max(distance, 1e-6)
     end = next(
         (
             e["tick"]
@@ -387,28 +380,13 @@ def _velocity(points, cuts):
 def _ball(replay):
     """A visual rigid-body spin model driven by launch and contact velocities."""
     vel = _velocity(replay.ball, replay.meta["cuts"])
-    omega = np.zeros_like(vel)
     for e in replay.events:
         if "velocity" not in e:
             continue
         k = e["tick"]
         vel[k] = e["velocity"]
         vel[k, 2] -= GRAVITY * (k - e.get("contact_tick", k)) / HZ
-        omega[k:] = _spin(e)
-    omega[replay.hands.any((1, 2))] = 0.0
-    q = np.zeros((len(replay), 4))
-    q[0, 0] = 1.0
-    for i, w in enumerate(omega[1:], 1):
-        angle = np.linalg.norm(w) / (2 * HZ)
-        a, b, c, d = q[i - 1]
-        x, y, z = w * (np.sinc(angle / np.pi) / (2 * HZ))
-        q[i] = np.cos(angle) * q[i - 1] + [
-            -x * b - y * c - z * d,
-            x * a + y * d - z * c,
-            y * a + z * b - x * d,
-            z * a + x * c - y * b,
-        ]
-    return vel, q
+    return vel, rotation_track(replay)[0]
 
 
 def _actions(frames, events):
