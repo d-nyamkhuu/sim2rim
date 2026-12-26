@@ -97,7 +97,7 @@ class Floor:
     def hoop(self, handler):
         return np.array(self.court.rim[:2])*(1-2*(handler%2))
 
-    def _cover(self, targets, handler, offense, defense, hoop):
+    def _cover(self, targets, handler, offense, defense, hoop, driving=False):
         t = self.t
         now = self.xy[t]
         ball = now[handler]
@@ -119,7 +119,7 @@ class Floor:
         depth = distance(marked, hoop)
         # Give the ball handler a longer stride in the backcourt.
         # Close the cushion as the drive approaches shooting range.
-        cushion = .25*np.clip((distance(ball, hoop)-10.)/5., 0., 1.)
+        cushion = .25*np.clip((distance(ball, hoop)-10.)/5., 0., 1.) if driving else 0.
         gap = np.where(offense[self.marks] == handler, 1.1+cushion, 1.55)
         if self.defense == "press":
             gap[:] = .84
@@ -235,7 +235,7 @@ class Floor:
             big = off[-1]
             if big != cutter and distance(ball, now[big]) < 4.5:
                 targets[big] = ball + 1.75*unit(hoop-ball) + [0, sign*.88]
-        self._cover(targets, handler, attack, defense, hoop)
+        self._cover(targets, handler, attack, defense, hoop, action == "drive")
         if action in ("drive", "shoot") and self.defense in ("man", "switch"):
             self._help(targets, handler, defense, hoop)
         if action == "shoot":
