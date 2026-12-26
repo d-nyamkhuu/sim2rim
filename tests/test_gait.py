@@ -313,3 +313,64 @@ class Footwork(unittest.TestCase):
         self.assertAlmostEqual(np.linalg.norm(center), .34*1.94)
         self.assertGreater((heel[:, 0, 1]-heel[:, 1, 1]).min(), .13)
         np.testing.assert_allclose(np.diff(ankle, axis=0), 0.)
+
+    def test_dribble_turn_transfers_load_without_dragging_the_plant(self):
+        from sim2rim.bridge import simulate
+
+        for outcome, first, stop in (("make_three", 602, 622), ("miss_jumper", 481, 501)):
+            with self.subTest(outcome=outcome):
+                replay = simulate(start="halfcourt", seed=1, duration=6., fps=HZ,
+                                  outcomes=[outcome])
+                h = replay["people"][7]["height"]
+                frames = replay["frames"][first:stop]
+                self.assertTrue(all(f["foot_contact"][7, 0] for f in frames))
+                joints = np.stack([f["joints"][7] for f in frames]).astype(float)
+                heel, toe = joints[:, J["l_heel"]], joints[:, J["l_toe"]]
+                left = joints[:, J["l_hip"]]-joints[:, J["r_hip"]]
+                facing = np.arctan2(-left[:, 0], left[:, 1])
+                axis = toe-heel
+                direction = np.arctan2(axis[:, 1], axis[:, 0])
+                twist = np.angle(np.exp(1j*(direction-facing)))
+                self.assertLess(abs(twist).max(), np.deg2rad(36.))
+                center = .65*heel+.35*toe-joints[:, J["pelvis"]]
+                self.assertLessEqual(np.linalg.norm(center[:, :2], axis=1).max(), .34*h+1.e-8)
+                # Every turn keeps the load-bearing landmark pinned and
+                # lifts the other end of the shoe to clear the court.
+                def speed(point):
+                    return np.linalg.norm(np.diff(point, axis=0), axis=1)*HZ
+                np.testing.assert_allclose(np.minimum(speed(heel), speed(toe)), 0., atol=1.e-8)
+                self.assertGreater(toe[:, 2].max(), .01)
+                np.testing.assert_allclose(np.linalg.norm(axis, axis=1), .15*h, atol=1.e-6)
+
+    def test_turning_on_either_heel_preserves_the_rigid_shoe(self):
+        from rim.gait import _open_landing
+        rig = Rig(1.94)
+        t = np.arange(38)
+        ground = (t >= 8) & (t <= 29)
+        previous = np.maximum.accumulate(np.where(ground, t, 0))
+        following = np.minimum.accumulate(np.where(ground, t, 37)[::-1])[::-1]
+        weight = (t-previous)/np.maximum(1, following-previous)
+        heading = np.tile([1., 0., 0.], (len(t), 1))
+        root = np.zeros_like(heading)
+        gap = np.where(t == 8, .17, 0.)
+        # Enter on the toe, transfer to the heel, then roll onto the
+        # forefoot. Both shoes take the same step on reflected paths.
+        pitch = .17*np.clip((13-t)/5, 0., 1.)+.15*np.clip((t-25)/4, 0., 1.)
+        original = rig.foot(root, heading, pitch)
+        mirrored = []
+        for sign in (1, -1):
+            facing = sign*np.linspace(.68, -.62, len(t))
+            _, left = axes(np.column_stack((np.cos(facing), np.sin(facing))))
+            shoe = tuple(p.copy() for p in original)
+            _open_landing(shoe, ground, previous, following, weight, sign,
+                          gap, 0.*gap, left, rig.height, root)
+            mirrored.append(shoe)
+            for i, j in ((0, 1), (0, 2), (1, 2)):
+                measured = np.linalg.norm(shoe[i]-shoe[j], axis=1)
+                reference = np.linalg.norm(original[i]-original[j], axis=1)
+                np.testing.assert_allclose(measured, reference, atol=1.e-12)
+            self.assertGreater(shoe[2][18, 2], .005)
+            heel_step, toe_step = [np.linalg.norm(np.diff(p[ground], axis=0), axis=1)
+                                  for p in shoe[1:]]
+            np.testing.assert_allclose(np.minimum(heel_step, toe_step), 0., atol=1.e-12)
+        np.testing.assert_allclose(mirrored[0], np.asarray(mirrored[1])*[1., -1., 1.], atol=1.e-12)

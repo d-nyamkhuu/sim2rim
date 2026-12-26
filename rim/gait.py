@@ -340,31 +340,72 @@ def _separate(shoes, feet, left, height, ball, root=None):
         for point in shoes:
             point[:, i] += sign*delta
         if (gap > .02).any():
-            axis = toe[:, i]-heel[:, i]
-            heading = np.arctan2(axis[:, 1], axis[:, 0])
-            facing = np.arctan2(-left[:, 0], left[:, 1])
-            inward = sign*np.angle(np.exp(1j*(facing-heading)))
-            landing = np.zeros(len(ticks))
-            for a, b in runs(ground):
-                if a < 1:
-                    continue
-                window = slice(max(0, a-8), min(a+5, b))
-                k = max(0, a-8)+gap[window].argmax()
-                demand = smooth((gap[k]-.02)/.07)
-                if demand and room[k, 1-i] < .85 and inward[k] > .16:
-                    turn = min(.86, inward[k]+.24*smooth((gap[k]-.07)/.08))
-                    landing[a:b] = demand*turn
-            yaw = sign*((1.-u)*landing[previous] + u*landing[following])
-            if yaw.any():
-                # Pivot around a fixed virtual heel even during toe rolls.
-                axis[:, 2] = 0.
-                pivot = np.where((heel[:, i, 2] > toe[:, i, 2])[:, None],
-                                 toe[:, i]-.15*height*unit(axis), heel[:, i]).copy()
-                c, s = np.cos(yaw), np.sin(yaw)
-                for point in shoes:
-                    x, y = (point[:, i, :2]-pivot[:, :2]).T
-                    point[:, i, 0] += (c-1)*x-s*y
-                    point[:, i, 1] += s*x+(c-1)*y
+            _open_landing(tuple(p[:, i] for p in shoes), ground, previous, following,
+                          u, sign, gap, room[:, 1-i], left, height, root)
+
+
+def _open_landing(shoe, ground, previous, following, weight, sign, gap, room, left, height, root):
+    """Clear the other foot on entry, then turn on the loaded heel."""
+    ankle, heel, toe = shoe
+    axis = toe-heel
+    axis[:, 2] = 0.
+    heading = np.arctan2(axis[:, 1], axis[:, 0])
+    facing = np.arctan2(-left[:, 0], left[:, 1])
+    inward = sign*np.angle(np.exp(1j*(facing-heading)))
+    direction = unit(axis)
+    pivot = np.where((heel[:, 2] > toe[:, 2])[:, None],
+                     toe-.15*height*direction, heel).copy()
+    landing = np.zeros(len(ground))
+    rock = np.zeros_like(landing)
+    for a, b in runs(ground):
+        if not a:
+            continue
+        window = slice(max(0, a-8), min(a+5, b))
+        k = window.start+gap[window].argmax()
+        if gap[k] <= .02 or room[k] >= .85 or inward[a] <= .16:
+            continue
+        # The approach determines the space needed. The actual plant
+        # heading determines how far the incoming shoe must open.
+        turn = min(.86, inward[a]+.20*smooth((gap[k]-.07)/.08))
+        turn *= smooth((gap[k]-.02)/.07)
+        # Hold the angle until the heel accepts weight. Lift the forefoot
+        # through the pivot, settling it before the next toe push.
+        holds = list(runs(heel[a:b, 2] < 1.e-8))
+        if not holds:
+            continue
+        first, stop = max(holds, key=lambda span: span[1]-span[0])
+        span = min(stop-first-1, round(.12*HZ))
+        if span < 2:
+            continue
+        # Unwind toward the departing hip as the body moves over
+        # the foot. A long final stride leaves little room to transfer
+        # weight if the forefoot stays pointed outside the hip.
+        unwind = 0.
+        if root is not None:
+            center = .65*heel[b-1]+.35*toe[b-1]-root[b-1]
+            load = smooth((norm(center[:2])-.30*height)/(.04*height))
+            unwind = load*np.clip(-inward[b-1], 0., .25)
+        turn = min(turn, 10.*span/HZ)
+        unwind = min(unwind, 12.*span/HZ-turn)
+        progress = smooth((np.arange(b-a)-first)/span)
+        landing[a:b] = turn*(1.-progress)-unwind*progress
+        rock[a:b] = .08*(turn+unwind)*4.*progress*(1.-progress)
+    if not landing.any():
+        return
+    yaw = sign*((1.-weight)*landing[previous]+weight*landing[following])
+    # Rotate the rigid shoe in its longitudinal plane around the heel,
+    # then turn around the vertical through the same fixed heel point.
+    c, s = np.cos(rock), np.sin(rock)
+    for point in (ankle, toe):
+        delta = point-heel
+        along = (delta*direction).sum(1)
+        point += ((c-1)*along-s*delta[:, 2])[:, None]*direction
+        point[:, 2] += s*along+(c-1)*delta[:, 2]
+    c, s = np.cos(yaw), np.sin(yaw)
+    for point in shoe:
+        x, y = (point[:, :2]-pivot[:, :2]).T
+        point[:, 0] += (c-1)*x-s*y
+        point[:, 1] += s*x+(c-1)*y
 
 
 def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None):
