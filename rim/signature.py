@@ -163,6 +163,23 @@ def _transfer(game, outcome):
     rim = game.rim()
     f = unit(rim[:2]-game.xy[shooter])
     target = next(int(i) for i in sides(shooter)[0] if i != shooter)
+    if game.t:
+        # Subsequent requests can begin just after an inbound at the other
+        # end. Let both players cover that ground before asking for a lob.
+        options = [int(i) for i in sides(shooter)[0] if i != shooter]
+        target = min(options, key=lambda i: np.linalg.norm(rim[:2]-game.xy[i]))
+        wing = rim[:2] - f*3.5 + right(f)*1.8
+        lane = rim[:2] - f*3. + right(f)*(-1.2)
+        distance = max(np.linalg.norm(wing-game.xy[shooter]),
+                       np.linalg.norm(lane-game.xy[target]))
+        cycles = max(1, int(np.ceil(distance/1.6)))
+        steps = cycles*(15 + round(47./np.sqrt(game.pace)))
+        path = curve(np.arange(steps+1), [
+            (0, game.xy[target], game.floor.velocity[target]),
+            (steps, lane, f*1.8)])
+        _lock(game, target, game.t, path, unit(rim[:2]-path))
+        game.drive(wing, cycles)
+        f = unit(rim[:2]-game.xy[shooter])
     initial = game.t
     send = initial+55
     putback = outcome == "putback"
@@ -207,7 +224,9 @@ def _transfer(game, outcome):
     game.give(target)
     game.event("catch", kind="offensive" if putback else "lob")
     if putback:
-        game.event("rebound", kind="offensive")
+        game.shot_clock = 14.
+        game.drives = game.passes = 0
+        game.event("rebound", kind="offensive", offensive=True)
     game.advance(release, center, "shoot")
     level = (rim[2]+.21-game.floor.jump[release, target])/actor_height if not putback else 1.055
     game.carry(receive, .35, 0., level, one=True)
@@ -297,9 +316,11 @@ def _plan_block(game, launch, velocity, release, f):
     setup = game.t
     start = game.floor.xy[setup, opponent].copy()
     approach = curve(np.arange(setup, takeoff), [
-        (setup, start, np.zeros(2)), (takeoff, guard, np.zeros(2))])
+        (setup, start, game.floor.velocity[opponent]), (takeoff, guard, np.zeros(2))])
     game.floor.xy[setup:takeoff, opponent] = approach
-    game.floor.facing[setup:takeoff, opponent] = -f
+    blend = np.linspace(0., 1., takeoff-setup)[:, None]
+    game.floor.facing[setup:takeoff, opponent] = unit(
+        game.floor.facing[setup, opponent]*(1-blend) - blend*f)
     _rise(game, opponent, takeoff, touch, guard, np.zeros(2), elevation, -f)
     return opponent, touch, guard, f
 
@@ -329,12 +350,19 @@ def _block(game, velocity, contest):
 
 def _arc(launch, rim, kind, make):
     distance = np.linalg.norm(launch[:2]-rim[:2])
-    target = rim.copy()
-    if not make:
-        target[:2] += .39*right(unit(rim[:2]-launch[:2]))
     extra = .55 if kind == "floater" else 0.
     hang = round(HZ*np.sqrt(2*(max(.15, rim[2]-launch[2])+1.12*distance+extra)/GRAVITY))
-    return aim(launch, target, max(78, hang))
+    if make:
+        return aim(launch, rim, max(78, hang))
+    for miss in (.21, -.24, .27, -.29):
+        target = rim.copy()
+        target[:2] += miss*right(unit(rim[:2]-launch[:2]))
+        velocity = aim(launch, target, max(78, hang))
+        trace = shot(launch, velocity, HZ*6, rim)
+        contacts = {e["type"] for e in trace.events}
+        if "rim_hit" in contacts and "score" not in contacts:
+            return velocity
+    raise Infeasible("Could not find a miss off the rim")
 
 
 def opening(game, start, outcome=None):

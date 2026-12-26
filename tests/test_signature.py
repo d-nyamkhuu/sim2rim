@@ -53,3 +53,23 @@ class SignatureTests(unittest.TestCase):
             self.assertIn(outcome, [e.get("outcome") for e in game.events])
         with self.assertRaises(ValueError):
             self.simulate("stepback_three", "dunk")
+
+    def test_putback_clock_and_misses_off_iron(self):
+        game = self.simulate(outcome="putback")
+        receive = next(e["tick"] for e in game.events if e["type"] == "rebound")
+        self.assertEqual(next(c["shot"] for c in game.clocks if c["tick"] == receive), 14.)
+        for move, outcome in (("finger_roll", "miss_layup"), ("stepback_three", "miss_three"),
+                              ("halfcourt", "miss_floater")):
+            g = self.simulate(move, outcome)
+            self.assertIn("rim_hit", [e["type"] for e in g.events])
+            self.assertEqual(g.score, [0, 0])
+
+    def test_alley_oop_in_transition(self):
+        g = Game("live", 1, 24., 1., "right", "man", "nba")
+        opening(g, "onehand_dunk")
+        transition = g.t
+        opening(g, "halfcourt", "alley_oop")
+        catch = next(e for e in g.events if e["tick"] > transition and e["type"] == "catch")
+        path = g.floor.xy[transition:catch["tick"], catch["actor"]]
+        self.assertLess(np.linalg.norm(np.diff(path, axis=0), axis=1).max()*120, 8.)
+        self.assertEqual(g.score, [2, 2])
