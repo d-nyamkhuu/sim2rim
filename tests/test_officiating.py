@@ -242,11 +242,27 @@ class Officiating(unittest.TestCase):
         from rim.rules import simulate as native
 
         for name in ("ref_three", "ref_count", "ref_charge"):
-            r = native(seed=15, require_event="referee_signal:" + name, duration=3., n_refs=1)
+            r = native(seed=15, require_event="referee_signal:" + name, duration=3.0, n_refs=1)
             signal = next(e for e in r.events if e.get("kind") == name)
             self.assertEqual(signal["actor"], 10)
             if name == "ref_charge":
                 whistle = next(e for e in r.events if e["type"] == "whistle")
                 self.assertEqual(whistle["actor"], signal["actor"])
-        r = native(seed=15, start="inbound", duration=3., n_refs=0)
+        r = native(seed=15, start="inbound", duration=3.0, n_refs=0)
         self.assertNotIn("referee_signal", [e["type"] for e in r.events])
+
+    def test_recovery_steps_do_not_drag_a_planted_heel(self):
+        from rim.rules import simulate as native
+        from rim.timeline import J as joints
+
+        r = native(seed=1, start="tov_charge", duration=5.0)
+        e = next(e for e in r.events if e.get("kind") == "charge_fall")
+        span = slice(e["tick"], e["end_tick"] + 1)
+        who = e["actor"]
+        support = r.feet[span, who]
+        self.assertTrue(support.any(axis=1).all())
+        self.assertTrue((~support).any(axis=0).all())
+        heels = r.joints[span, who][:, [joints["l_heel"], joints["r_heel"]]]
+        planted = support & (heels[..., 2] < 0.025)
+        speed = 120.0 * np.linalg.norm(np.diff(heels[..., :2], axis=0), axis=2)
+        self.assertLess(speed[planted[:-1] & planted[1:]].max(), 0.04)

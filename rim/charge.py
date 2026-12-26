@@ -50,19 +50,31 @@ def pose(replay, event):
         hip, knee, ankle, heel, toe = (J[prefix + k] for k in ("hip", "knee", "ankle", "heel", "toe"))
         # As the pelvis slides, the heels stay down. Draw the feet back
         # separately so that one foot has leverage before the other.
-        stretch = smooth(dt / 0.76) * smooth((1.88 - 0.21 * i - dt) / 0.66)
-        blend = (smooth(dt / 0.30) * smooth((2.58 - dt) / 0.46))[:, None]
-        sole = root.copy()
-        sole[:, 2] = 0.0
-        sole += (0.18 + 0.06 * seated[:, None]) * outward + ((0.50 * stretch + 0.23 * seated)[:, None]) * front
+        draw = np.clip((dt - (1.51 - 0.60 * i)) / 0.56, 0.0, 1.0)
+        step = smooth(draw)
+        stretch = smooth(dt / 0.76) * (1.0 - step)
+        settle = np.clip((dt - (2.35 - 0.27 * i)) / 0.26, 0.0, 1.0)
+        blend = (smooth(dt / 0.08) * (1.0 - smooth(settle)))[:, None]
+        # Pivot about the planted heel, then lift just one shoe to tuck
+        # it back under the body. The other foot still supports the player.
+        initial = np.broadcast_to(p[0, heel], root.shape)
+        footfall = root + 0.18 * outward + 0.19 * front
+        sole = initial + step[:, None] * (footfall - initial)
+        sole += rig.shoe[0] * front
+        sole[:, 2] = 0.08 * np.sin(np.pi * draw)
         shoe = rig.foot(sole, front, -0.31 * stretch)
-        target, back, tip = [p[:, j] + blend * (dest - p[:, j]) for j, dest in zip((ankle, heel, toe), shoe)]
+        # Underlying locomotion would anticipate a stride as soon as the
+        # pelvis moves. Retain the actual collision plant until the pivot.
+        source = np.where(dt < 0.08, 0, np.arange(len(dt)))
+        target, back, tip = [p[source, j] + blend * (dest - p[source, j]) for j, dest in zip((ankle, heel, toe), shoe)]
+        for point in (target, back, tip):
+            point[:, 2] += 0.048 * np.sin(np.pi * settle)
         pole = front + 0.22 * outward + 0.65 * stretch[:, None] * UP
         p[:, knee], p[:, ankle], _ = limb(p[:, hip], target, pole, *rig.leg, (6, 146))
         correction = p[:, ankle] - target
         p[:, heel], p[:, toe] = back + correction, tip + correction
         p[:, [heel, toe], 2] = np.maximum(0, p[:, [heel, toe], 2])
-        replay.feet[span, actor, i] = np.minimum(p[:, heel, 2], p[:, toe, 2]) < 0.004
+        replay.feet[span, actor, i] = np.minimum(p[:, heel, 2], p[:, toe, 2]) < 0.001
 
         sh, el, wr, hand = (J[prefix + k] for k in ("shoulder", "elbow", "wrist", "hand"))
         a, b, palm = rig.arm
