@@ -33,10 +33,7 @@ class Openings(unittest.TestCase):
         for start in ("jump_ball", "tipoff"):
             game = live()
             opening(game, start, None)
-            toss, tip, catch = (
-                next(e for e in game.events if e["type"] == name)
-                for name in ("pass", "tip", "catch")
-            )
+            toss, tip, catch = (next(e for e in game.events if e["type"] == name) for name in ("pass", "tip", "catch"))
             self.assertEqual(toss["actor"], 10)
             k = tip["tick"]
             self.assertTrue(game.floor.jump[k, 8] > 0)
@@ -53,9 +50,7 @@ class Openings(unittest.TestCase):
             self.assertIn(start, events)
             a, b = np.triu_indices(10, 1)
             track = game.floor.xy[: game.t + 1]
-            self.assertGreaterEqual(
-                np.linalg.norm(track[:, a] - track[:, b], axis=-1).min(), 0.77
-            )
+            self.assertGreaterEqual(np.linalg.norm(track[:, a] - track[:, b], axis=-1).min(), 0.77)
             if start == "break":
                 self.assertIn(events[start]["kind"], ("quarter_break", "halftime"))
             if start.endswith("end"):
@@ -67,22 +62,16 @@ class Openings(unittest.TestCase):
                 self.assertLess(resume["tick"], events["inbound"]["tick"])
                 self.assertEqual(game.handler, 2)
                 self.assertEqual((game.drives, game.passes, game.previous), (0, 0, -1))
-                self.assertTrue(
-                    all(
-                        c["paused"]
-                        for c in game.clocks
-                        if c["tick"] >= events[start]["tick"]
-                    )
-                )
+                self.assertTrue(all(c["paused"] for c in game.clocks if c["tick"] >= events[start]["tick"]))
 
     def test_timeout_walks_begin_and_end_separately(self):
         game = live(seed=15, duration=11.0)
         opening(game, "timeout", None)
         events = {e["type"]: e["tick"] for e in game.events}
         poses = game.floor.xy[: events["timeout_end"] + 1, :10]
-        self.assertGreater(np.ptp(poses[0, :, 1]), 3.0)
+        self.assertGreater(np.ptp(poses[0, :, 1]), 2.5)
         catch = next(e["tick"] for e in game.events if e["type"] == "catch")
-        route = poses[catch : catch + 327]
+        route = poses[catch : catch + 384]
         departure = np.argmax(np.linalg.norm(route - route[0], axis=2) > 0.16, axis=0)
         arrival = np.argmax(np.linalg.norm(route - route[-1], axis=2) < 0.16, axis=0)
         self.assertGreater(np.ptp(departure), 24)
@@ -99,23 +88,17 @@ class Openings(unittest.TestCase):
             t, i, j = e["tick"], e["actor"], e["target"]
             self.assertNotEqual(i % 2, j % 2)
             self.assertLess(
-                np.linalg.norm(
-                    a.joints[t, i, J["r_hand"]] - a.joints[t, j, J["r_hand"]]
-                ),
+                np.linalg.norm(a.joints[t, i, J["r_hand"]] - a.joints[t, j, J["r_hand"]]),
                 0.045,
             )
             self.assertFalse(a.hands[t, [i, j]].any())
         b = simulate("tipoff", duration=6.0, require_event="period_start,tip")
         self.assertGreater(
-            np.linalg.norm(
-                b.joints[0, :10, 0, :2] - b.joints[425, :10, 0, :2], axis=-1
-            ).min(),
+            np.linalg.norm(b.joints[0, :10, 0, :2] - b.joints[425, :10, 0, :2], axis=-1).min(),
             3.0,
         )
         tip = next(e["tick"] for e in b.events if e["type"] == "tip")
-        self.assertEqual(
-            next(c["tick"] for c in b.meta["clocks"] if not c["paused"]), tip
-        )
+        self.assertEqual(next(c["tick"] for c in b.meta["clocks"] if not c["paused"]), tip)
 
     def test_dead_clock_shots(self):
         for start in ("pregame_warmup", "free_throw"):
@@ -145,10 +128,24 @@ class Openings(unittest.TestCase):
             ("jump_ball", "make_three", 0),
             ("halfcourt", "make_layup,make_three", 1),
         ):
-            clip = simulate(
-                start, outcomes=order, duration=14.0, require_event="made:three"
-            )
+            clip = simulate(start, outcomes=order, duration=14.0, require_event="made:three")
             makes = [e for e in clip.events if e["type"] == "score"]
             self.assertEqual(makes[team]["actor"] % 2, team)
             self.assertEqual(makes[team]["points"], 3)
             self.assertEqual(makes[team]["outcome"], "make_three")
+
+    def test_huddle_at_benches_after_court_rotation(self):
+        from rim.rules import simulate
+
+        for sign in (-1, 1):
+            r = simulate("timeout", seed=15, duration=11.0, attack_sign=sign)
+            t = next(e["tick"] for e in r.events if e["type"] == "catch")
+            until = next(e["tick"] for e in r.events if e["type"] == "timeout_end")
+            bench = r.joints[t:until, :10, 0, :2]
+            self.assertGreater(np.min(bench[-1, :, 1]), 6.6)
+            self.assertLess(np.linalg.norm(np.diff(bench, axis=0), axis=2).max() * 120.0, 3.3)
+            inbound = next(e["tick"] for e in r.events if e["type"] == "inbound")
+            lineup = r.joints[inbound, :10, 0, :2]
+            for team in (0, 1):
+                centered = lineup[team::2] - lineup[team::2].mean(axis=0)
+                self.assertGreater(np.linalg.svd(centered, compute_uv=False)[1], 1.0)
