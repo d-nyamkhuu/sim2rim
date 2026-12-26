@@ -5,6 +5,28 @@ side-view video also uses Matplotlib. Encoding and gallery validation use
 FFmpeg and ffprobe. For Blender checks, install shared assets and configure
 the executable as described in [production setup](PRODUCTION.md).
 
+## Inspect joint motion in Blender Workbench
+
+Run these commands in a separate Python process with the production dependencies,
+`bpy`, a display and FFmpeg with libx264. On a headless Linux worker prefix each
+command with `xvfb-run -a`. Workbench draws the sampled joints and ball with simple
+geometry and needs no character, clothing or texture files.
+
+```sh
+python -m tools.preview_motion out/shot.mp4 --seed 13 --outcome make_jumper --frames 60
+python -m tools.preview_motion out/drive.mp4 --start behind_back_drive --view oblique --frames 60
+python -m tools.preview_motion out/wide.mp4 --clip out/prepared --view wide --actors 0 1 4 --first 6 --frames 48
+```
+
+Direct simulation defaults to a six-second NBA halfcourt play in an arena at
+24 fps with seed 1. To inspect exact production samples, pass the directory
+containing `scene.json` and `gt.npz` to `--clip`. That mode preserves the clip's
+frame rate. Frame indices start at zero. The default view tracks actor 0 in
+teal with actor 1 in slate if present. List actor IDs in the desired order to
+change the tracked player. The wide sideline view locks the camera to show
+court movement and the shot arc. Use the production renderer for finger
+contacts, cloth motion and final geometry checks.
+
 ## Inspect motion without Blender
 
 ```sh
