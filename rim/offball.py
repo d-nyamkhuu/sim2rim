@@ -30,12 +30,17 @@ def _arm(p, rig, side, destination, amount):
     direction = unit(radial, front)
     reach = (1-u)*norm(old)[:, None]+u*norm(new)[:, None]-.22*u*(1-u)
     target = shoulder + reach*direction
-    pole = np.cross(across, direction) + .48*outward
+    # Carry the source elbow plane through the transitions too. Palm
+    # positions alone leave a whole circle of possible elbow positions.
+    source = p[:, e]-shoulder
+    axis = unit(old)
+    normal = unit(source-axis*(source*axis).sum(axis=1, keepdims=True), outward)
+    pole = (1.-u)*normal + u*(np.cross(across, direction) + .48*outward)
     angle = np.sum(unit(p[:, w]-p[:, e])*unit(p[:, h]-p[:, w]), axis=1)
     flex = np.degrees(np.arccos(np.clip(angle, -1., 1.)))
     solved = _articulated_arm(shoulder, target, pole, rig.arm, flex*(1.-amount)+9.*amount)
     for joint, track in zip((e, w, h), solved):
-        p[:, joint] = track
+        p[:, joint] = np.where(u > 0., track, p[:, joint])
 
 
 def _available(r, actor, start, end):
@@ -57,8 +62,11 @@ def _commit(r, actor, start, pose, kind, **info):
     """Reject a cue that would clip a player, intersect the ball or snap a joint."""
     stop = start+len(pose)
     span = slice(start, stop)
-    arms = pose[:, [J["l_hand"], J["r_hand"], J["l_elbow"], J["r_elbow"]]]
-    if norm(np.diff(arms, axis=0)).max()*HZ > 13.:
+    joints = [J[side+"_"+joint] for side in "lr" for joint in ("elbow", "wrist", "hand")]
+    arms = pose[:, joints]
+    before = r.joints[max(start-1, 0):start, actor][:, joints]
+    after = r.joints[stop:stop+1, actor][:, joints]
+    if norm(np.diff(np.concatenate((before, arms, after)), axis=0)).max()*HZ > 13.:
         return False
     if norm(arms-r.ball[span, None]).min() < r.meta["ball_radius"]+.075:
         return False
@@ -184,6 +192,11 @@ def _react(r, score):
     if not len(landed):
         return
     start += int(landed[0])
+    # Allow the shooter to land, lower their arms and regain balance.
+    # Include recent completed jumps for finishes at the rim.
+    for e in r.events:
+        if e["actor"] == scorer and e["type"] == "land" and tick-48 <= e["tick"] <= start+8:
+            start = max(start, e["tick"]+50)
     both = score["points"] == 3 or score.get("kind") in ("dunk", "alley_oop_dunk")
     length = int(stream.integers(112, 133) if both else stream.integers(104, 117))
     if start+length > len(r) or not _available(r, scorer, start, start+length-1):

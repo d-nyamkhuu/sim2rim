@@ -17,8 +17,10 @@ class OffBallTests(unittest.TestCase):
         self.assertFalse(r.hands[span, actor].any())
         self.assertFalse((r.owner[span] == actor).any())
         pose = r.joints[span, actor]
-        arms = pose[:, [J[n] for n in ("l_hand", "r_hand", "l_elbow", "r_elbow")]]
-        self.assertLess(norm(np.diff(arms, axis=0)).max()*HZ, 13.)
+        indices = [J[s+"_"+j] for s in "lr" for j in ("elbow", "wrist", "hand")]
+        arms = pose[:, indices]
+        edges = r.joints[max(0, e["tick"]-1):e["end_tick"]+2, actor][:, indices]
+        self.assertLess(norm(np.diff(edges, axis=0)).max()*HZ, 13.)
         self.assertGreater(norm(arms-r.ball[span, None]).min(), r.meta["ball_radius"]+.07)
         for side in ("l_", "r_"):
             bones = pose[:, [J[side+k] for k in ("shoulder", "elbow", "wrist", "hand")]]
@@ -75,6 +77,14 @@ class OffBallTests(unittest.TestCase):
         self.assertLess(hand[int(len(hand)*.6)], hand.max()-.33)
         self.assertLess(p[:, J["r_hand"], 2].max(), hand.max()-.4)
         self.assertGreater(e["tick"], e["score_tick"])
+
+    def test_dunk_celebration_waits_for_recovery(self):
+        r = simulate("halfcourt", 1, outcomes=["dunk"], duration=5.)
+        score = next(e for e in r.events if e["type"] == "score")
+        landed = next(e for e in r.events if e["type"] == "land" and e["actor"] == score["actor"])
+        cheer = next(e for e in r.events if e.get("kind") == "celebrate")
+        self.assertEqual(cheer["actor"], score["actor"])
+        self.assertGreater(cheer["tick"]-landed["tick"], 24)
 
     def test_no_celebration_after_miss(self):
         r = simulate("halfcourt", 1, outcomes=["miss_three"], duration=3.)
