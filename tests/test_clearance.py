@@ -65,6 +65,7 @@ class ClearanceTests(unittest.TestCase):
 
     def test_collect_a_loose_ball_in_traffic(self):
         for name, seed in (("inbound", 5), ("post_iso", 5), ("miss_three", 6),
+                           ("miss_jumper", 6), ("dho", 7),
                            ("pregame_warmup", 8), ("outlet_break", 8)):
             with self.subTest(name=name, seed=seed):
                 r = clip(name, seed)
@@ -72,3 +73,18 @@ class ClearanceTests(unittest.TestCase):
                 if name == "pregame_warmup":
                     self.assertGreaterEqual(len(catches), 2)
                 self.check_window(r, 0, catches[-1])
+
+    def test_rebound_sidestep_and_sideline_save(self):
+        from rim.game import Game
+
+        g = Game("live", 1, 3., 1., "right", "man", "nba")
+        floor = g.floor
+        for focus, crossing in ((np.array([0., 0.]), np.array([-.25, 0.])),
+                                (np.array([floor.half[0]+.34, 0.]), np.array([0., 0.]))):
+            floor.xy[0, 1] = focus - [1., 0.]
+            targets, _ = floor._goals(0, g.xy[0], "rebound", -1, focus, 1, crossing)
+            gap = np.linalg.norm(targets[1]-focus)
+            self.assertGreaterEqual(gap, .37)
+            self.assertLess(gap, .69)
+            self.assertLess(targets[1, 0], floor.half[0])
+            self.assertGreater(np.linalg.norm(targets[1]+[.14, 0.]-crossing), .32)

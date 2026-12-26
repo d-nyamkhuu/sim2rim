@@ -188,17 +188,33 @@ class Floor:
         if chase >= 0:
             # Leave room for the forward head lean and the horizontal travel
             # of the descending ball before the hands close at chest height.
-            reach = .56 if action == "retrieve" and np.all(np.abs(focus) < self.half) else .38
+            descending = crossing is not None or np.all(np.abs(focus) < self.half)
+            reach = .56 if action == "retrieve" and descending else .38
             targets[chase] = focus - reach*unit(focus-now[chase])
         if action == "rebound" and crossing is not None:
             # Come alongside the falling ball instead of running under its
             # path. Keep the ball within the rebounder's forward reach.
             nearby = np.flatnonzero(distance(now[:10], focus) < 1.6)
-            lean = .14*unit(focus-now[nearby])
-            gap = targets[nearby] + lean - crossing
+            radial = targets[nearby]-focus
+            margin = np.maximum(0., .48-np.linalg.norm(radial, axis=1))
+            margin *= np.clip((.42-distance(now[nearby], focus))/.18, 0., 1.)
+            targets[nearby] += unit(radial)*margin[:, None]
+            forward = unit(focus-now[nearby])
+            gap = targets[nearby] + .14*forward - crossing
             radius = np.linalg.norm(gap, axis=1)
             correction = unit(gap)*np.maximum(0., .36-radius)[:, None]
-            targets[nearby] = np.clip(targets[nearby]+correction, -self.half+.39, self.half-.39)
+            # If a radial correction would move the player through the
+            # catch point, sidestep instead. The chaser can still plant
+            # right beside the line to save a ball before it lands.
+            too_far = distance(targets[nearby]+correction, focus) > .62
+            sidestep = (radius < .36) & (too_far | ((gap*forward).sum(axis=1) >= 0.))
+            perp = np.stack([-forward[:, 1], forward[:, 0]], axis=1)
+            offset = (perp*gap).sum(axis=1)
+            side = np.copysign(1., offset)
+            correction[sidestep] = perp[sidestep]*(side*.36-offset)[sidestep, None]
+            targets[nearby] += correction
+            others = nearby[nearby != chase]
+            targets[others] = np.clip(targets[others], -self.half+.39, self.half-.39)
         if action in ("inbound", "throw_in"):
             targets[handler] = goal
         x, y = self.half
