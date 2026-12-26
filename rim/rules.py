@@ -119,6 +119,8 @@ def search(run, seed: int, required, limit: int):
         found = set()
         for e in replay.events:
             names = [e["type"]]
+            if e["type"] in ("foul", "violation") and e.get("kind"):
+                found.add(e["kind"])
             if e["type"] == "score":
                 names.append("made")
             if e["type"] == "miss":

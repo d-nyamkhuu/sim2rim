@@ -1,0 +1,96 @@
+import unittest
+
+import numpy as np
+
+from rim.game import Game
+from rim.rules import EventSearchError, simulate
+from rim.whistles import opening
+
+
+def trial(reason):
+    g = Game("live", 1, 9.0, 1.0, "right", "man", "nba")
+    opening(g, "halfcourt", reason)
+    return g
+
+
+class Plays(unittest.TestCase):
+    def test_interception(self):
+        for reason in ("steal_dribble", "steal_pass", "deflection"):
+            g = trial(reason)
+            e = next(e for e in g.events if e.get("outcome") == reason)
+            k = e["tick"]
+            self.assertTrue(g.hands[k, e["actor"]].any())
+            if reason == "deflection":
+                self.assertEqual(g.possession, 0)
+                self.assertEqual(g.owner[k], -1)
+                self.assertEqual(g.handler, 2)
+            else:
+                self.assertEqual(g.handler, 1)
+                self.assertEqual(g.possession, 1)
+                self.assertEqual(g.owner[k - 1], 0 if reason == "steal_dribble" else -1)
+                self.assertEqual(g.owner[k], 1)
+
+    def test_calls_change_possession(self):
+        for reason in (
+            "tov_travel",
+            "moving_screen",
+            "tov_charge",
+            "shot_clock_violation",
+            "tov_bad_pass_oob",
+            "tov_step_out",
+            "double_dribble",
+            "three_seconds",
+            "backcourt_violation",
+        ):
+            with self.subTest(reason=reason):
+                g = trial(reason)
+                call = next(e for e in g.events if e["type"] == "whistle")
+                self.assertEqual(call["kind"], reason)
+                self.assertEqual(g.handler % 2, 1)
+                self.assertEqual(g.possession, 1)
+                self.assertEqual(g.shot_clock, 24.0)
+                self.assertAlmostEqual(g.game_clock, 720.0 - call["tick"] / 120)
+                self.assertIn("inbound", [e["type"] for e in g.events])
+
+    def test_bonus(self):
+        for reason, count in (("foul_shooting", 2), ("and_one", 1), ("foul_reach", 0)):
+            g = trial(reason)
+            attempts = [e["attempts"] for e in g.events if e["type"] == "award"]
+            self.assertEqual(sum(attempts), count)
+            self.assertEqual(g.possession, int(count > 0 and g.handler % 2 == 1))
+            self.assertEqual(
+                g.score[0],
+                (2 if reason == "and_one" else 0)
+                + sum(
+                    e["type"] == "score" and e["kind"] == "free_throw" for e in g.events
+                ),
+            )
+
+    def test_official_points(self):
+        for reason, points in (
+            ("buzzer_beater", 3),
+            ("toe_on_line", 2),
+            ("goaltending", 2),
+        ):
+            r = simulate(reason, duration=3.0, require_event=reason)
+            self.assertEqual(r.meta["score"], [points, 0])
+            if reason == "goaltending":
+                tip = next(e for e in r.events if e["type"] == "tip")
+                k = tip["tick"]
+                self.assertGreater(r.ball[k - 1, 2], r.ball[k, 2])
+                self.assertTrue(r.hands[k, 1].any())
+
+    def test_cropped_event_exhaustion(self):
+        with self.assertRaises(EventSearchError) as e:
+            simulate(
+                "three_seconds",
+                duration=1.0,
+                require_event="three_seconds",
+                max_event_attempts=2,
+            )
+        self.assertEqual(len(e.exception.attempts), 2)
+        r = simulate(
+            "inbound", duration=2.0, require_event="pass:bounce", max_event_attempts=1
+        )
+        self.assertTrue(any(e["type"] == "bounce" for e in r.events))
+        self.assertTrue(np.any(r.owner == -1))
