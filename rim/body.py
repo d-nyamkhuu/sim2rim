@@ -310,7 +310,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
         feet = track(feet, (2,), bool)
     if targets is not None:
         targets = track(targets, (2, 3))
-    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side)
+    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side, ball)
     p = np.empty((n, len(JOINTS), 3))
     # Anticipate short hand contacts and keep a stable stance across
     # dribble gaps. Breathing and weight shifts fade out during movement.

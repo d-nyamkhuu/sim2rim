@@ -132,3 +132,42 @@ class Footwork(unittest.TestCase):
             self.assertTrue(gait.feet[jump == 0].any(axis=1).all())
             if not speed:
                 self.assertTrue(gait.feet[jump == 0].all())
+
+    def test_adjusted_plant_respects_an_intentional_cross_step_and_ball_lane(self):
+        from rim.gait import _separate
+        n = 25
+        support = np.ones((n, 2), bool)
+        left = np.tile([0., 1., 0.], (n, 1))
+        for stagger, low_ball in ((0., False), (.55, False), (0., True)):
+            with self.subTest(stagger=stagger, low_ball=low_ball):
+                heel = np.zeros((n, 2, 3))
+                heel[:, 0, :2] = [stagger, -.015]
+                toe = heel + [.30, 0., 0.]
+                ankle = heel + [.08, 0., .08]
+                ball = np.tile([.15, .28, 1.], (n, 1))
+                if low_ball:
+                    ball[n//2, 2] = .12
+                _separate((ankle, heel, toe), support, left, 1.94, ball)
+                # A staggered passing step has ample space in front of
+                # the other shoe. A low bounce also reserves its own lane.
+                if stagger or low_ball:
+                    np.testing.assert_allclose(heel[:, 0, 1], -.015)
+                else:
+                    self.assertGreater((heel[:, 0, 1]-heel[:, 1, 1]).min(), .12)
+                np.testing.assert_allclose(np.diff(heel, axis=0), 0.)
+                np.testing.assert_allclose(toe[..., 0]-heel[..., 0], .30)
+
+    def test_curved_shuffle_clears_the_trailing_foot_while_planted(self):
+        t = np.arange(3*HZ)/HZ
+        f, left = axes(np.column_stack((np.cos(1.8*t), np.sin(1.8*t))))
+        root = np.cumsum(3.4*left, axis=0)/HZ
+        gait = steps(Rig(1.94), root, f, left, 0.*t, .2, 1., True, None, 1)
+        gap = ((gait.ankle[:, 0]-gait.ankle[:, 1])*left).sum(-1)
+        self.assertGreater(gap.min(), .08)
+        for i in (0, 1):
+            for a, b in runs(gait.feet[:, i]):
+                toe = gait.toe[a:b, i]
+                heel = gait.heel[a:b, i]
+                pinned = np.minimum(np.linalg.norm(np.diff(toe, axis=0), axis=1),
+                                    np.linalg.norm(np.diff(heel, axis=0), axis=1))
+                np.testing.assert_allclose(pinned, 0., atol=1.e-10)
