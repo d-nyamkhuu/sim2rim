@@ -139,6 +139,10 @@ def _move(game, move, destination, side, exit_velocity):
             ahead, across, catch, wide = -.50, .38, -.49, .31
         elif move == "behind_back_drive":
             ahead, across, catch, wide = .01, .59, .29, .48
+            if i == 1:
+                # Bounce beside the trailing hip, away from the
+                # defender stepping across the driving lane.
+                ahead, across = -.15, .53
             if i == count-1:
                 # The other hand joins at the gather. Aim the final bounce
                 # outside the advancing shin and back in front of the chest
@@ -151,8 +155,14 @@ def _move(game, move, destination, side, exit_velocity):
                 catch, wide = .49, .38
         launch = xy[k]+ahead*facing[k]+across*lateral
         contact = xy[stop]+catch*facing[stop]+wide*(2*end_hand-1)*right(facing[stop])
-        point = np.r_[launch, .56*game.actors[actor]["height"]]
-        target = np.r_[contact, .57*game.actors[actor]["height"]]
+        # Keep the handoff behind the waist. The receiving hand rides
+        # the upward velocity of the first bounce before pushing down.
+        # A chest-high return during that sweep flips the elbow over
+        # the shoulder as the ball rounds the hip.
+        stature = game.actors[actor]["height"]
+        low_push = move == "behind_back_drive" and i == 1
+        point = np.r_[launch, (.41 if low_push else .56)*stature]
+        target = np.r_[contact, (.45 if switch else .57)*stature]
         velocity = bounce_aim(point, target, stop-k, court=game.court)
         ball = flight(point, velocity, stop-k, court=game.court)
         # An opening behind-the-back dribble starts beside the lead hip.

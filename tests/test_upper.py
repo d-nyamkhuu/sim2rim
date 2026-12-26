@@ -81,3 +81,24 @@ class UpperBody(unittest.TestCase):
             return p[88, J["l_hand"]]-p[88, J["l_shoulder"]]
         self.assertLess(norm(drive(65)-drive(66)), .025)
         self.assertGreater(drive(60)[2]-drive(60, 4.)[2], .06)
+
+    def test_rear_dribble_stays_below_the_shoulder_and_keeps_contact(self):
+        from rim.rules import simulate
+
+        for hand in ("left", "right"):
+            with self.subTest(hand=hand):
+                r = simulate(seed=1, duration=6., warmup=.6, hand=hand, start="behind_back_drive")
+                start = next(e["tick"] for e in r.events if e["type"] == "receive")
+                stop = next(e["tick"] for e in r.events if e["type"] == "dribble" and e["tick"] > start)
+                side = "r_" if hand == "left" else "l_"
+                i = int(hand == "left")
+                p = r.joints[:stop+12, 0]
+                shoulder = p[:, J[side+"shoulder"]]
+                self.assertTrue(r.hands[start:stop+1, 0, i].all())
+                self.assertLess((p[:, J[side+"elbow"]]-shoulder)[:, 2].max(), 0.)
+                for part in ("elbow", "wrist", "hand"):
+                    arm = p[:, J[side+part]]-shoulder
+                    self.assertLess(norm(np.diff(arm, axis=0)).max()*HZ, 10.)
+                radial = p[start:stop+1, J[side+"hand"]]-r.ball[start:stop+1]
+                np.testing.assert_allclose(norm(radial), r.meta["ball_radius"], atol=1.e-6)
+                self.assertLess(norm(np.diff(radial, axis=0)).max(), .015)
