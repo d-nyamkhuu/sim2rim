@@ -65,6 +65,9 @@ class ShotTests(unittest.TestCase):
                 side = "l_" if r.actors[a]["left_handed"] else "r_"
                 shoulder, elbow, wrist, hand = (r.joints[t, a, J[side+j]] for j in
                                                 ("shoulder", "elbow", "wrist", "hand"))
+                if result == "alley_oop_layup":
+                    self.assertLess(r.ball[t, 2], r.meta["rim"][2])
+                    self.assertGreater(shot["velocity"][2], 0.)
                 extension = angle(elbow-shoulder, wrist-elbow)
                 self.assertLess(extension, 55. if shot["kind"] == "dunk" else 32.)
                 self.assertAlmostEqual(norm(hand-r.ball[t]), r.meta["ball_radius"], places=5)

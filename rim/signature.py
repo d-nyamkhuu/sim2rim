@@ -306,7 +306,16 @@ def _transfer(game, outcome):
         game.event("rebound", kind="offensive", offensive=True)
     game.advance(release, center, "shoot")
     if layup or putback:
-        game.carry(receive, .211*actor_height, .139*actor_height, 1.18, one=True)
+        level, ahead = 1.18, .211
+        if layup:
+            # With the flight already committed, pitch the reach toward
+            # the hoop to keep the lob finish below the rim. Preserve the
+            # distance from the raised shoulder to the ball.
+            ceiling = rim[2]-.5*game.court.ball_radius-game.floor.jump[release, target]
+            level = min(level, ceiling/actor_height)
+            reach_sq = (.211-.025)**2 + (1.18-.825)**2
+            ahead = .025 + np.sqrt(reach_sq-(level-.825)**2)
+        game.carry(receive, ahead*actor_height, .139*actor_height, level, one=True)
     else:
         level = (rim[2]+.21-game.floor.jump[release, target])/actor_height
         game.carry(receive, .39, .28, level, one=True)
