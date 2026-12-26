@@ -354,7 +354,11 @@ def _edge(g, reason):
         g.event("toe_on_line", actor=0, tick=takeoff, distance_m=float(min(dist)))
         score = next(e for e in g.events if e["type"] == "score")
         g.score[0] += 2 - score["points"]
-        score.update(points=2, score=g.score.copy())
+        release = next(e for e in g.events if e["type"] == "release")
+        release.update(kind="jumper")
+        score.update(
+            points=2, score=g.score.copy(), kind="jumper", outcome="make_jumper"
+        )
 
 
 def _swat(g):

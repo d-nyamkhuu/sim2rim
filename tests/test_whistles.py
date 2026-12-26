@@ -106,3 +106,14 @@ class Plays(unittest.TestCase):
             # Losing a catch record must not be masked by the steal record.
             replay.events = [e for e in replay.events if e["type"] != "catch"]
             self.assertTrue(audit(replay)["ownership_flags"])
+
+    def test_mirrored_inbound_and_line_ruling(self):
+        r = simulate(
+            "inbound", seed=13, pace=1.5, court="fiba", hand="left", duration=1.0
+        )
+        self.assertLess(r.joints[0, 0, 0, 1], -7.5)
+        self.assertIn("bounce", [e["type"] for e in r.events])
+        shot = simulate("toe_on_line", duration=2.5)
+        release, score = [e for e in shot.events if e["type"] in ("release", "score")]
+        self.assertEqual(release["kind"], "jumper")
+        self.assertEqual(score["outcome"], "make_jumper")

@@ -264,7 +264,7 @@ def opening(game, start, outcome):
     if start in ("jump_ball", "tipoff"):
         _tip(game, start)
     elif start == "inbound":
-        formation(game, p0=(4.0, game.court.width / 2 + 0.41))
+        formation(game, p0=(4.0, game.side * (game.court.width / 2 + 0.41)))
         route(game, 0, 46, game.xy[0], game.xy[2])
         game.event("inbound")
         game.pass_to(2, bounce=True, inbound=True)
