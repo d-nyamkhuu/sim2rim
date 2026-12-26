@@ -63,3 +63,37 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(flags, json.loads((self.root / "flags.json").read_text()))
         with self.assertRaisesRegex(ValueError, "Frame endpoints"):
             rom_check.check_clip(self.root, frames=(-1, 10), reference=path)
+
+
+class PairedProbes(unittest.TestCase):
+    def test_offball_only_tracks_controlled_ticks(self):
+        from tools.realism.off_ball import compare
+
+        report = compare([1], duration=1)
+        for mode in ("directed", "autonomous"):
+            metrics = report["means"][mode]
+            self.assertGreater(metrics["controlled_ticks"], 0)
+            self.assertLessEqual(metrics["controlled_ticks"], 120)
+            self.assertGreater(metrics["nearest_teammate_m"], 0)
+            self.assertGreaterEqual(metrics["open_fraction"], 0)
+            self.assertLessEqual(metrics["open_fraction"], 1)
+        self.assertNotEqual(report["means"]["directed"], report["means"]["autonomous"])
+
+    def test_layup_requires_unchanged_ball_and_event_timing(self):
+        from copy import deepcopy
+        from types import SimpleNamespace
+
+        from tools.realism.review_layup import verify
+
+        event = {"tick": 10, "type": "shot", "player": 2, "other": None, "team": 0, "attrs": {"kind": "layup"}}
+        frame = {"ball_pos": [1, 2, 3], "ball_vel": [2, 3, 4], "ball_quat": [0, 0, 0, 1], "ball_holder": 2}
+        play = SimpleNamespace(events=[event], frames=[frame], metadata={"matching": {"selections": [1]}})
+        baseline = deepcopy(play)
+        baseline.events[0]["attrs"]["closest_defender_dist_m"] = 1.2
+        self.assertEqual(verify(play, baseline), 2)
+        baseline.frames[0]["ball_pos"][0] += 1
+        with self.assertRaises(AssertionError):
+            verify(play, baseline)
+        baseline.events[0]["tick"] += 1
+        with self.assertRaisesRegex(ValueError, "event timing"):
+            verify(play, baseline)

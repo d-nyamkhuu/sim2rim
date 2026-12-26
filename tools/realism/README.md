@@ -26,3 +26,15 @@ python tools/realism/scorecard.py --reference out/reference.npz --out out/scored
 Without an explicit path, the tools look for `out/_dev/rom/ref_s33.npz`. The scorecard skips both ROM gates when this file is absent. No reference data ships with the tools. The pose check uses the 99.9th percentile of held-out nearest-neighbor distances. Angle checks use directions with at least 150 reference samples. Joint flags start at more than 5 degrees beyond the reference range. The scorecard reports the most extreme runs with player and frame indices. A prepared clip can also include a local `bodies.npz` archive for forearm twist checks.
 
 For tracking a single player or defender in source footage see [Frame review](../../docs/FOOTAGE.md).
+
+## Replay probes
+
+```sh
+python -m tools.realism.off_ball --seeds 1 2 --duration 6 --outcome make_layup
+python -m tools.motion_catalog --out out/motion_v3
+python -m tools.realism.review_layup --model assets/humans/MODEL.npz --out out/layup-review
+```
+
+The off-ball probe compares a requested halfcourt outcome with live decisions at the same seed. It measures the four teammates during controlled ticks before the opening possession ends. Moving means at least 1 m/s. Open means the nearest defender is at least 2 m away.
+
+The layup probe needs a baked human model and Blender with the production dependencies. Set `SIM2RIM_BLENDER` to the executable or use a Python environment with `bpy`. The probe builds the original and refined tracks, checks ball samples, event timing and participants, runs the pose audit for both shooter tracks and embeds their findings in `index.html`. Joint-derived shot metrics can change with refinement.
