@@ -1,5 +1,6 @@
 """Fit one player's preview skeleton over a candidate route and contact schedule."""
 from dataclasses import dataclass
+from numbers import Real
 
 import numpy as np
 
@@ -193,6 +194,9 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     """
     rig = Rig(height)
     n = len(xy)
+    for name, value in (("phase", phase), ("cadence", cadence)):
+        if not isinstance(value, Real) or isinstance(value, bool) or not np.isfinite(float(value)):
+            raise ValueError(f"Expected a finite scalar for {name}")
     if n == 0 or side not in (-1, 1) or cadence <= 0:
         raise ValueError("Expected at least one tick, side ±1 and positive cadence")
     def track(value, shape, dtype=float):

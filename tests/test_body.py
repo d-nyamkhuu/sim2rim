@@ -132,3 +132,10 @@ class Body(unittest.TestCase):
                 solve(1.94, xy, f, ball, hands)
         with self.assertRaisesRegex(ValueError, "facing"):
             solve(1.94, xy, 0*f, ball, hands)
+
+    def test_cadence_and_phase_must_be_finite_scalars(self):
+        for name in ("phase", "cadence"):
+            for value in (np.nan, np.inf, -np.inf, [1.], True):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaisesRegex(ValueError, name):
+                        solve(1.94, *inputs(12), **{name: value})
