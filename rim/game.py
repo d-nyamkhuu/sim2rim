@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from . import offball, physics, shooting
-from .body import solve
+from .body import FOLD_TICKS, solve
 from .dimensions import COURTS, court_for
 from .dribble import clear_dribbles
 from .gait import blur, runs
@@ -777,6 +777,10 @@ class Game:
         through = max([n]+[end+1 for start, end, _, _ in floor.boxouts if start < n])
         preview = max([through]+[end+1 for start, _, end, _, _ in self.dribbles if start < n])
         margin = HZ if through > n else POSE_MARGIN
+        # Include a two-hand catch if the trailing arm already starts
+        # to fold in the last visible frames.
+        if self.hands[preview+margin:preview+FOLD_TICKS].all(2).any():
+            margin = FOLD_TICKS
         context = min(len(self.owner), self.t+1, preview+margin)
         joints = np.empty((preview, 13, len(JOINTS), 3), np.float32)
         feet = np.empty((preview, 13, 2), bool)

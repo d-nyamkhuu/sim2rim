@@ -12,6 +12,9 @@ from .timeline import HZ, J, JOINTS
 from .upper import RECEIVE_TICKS, _arm_intent, _marking, _torso, receptions
 
 
+FOLD_TICKS = RECEIVE_TICKS+16
+
+
 @dataclass
 class Motion:
     joints: np.ndarray
@@ -292,6 +295,7 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
     ticks = np.arange(len(p))
     catching = np.zeros(len(p))
     falling = np.zeros(len(p))
+    touched = np.maximum.accumulate(np.where(hands.any(1), ticks, -HZ))
     for k in np.flatnonzero(receive):
         dt = ticks-k
         window = smooth((dt+RECEIVE_TICKS)/24)*smooth((24-dt)/14)
@@ -299,12 +303,11 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
         # When a ball drops steeply, stop the trailing arm on its way
         # back. Leave time to open both palms before meeting the ball.
         drop = ball[k-10, 2]-ball[k, 2]
-        lead = smooth((dt+RECEIVE_TICKS+16)/26)*smooth((-dt-22)/18)
+        lead = smooth((dt+FOLD_TICKS)/26)*smooth((-dt-22)/18)
+        # Anchor this catch to its own preceding touch. A short tip
+        # must not cut off the opposite forearm's preparation mid-swing.
+        lead *= smooth((ticks-touched[k-1]-42)/24)
         falling = np.maximum(falling, lead*smooth(drop/(.19*h)))
-    if falling.any():
-        # Never interrupt a prior touch or its immediate follow-through.
-        since = ticks-np.maximum.accumulate(np.where(hands.any(1), ticks, -HZ))
-        falling *= smooth((since-42)/24)
     for a, b in runs(hands.all(1)):
         window = smooth((ticks-a+20)/16)*smooth((b+8-ticks)/12)
         catching = np.maximum(catching, window)

@@ -224,6 +224,21 @@ class UpperBody(unittest.TestCase):
                 np.testing.assert_allclose(norm(radial), r.meta["ball_radius"], atol=1.e-6)
                 self.assertLess(norm(np.diff(radial, axis=0)).max(), .015)
 
+    def test_descending_catch_cannot_reach_back_through_a_tip(self):
+        xy, f, ball, hands = inputs()
+        ball[:] = [.45, 0., 1.4]
+        ball[120:161, 2] += .05*np.arange(40, -1, -1)
+        for tip, free in ((0, "r_"), (1, "l_")):
+            hands[:] = False
+            hands[98:102, tip] = True
+            before = solve(1.94, xy, f, ball, hands).joints
+            hands[160:] = True
+            after = solve(1.94, xy, f, ball, hands).joints
+            arm = [J[free+j] for j in ("elbow", "wrist", "hand")]
+            np.testing.assert_allclose(after[:102, arm], before[:102, arm], atol=1.e-8)
+            offset = after[85:110, arm]-after[85:110, J[free+"shoulder"], None]
+            self.assertLess(norm(np.diff(offset, axis=0)).max()*HZ, 3.)
+
     def test_trailing_arm_folds_before_a_descending_catch(self):
         from sim2rim.bridge import simulate
 
@@ -240,6 +255,13 @@ class UpperBody(unittest.TestCase):
         self.assertLess(norm(np.diff(wrist-shoulder, axis=0)).max()*HZ, 5.)
         palms = p[-1, [J["l_hand"], J["r_hand"]]]
         np.testing.assert_allclose(norm(palms-frames[k]["ball_pos"]), r["court"].ball_radius, atol=1.e-5)
+        # Crop just before the catch comes within half a second of
+        # the visible clip. The elbow has already begun to fold.
+        end = k-61
+        short = simulate(start="stepback_three", seed=1, hand="right", fps=HZ, duration=end/HZ)
+        joints = [J["r_"+part] for part in ("elbow", "wrist", "hand")]
+        np.testing.assert_array_equal(short["frames"][-1]["joints"][9, joints],
+                                      frames[end-1]["joints"][9, joints])
 
     def test_lateral_rebound_far_arm_clears_the_chest(self):
         from rim.rules import simulate
