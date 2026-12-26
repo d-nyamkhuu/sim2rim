@@ -142,3 +142,119 @@ def search(run, seed: int, required, limit: int):
 
 class Infeasible(ValueError):
     """A valid request failed for one draw of motion or play parameters."""
+
+
+def _direct(game, start, outcome):
+    """Run only the requested portion. Autonomous reads take over afterwards."""
+    from . import staging
+
+    if start in MOVES or outcome in (
+        "dunk",
+        "alley_oop",
+        "putback",
+        "block",
+        "make_floater",
+        "miss_floater",
+        "make_hook",
+    ):
+        from . import signature
+
+        if start not in (*MOVES, "halfcourt"):
+            raise ValueError(
+                f"{outcome} requires a halfcourt or compatible signature start"
+            )
+        return signature.opening(game, start, outcome)
+    if start in CALLS or outcome in OUTCOMES[13:]:
+        from . import whistles
+
+        if start not in (*CALLS, "halfcourt"):
+            raise ValueError(f"{outcome} requires a halfcourt or compatible call start")
+        return whistles.opening(game, start, outcome)
+    return staging.opening(game, start, outcome)
+
+
+def simulate(
+    start="halfcourt",
+    seed=1,
+    *,
+    outcomes=None,
+    weights=None,
+    require_event=None,
+    max_event_attempts=8,
+    scenario_share=0.2,
+    autonomous=False,
+    **options,
+):
+    """Play a fixed-clock clip, optionally searching for committed event names.
+
+    Outcome lists address successive possessions. They never lengthen the
+    requested recording. To insist an action fits the clip use require_event.
+    """
+    from . import game
+
+    if not 0 <= scenario_share <= 1:
+        raise ValueError("scenario_share must be a probability in [0, 1]")
+    ordered = _names(outcomes)
+    unknown = set(ordered).difference(OUTCOMES)
+    if unknown:
+        raise ValueError(f"Unknown outcomes {sorted(unknown)}")
+    if weights is not None and ordered:
+        raise ValueError("Choose weights or explicit outcomes")
+    if start not in (*STARTS, "random", None, "live", "layup", "stepback", "outlet"):
+        raise ValueError(f"Unknown start {start}")
+    required = _names(require_event)
+    # Turn an outcome predicate into a play request, then check the recording.
+    if not ordered and weights is None and start in (None, "random", "halfcourt"):
+        ordered = tuple(name for name in required if name in OUTCOMES)
+
+    def run(trial):
+        actual = start
+        if start in (None, "random"):
+            choices = rng(trial, "start")
+            pool = (
+                PHASES + CALLS
+                if choices.random() < scenario_share
+                else CORE + SETS + MOVES
+            )
+            actual = (
+                "halfcourt"
+                if ordered or weights is not None
+                else str(choices.choice(pool))
+            )
+        played = []
+
+        def opener(state):
+            idx = state.possession
+            name = actual if not idx else "halfcourt"
+            result = ordered[idx] if idx < len(ordered) else None
+            if weights is not None:
+                result = sample_outcome(trial + idx, weights)
+            if name == "halfcourt" and result is None:
+                return
+            played.append(
+                {
+                    "tick": state.floor.t,
+                    "possession": idx,
+                    "start": name,
+                    "outcome": result,
+                }
+            )
+            _direct(state, name, result)
+
+        special = actual in ("live", "layup", "stepback", "outlet")
+        if special and (ordered or weights is not None):
+            raise ValueError(f"Explicit outcomes require one of {STARTS}")
+        candidate = game.simulate(
+            actual if special else "live",
+            trial,
+            opening=None if special else opener,
+            **options,
+        )
+        candidate.meta.update(
+            start=actual,
+            directed_requests=played,
+            autonomous=bool(autonomous and not played),
+        )
+        return candidate
+
+    return search(run, seed, required, max_event_attempts)
