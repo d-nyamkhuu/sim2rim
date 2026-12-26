@@ -4,20 +4,61 @@ from dataclasses import dataclass
 from math import sqrt
 
 
-@dataclass(frozen=True)
-class Court:
-    """The rim and board describe the positive X end. Mirror X for the other."""
+from functools import lru_cache
 
-    arc: float
-    corner: float
-    lane_width: float
-    length: float = 28.6512
-    width: float = 15.24
-    free_throw: float = 5.7912  # from the baseline
-    rim: tuple[float, float, float] = (12.7254, 0.0, 3.048)
-    board: float = 13.1064
-    circle: float = 1.8288
-    restricted: float = 1.2192
+import numpy as np
+
+from sim2rim.core.court import COURTS as SPECS, CourtSpec, get_court
+
+
+@dataclass(frozen=True)
+class Court(CourtSpec):
+    """The production measurements with native aliases and venue boundaries."""
+
+    environment: str | None = None
+
+    @property
+    def rim(self):
+        return self.basket_x(1), 0., self.rim_height
+
+    @property
+    def board(self):
+        return self.backboard_x(1)
+
+    @property
+    def setback(self):
+        return self.basket_from_baseline - self.backboard_from_baseline
+
+    @property
+    def walls(self):
+        dx, dy = (2.25, 1.6) if self.environment in ("gym", "practice") else (4., 4.)
+        return self.half_length + dx, self.half_width + dy
+
+    @property
+    def arc(self):
+        return self.three_radius
+
+    @property
+    def corner(self):
+        return self.three_corner_dist
+
+    @property
+    def free_throw(self):
+        return self.ft_line_from_baseline
+
+    @property
+    def circle(self):
+        return self.center_circle_radius
+
+    @property
+    def restricted(self):
+        return self.restricted_radius
+
+    def board_profile(self):
+        if self.board_shape == "fan":
+            return self.fan_profile()
+        w, z = self.backboard_width/2, self.backboard_bottom
+        return np.array([[-w, z], [w, z], [w, z+self.backboard_height], [-w, z+self.backboard_height]])
 
     def landmarks(self) -> dict[str, list[float]]:
         """Floor intersections and basket centres, named by world direction."""
@@ -46,20 +87,11 @@ class Court:
         return points
 
 
-COURTS = {
-    "nba": Court(7.239, 6.7056, 4.8768),
-    "wnba": Court(6.75005, 6.7056, 4.8768),
-    "ncaa": Court(6.75005, 6.600825, 3.6576),
-    "fiba": Court(
-        6.75,
-        6.60,
-        4.9,
-        length=28.0,
-        width=15.0,
-        free_throw=5.8,
-        rim=(12.425, 0.0, 3.05),
-        board=12.8,
-        circle=1.8,
-        restricted=1.3,
-    ),
-}
+@lru_cache(maxsize=32)
+def court_for(name="nba", board_shape="rect", environment=None):
+    if board_shape not in ("rect", "fan"):
+        raise ValueError("Expected rect or fan backboard")
+    return Court(**get_court(name, board_shape).to_dict(), environment=environment)
+
+
+COURTS = {name: court_for(name) for name in SPECS}

@@ -24,3 +24,22 @@ class CourtTests(unittest.TestCase):
         self.assertAlmostEqual(COURTS["ncaa"].lane_width / 0.3048, 12.0)
         self.assertAlmostEqual(COURTS["wnba"].corner / 0.3048, 22.0)
         self.assertAlmostEqual(COURTS["fiba"].landmarks()["east_arc"][0], 5.675)
+
+    def test_geometry_matches_production_for_all_presets(self):
+        import numpy as np
+        from rim.dimensions import court_for
+        from sim2rim.core.court import get_court
+        for league in COURTS:
+            for shape in ("rect", "fan"):
+                native = court_for(league, shape)
+                production = get_court(league, shape)
+                for key, value in production.to_dict().items():
+                    self.assertEqual(getattr(native, key), value)
+                np.testing.assert_equal(native.rim, production.rim_center(1))
+                self.assertEqual(native.board, production.backboard_x(1))
+                if shape == "fan":
+                    np.testing.assert_equal(native.board_profile(), production.fan_profile())
+        self.assertAlmostEqual(COURTS["fiba"].rim[2], 3.048)
+        self.assertAlmostEqual(COURTS["fiba"].restricted, 1.25)
+        self.assertAlmostEqual(COURTS["wnba"].ball_radius, .1155)
+        self.assertAlmostEqual(COURTS["nba"].ball_radius, .1194)
