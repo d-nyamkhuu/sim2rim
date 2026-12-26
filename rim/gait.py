@@ -176,7 +176,11 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
                 stagger = .018 if hand == i else -.018
                 anchor = placement[release]+stagger*h*forward[release]
         if b in launches:
-            anchor += (-.042+launches[b].stagger(i))*h*forward[b-1]
+            # The front toe defines the addressed line for a set shot.
+            # Keep it fixed and stagger the other shoe behind it.
+            flight = launches[b]
+            setback = -.042 if flight.running else flight.stagger(i)-.031
+            anchor += setback*h*forward[b-1]
         if a in landings:
             anchor += (.036+landings[a].stagger(i))*h*forward[a]
         base[a:b] = anchor
