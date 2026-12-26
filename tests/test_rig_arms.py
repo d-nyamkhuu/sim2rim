@@ -18,6 +18,31 @@ from tools.realism.audit_clip import load_rig
 
 
 class ArmMotion(unittest.TestCase):
+    def test_release_follows_the_last_supported_hand_without_crossing_a_cut(self):
+        ball = np.zeros((8, 3))
+        joints = np.ones((8, len(J), 3))
+        segment = np.zeros(len(ball))
+        release = dict(type="shot", frame=5)
+
+        def cues():
+            return list(rp._release_cues([release], joints, J, ball, segment, 30, .12))
+
+        for side in "lr":
+            with self.subTest(side=side):
+                joints[:] = 1.
+                joints[4, J[side+"_hand"]] = [0., 0., -.12]
+                self.assertEqual(cues(), [(5, "shot", [side])])
+        segment[5:] = 1
+        self.assertEqual(cues(), [])
+        segment[:] = 0
+        release["type"] = "pass"
+        joints[3, J["l_hand"]] = [.12, 0., 0.]
+        self.assertEqual(cues(), [(5, "pass", ["r"])])
+        joints[4, J["l_hand"]] = [.12, 0., 0.]
+        self.assertEqual(cues(), [(5, "pass", ["l", "r"])])
+        release["observed"] = False
+        self.assertEqual(cues(), [])
+
     def test_residual_roll_keeps_finger_distances_when_the_elbow_cannot_move(self):
         # An elbow at the end of its safe swivel arc can still rotate
         # the forearm-hand assembly around the ball. The second frame
@@ -129,6 +154,41 @@ class ArmMotion(unittest.TestCase):
                     self.check_grip(start, model, 8 if start == "halfcourt" else 0)
 
     @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
+    def test_shooting_fingers_hold_the_cup_then_extend_and_relax(self):
+        with TemporaryDirectory() as root:
+            model, _ = humans.make_variant("test", out_dir=root)
+            replay = simulate(start="halfcourt", outcomes=["make_jumper"], seed=13,
+                              duration=2., warmup=.6, hand="right")
+            event = next(e for e in replay.events if e["type"] == "release")
+            self.assertEqual(event["actor"], 0)
+            height = replay.actors[0]["height"]
+            with np.load(model) as data:
+                arm, rest, mesh = load_rig(data, height)
+        joints = replay.joints[::4, 0].astype(float)
+        ball = replay.ball[::4].astype(float)
+        t = round(event["tick"]/4)
+        sol = rp.solve_pose(rest, joints, J)
+        curves = rp._pose_hands(arm, sol, rest, joints, J, ball, [dict(type="shot", frame=t)],
+                                30, None, replay.meta["ball_radius"], mesh, replay.owner[::4] == 0, height)
+        bones = arm.data.bones
+        R = sol["hand_r"][0]
+        tf = rp._hand_transforms(R, rest, "r", bones, curves, np.arange(len(joints)))
+        base = tf["index_01_r"][1]
+        across = base-tf["pinky_01_r"][1]
+        forward = unit(tf["middle_01_r"][1])
+        facing = unit(np.cross(forward, across))
+        if facing[0] @ tf["thumb_01_r"][1][0] < 0:
+            facing *= -1
+        self.assertGreater(facing[t-4:t, 2].mean(), .14)
+        tip = bones["index_03_r"]
+        delta, origin, _ = tf["index_03_r"]
+        end = origin + delta @ (tip.tail_local-tip.head_local)
+        curl = np.degrees(np.arccos(np.sum(forward*unit(end-base), axis=1)))
+        self.assertGreater(curl[t], 39.)
+        self.assertLess(curl[t+5], 25.)
+        self.assertGreater(curl[t+15], curl[t+5] + 5.)
+
+    @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
     def test_unowned_tips_touch_the_finger_mesh_at_impact(self):
         with TemporaryDirectory() as root:
             model, _ = humans.make_variant("test", out_dir=root)
@@ -157,6 +217,13 @@ class ArmMotion(unittest.TestCase):
                     tf = rp._hand_transforms(R, rest, side, arm.data.bones, curves, frames)
                     skin = rp._skin(mesh, tf) + wrist[frames, None]
                     self.assertAlmostEqual(norm(skin-ball[frames, None]).min(), radius, delta=.001)
+                    # Opening into the swat must not flick a single finger
+                    # for one frame and immediately snap it back again.
+                    for digit in ("index", "pinky"):
+                        key = f'pose.bones["{digit}_02_{side}"].rotation_quaternion'
+                        q = np.stack([curves[key, i] for i in range(4)], axis=1)
+                        turn = 2*np.arccos(np.clip(abs((q[:-1]*q[1:]).sum(1)), 0., 1.))
+                        self.assertLess(np.degrees(turn).max(), 5.)
 
     def check_grip(self, start, model, actor):
         # Player 8's right wrist at tick 704 in the halfcourt catch

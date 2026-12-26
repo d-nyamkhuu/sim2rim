@@ -596,6 +596,65 @@ def _grip_tangent(R, toward, contact, sol, side, local_fwd, wrist_axes):
 HAND_EVENTS = ("shot", "pass", "catch", "block", "tip", "deflection")
 
 
+def _pose_fingers(arm, side, palm, across, radius, contact, open_hand, curves, surface):
+    """Add grip and relaxation to the rig's existing curved phalanges."""
+    name, bones = "hand_" + side, arm.data.bones
+    # Let the ulnar fingers close more than the index while running.
+    # At release the index and middle extend through the wrist snap.
+    rest = {"thumb": .025, "index": .035, "middle": .068, "ring": .108, "pinky": .14}
+    for finger, splay in (("thumb", 0.0), ("index", 0.04), ("middle", 0.0), ("ring", -0.025), ("pinky", -0.055)):
+        p_delta, origin, p_rest = surface[name]
+        for joint in range(1, 4):
+            b = bones[f"{finger}_{joint:02d}_{side}"]
+            basis, rest_h = np.asarray(b.matrix_local)[:3, :3], np.asarray(b.head_local)
+            # The tangent turns by arc length / radius. At the knuckle
+            # the first phalanx follows the tangent at its midpoint.
+            wrap = float(b.length) / (radius + 0.012) * (0.5 if joint == 1 else 1.)
+            if finger == "thumb":
+                # The rig already abducts the thumb and curls it towards
+                # the palm. Open the web but leave the distal pad opposed.
+                wrap *= (-.98, -.69, -.23)[joint-1]
+            relaxed = rest[finger] * (.62, 1., .54)[joint-1]
+            extension = -.09 if finger in ("index", "middle") else -.035
+            angle = relaxed + (wrap - relaxed)*contact
+            angle += (extension-angle)*open_hand
+            hinge = _nrm(np.cross(basis[:, 1], palm))
+            rotvec = angle[:, None] * (basis.T @ hinge)
+            if joint == 1 and splay:
+                rotvec += (splay * contact)[:, None] * (basis.T @ _nrm(np.cross(basis[:, 1], across)))
+            r = Rotation.from_rotvec(rotvec)
+            origin = origin + p_delta @ (rest_h - p_rest)
+            p_delta, p_rest = p_delta @ basis @ r.as_matrix() @ basis.T, rest_h
+            surface[b.name] = (p_delta, origin, p_rest)
+            arm.pose.bones[b.name].rotation_mode = "QUATERNION"
+            q = r.as_quat(scalar_first=True)
+            for i in range(4):
+                curves[(f'pose.bones["{b.name}"].rotation_quaternion', i)] = q[:, i]
+
+
+def _release_cues(releases, joints, J, ball, segment, fps, radius):
+    """Resolve the shooting hand or both passing hands on the last sampled hold."""
+    for event in releases:
+        t = int(event["frame"])
+        if (event["type"] not in ("shot", "pass") or not event.get("observed", True)
+                or not 0 <= t < len(ball)):
+            continue
+        for k in range(t, max(-1, t - max(2, round(.07 * fps))), -1):
+            if segment[k] != segment[t]:
+                break
+            distance = {s: np.linalg.norm(joints[k, J[s+"_hand"]]-ball[k]) for s in "lr"}
+            touching = [s for s in "lr" if distance[s] <= radius + .03]
+            if not touching:
+                continue
+            if event["type"] == "shot":
+                side = event.get("attrs", {}).get("hand")
+                if side not in touching:
+                    side = min(touching, key=lambda s: joints[k, J[s+"_hand"], 2])
+                touching = [side]
+            yield t, event["type"], touching
+            break
+
+
 def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, hand_mesh, possession, height=None):
     bones, curves, frames = arm.data.bones, {}, np.arange(len(joints))
     intent = np.ones(len(frames)) if possession is None else possession.astype(float)
@@ -607,6 +666,7 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
         if segment[t] == segment[t - 1]:
             intent[t] = max(intent[t], intent[t - 1] - 1 / (0.08 * fps))
     swats = {"l": np.zeros(len(frames)), "r": np.zeros(len(frames))}
+    loading = {side: np.zeros(len(frames)) for side in swats}
     blocks = {side: np.zeros(len(frames), bool) for side in swats}
     for ev in releases:
         t = int(ev["frame"])
@@ -641,6 +701,7 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
         blocks[side][t] = True
         swats[side] = np.maximum(swats[side], _block_reach(sol, rest, side, tip, ball, radius, t, fps, segment))
 
+    cues = list(_release_cues(releases, joints, J, ball, segment, fps, radius))
     hand_axes = {}
     for side, mirror in (("l", 1), ("r", -1)):
         name = "hand_" + side
@@ -661,7 +722,15 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
         hand_axes[side] = (local_fwd, wrist_axes, contact)
         R = _limit_hand(sol, side, R, local_fwd, wrist_axes, segment, fps)
         sol[name] = R, wrist, hand
+        # A swat is pinned for one frame. Open the fingers in advance
+        # and relax them over a separate interval around that frame.
+        extend = swats[side].copy()
+        for t in np.flatnonzero(blocks[side]):
+            pulse = np.clip(1. - abs(frames-t)/(.135*fps), 0., 1.)
+            extend = np.maximum(extend, pulse*(segment == segment[t]))
         if not np.any(contact):
+            surface = {name: (R @ rest[name][0].T, np.zeros_like(wrist), rest[name][1])}
+            _pose_fingers(arm, side, palm, across, radius, contact, extend, curves, surface)
             continue
         to_ball = ball - wrist
         facing_ball, aim_weight = to_ball.copy(), contact.copy()
@@ -701,49 +770,29 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
             if segment[t] == segment[t - 1]:
                 twist[t] = twist[t - 1] + np.clip(twist[t] - twist[t - 1], -10 / fps, 10 / fps)
         sol["lowerarm_" + side] = _axis_rotation(fore_axis, twist) @ fore_rot, elbow, end
-        extend = np.zeros(len(frames))
-        for ev in releases:
-            t = int(ev["frame"])
-            if ev["type"] not in ("shot", "pass") or not 0 <= t < len(frames) or distance[max(0, t - round(fps * 0.25)):t + 1].min() > 0.24:
+        wrap = contact.copy()
+        for t, kind, active in cues:
+            if side not in active:
                 continue
-            last = max(0, t - 1)
-            guide = ev["type"] == "shot" and distance[last] > np.linalg.norm(ball[last] - joints[last, J[("r" if side == "l" else "l") + "_hand"]])
-            age = (frames - t) / fps + (0.08 if guide else 0)
-            pulse = np.clip(1 + age / 0.12, 0, 1) * np.clip(1 - age / 0.28, 0, 1) * (segment == segment[t])
+            age = (frames - t) / fps
+            same = segment == segment[t]
+            if kind == "shot":
+                # Follow the native hand as it rolls under a rising ball.
+                # Keep the guide on the flank until it separates.
+                under = np.clip((ball[:, 2] - joints[:, J[side + "_hand"], 2]) / radius, 0., 1.)
+                load = same * under * np.clip((age + .25)/.14, 0., 1.) * np.clip(1.-age/.10, 0., 1.)
+                loading[side] = np.maximum(loading[side], load)
+            # Release rolls from the pads out to the fingertips. Keep
+            # the cup through the last push, then open and relax.
+            push = same * np.clip(1 + age/.15, 0., 1.) * np.clip((.11-age)/.08, 0., 1.)
+            wrap = np.maximum(wrap, push)
+            pulse = same * np.clip((age-.028)/.084, 0., 1.) * np.clip((.36-age)/.18, 0., 1.)
             extend = np.maximum(extend, pulse)
         rotated = _limit_hand(sol, side, rotated, local_fwd, wrist_axes, segment, fps)
         rotated = _fit_to_ball(rotated, wrist, ball, radius, hand_mesh, {name: (rotated @ rest[name][0].T, np.zeros_like(wrist), rest[name][1])}, grip_intent > 0)
         rotated = _limit_hand(sol, side, rotated, local_fwd, wrist_axes, segment, fps)
         surface = {name: (rotated @ rest[name][0].T, np.zeros_like(wrist), rest[name][1])}
-        # Curl the digits toward the same palm plane. Fitting the base of each
-        # digit independently to the sphere can drive a thumb through the
-        # index finger or fold neighbouring fingers across each other.
-        # Keep the natural abduction of the thumb and soften the wrap on release.
-        amount = contact * (1 - 0.65 * extend)
-        for finger, splay in (("thumb", 0.0), ("index", 0.04), ("middle", 0.0), ("ring", -0.025), ("pinky", -0.055)):
-            p_delta, origin, p_rest = surface[name]
-            for joint in range(1, 4):
-                b = bones[f"{finger}_{joint:02d}_{side}"]
-                basis, rest_h = np.asarray(b.matrix_local)[:3, :3], np.asarray(b.head_local)
-                # The tangent turns by arc length / radius. At the knuckle
-                # the first phalanx follows the tangent at its midpoint.
-                wrap = float(b.length) / (radius + 0.012) * (0.5 if joint == 1 else 1.)
-                if finger == "thumb":
-                    # Open the web of the thumb so the pads can reach
-                    # the ball before the tip of the thumb stops the grip.
-                    wrap *= -0.72
-                hinge = _nrm(np.cross(basis[:, 1], palm))
-                rotvec = amount[:, None] * wrap * (basis.T @ hinge)
-                if joint == 1 and splay:
-                    rotvec += (splay * contact)[:, None] * (basis.T @ _nrm(np.cross(basis[:, 1], across)))
-                r = Rotation.from_rotvec(rotvec)
-                origin = origin + p_delta @ (rest_h - p_rest)
-                p_delta, p_rest = p_delta @ basis @ r.as_matrix() @ basis.T, rest_h
-                surface[b.name] = (p_delta, origin, p_rest)
-                arm.pose.bones[b.name].rotation_mode = "QUATERNION"
-                q = r.as_quat(scalar_first=True)
-                for i in range(4):
-                    curves[(f'pose.bones["{b.name}"].rotation_quaternion', i)] = q[:, i]
+        _pose_fingers(arm, side, palm, across, radius, wrap, extend, curves, surface)
         sol[name] = _limit_hand(sol, side, _fit_to_ball(rotated, wrist, ball, radius, hand_mesh, surface, grip_intent > 0), local_fwd, wrist_axes, segment, fps), wrist, hand
     for side, (local_fwd, wrist_axes, contact) in hand_axes.items():
         name, fore = "hand_" + side, "lowerarm_" + side
@@ -867,7 +916,7 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
         up = _nrm(joints[:, J["head"]] - joints[:, J["neck"]])
         facing = _nrm(np.cross(joints[:, J["l_ear"]] - joints[:, J["r_ear"]], up))
         head = sol["head"][1] + height * (0.016 * up + 0.012 * facing)
-        _finish_arms(sol, rest, bones, curves, hand_mesh, hand_axes, ball, radius, grip, blocks, head, segment, fps, height)
+        _finish_arms(sol, rest, bones, curves, hand_mesh, hand_axes, ball, radius, grip, blocks, head, segment, fps, height, loading)
         torso = _nrm(joints[:, J["neck"]] - joints[:, J["chest"]])
         front = _frame(torso, sol["upperarm_l"][1] - sol["upperarm_r"][1])[:, :, 2]
         skull = sol["head"][1] + height * (.016 * torso + .012 * front)
@@ -1454,7 +1503,7 @@ def _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *,
     return changed
 
 
-def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, blocks, head, segment, fps, height):
+def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, blocks, head, segment, fps, height, loading):
     """Reconcile final finger surfaces and arm motion, including either side of a grip."""
     valid = segment[:-1] == segment[1:]
     opposed = _paired_reach(sol, rest, bones, curves, hand_axes, ball, radius, held, blocks, valid, fps, height)
@@ -1464,6 +1513,17 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
         rotation, wrist, _ = sol["hand_" + side]
         rotation = rotation.copy()
         shoulder, elbow = sol["upperarm_" + side][1:]
+        if loading[side].any():
+            # Tilt a cupped shooting hand as a unit around the ball,
+            # maintaining its tangent and every fingertip distance.
+            normal = rotation @ palm
+            along = _nrm(np.cross(normal, [0., 0., 1.]))
+            angle = np.clip(.65-np.arcsin(np.clip(normal[:, 2], -1., 1.)), 0., .72)
+            turn = _axis_rotation(along, loading[side] * held[side] * angle)
+            target = ball + np.einsum("tij,tj->ti", turn, wrist-ball)
+            elbow, wrist = _grip_ik(shoulder, elbow, wrist, target)
+            rotation = turn @ rotation
+            _place_arm(sol, side, elbow, wrist, rotation)
         free = ~(held[side] | blocks[side])
         mobility = np.where(free, 1., 0.08)
         _prepare_palm(rotation, shoulder, elbow, wrist, hand_axes[side], side, ball, radius, free)
@@ -1540,18 +1600,20 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
         for side, (rotation, wrist, skin, mobility, forward, palm) in hands.items():
             toward = _nrm(ball - wrist - .07 * forward)
             angle = np.arccos(np.clip(np.sum(toward * palm, 1), -1., 1.))
-            bad = held[side] & (angle > np.radians(57.))
+            bad = held[side] & (angle > np.radians(48.))
             shoulder, elbow = sol["upperarm_"+side][1:]
             wrist0 = sol["hand_"+side][1]
             el, wr = _grip_ik(shoulder, elbow, wrist0, wrist)
             el = _clear_arm_bend(sol, shoulder, el, wr, head, height, valid, fps, side, forward)
             arm = _nrm(wr-el)
             local = np.einsum("tji,tj->ti", rotation, arm)
-            fast = valid & (np.sum(local[1:] * local[:-1], 1) < .56)
+            # Leave travel for axial roll as the elbow comes round a
+            # gather. A forearm swivel alone cannot absorb a large bend.
+            fast = valid & (np.sum(local[1:] * local[:-1], 1) < np.cos(np.radians(44.)))
             if not bad.any() and not fast.any():
                 continue
             changed = True
-            correction = _axis_rotation(_nrm(np.cross(palm[bad], toward[bad])), angle[bad] - np.radians(42.))
+            correction = _axis_rotation(_nrm(np.cross(palm[bad], toward[bad])), angle[bad] - np.radians(36.))
             old = rotation.copy()
             rotation[bad] = correction @ rotation[bad]
             if fast.any():
@@ -1560,7 +1622,7 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
                 i = np.flatnonzero(fast)
                 delta = np.zeros_like(arm)
                 change = Rotation.from_matrix(_swing(local[i], local[i+1])).as_rotvec()
-                scale = 1 - np.radians(48) / np.linalg.norm(change, axis=1)
+                scale = 1 - np.radians(38) / np.linalg.norm(change, axis=1)
                 change *= (scale / (mobility[i]+mobility[i+1]))[:, None]
                 delta[i] -= change
                 delta[i+1] += change
@@ -1712,6 +1774,17 @@ def _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, rad
                 block = blocks[side][close]
                 adjust = radius + np.where(block, 0., margin) - dist
                 wrist[close] += ray * np.where(grip | block, adjust, np.maximum(0., adjust))[:, None]
+                # Clearing one pad can expose another inside the sphere.
+                # Recheck the moved skin before applying the reach shell
+                # and opposite-hand plane, especially on a fast bounce.
+                inside = close[adjust > .001]
+                for _ in range(4):
+                    if not len(inside):
+                        break
+                    ray, dist = _closest_skin(skin[inside], wrist[inside]-ball[inside])
+                    depth = radius + np.where(blocks[side][inside], 0., .0015) - dist
+                    wrist[inside] += ray * np.maximum(0., depth)[:, None]
+                    inside = inside[depth > .0001]
             shoulder, span, minimum_reach = reach[side]
             offset = wrist - shoulder
             d = np.linalg.norm(offset, axis=1)
