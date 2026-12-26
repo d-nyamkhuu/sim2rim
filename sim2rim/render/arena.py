@@ -17,7 +17,7 @@ from sim2rim.render.bl_dsl import (
     tag_far_bg,
 )
 from sim2rim.render.context import bench_colors
-from sim2rim.render.seating import Sightlines, Tier, lower_bowl_profile, occupancy
+from sim2rim.render.seating import ARENA_ROW_DEPTH, Sightlines, Tier, lower_bowl_profile, occupancy
 from sim2rim.render.spectators import CrowdController, crowd_material, load_protos, spawn
 
 _Z = np.array([0.0, 0.0, 1.0])
@@ -236,9 +236,9 @@ def build_arena(ctx, col) -> None:
     fill = float(np.clip(env.get("crowd_fill", rng.uniform(0.55, 0.97)), 0, 1))
 
     d_side, d_base, gap = 4.2, 5.0, 1.6
-    lo_rows, lo_depth = int(rng.integers(13, 18)), 0.90
+    lo_rows, lo_depth = int(rng.integers(13, 18)), ARENA_ROW_DEPTH
     z0, front_apron, lo_rise = lower_bowl_profile(cp, W, lo_depth)
-    up_rows, up_depth, up_rise = int(rng.integers(9, 14)), 0.90, 0.48
+    up_rows, up_depth, up_rise = int(rng.integers(9, 14)), ARENA_ROW_DEPTH, 0.48
     lo_d = lo_rows * lo_depth + front_apron
     Lw = max(L + d_base + lo_d + gap + up_rows * up_depth + 1.0, float(np.abs(cp[:, 0]).max()) + 4.0)
     Ww = max(W + d_side + lo_d + gap + up_rows * up_depth + 1.0, float(np.abs(cp[:, 1]).max()) + 4.0)
@@ -315,7 +315,9 @@ def build_arena(ctx, col) -> None:
                 uv = [((np.dot(co, sight.u) + half) / (2 * half), co[2] / hb) for co in v]
                 tag_far_bg(mesh_object(f"board_{nm}", v, f, uv, m_board, col, smooth=False))
 
-    n_crowd += courtside(col, env, c, protos, rng, cp, team_cols, crowd)
+    # Keep benches and foreground occluders stable when bowl capacity changes.
+    floor_rng = np.random.default_rng(cfg.get("seed", 0) * 7919 + 18)
+    n_crowd += courtside(col, env, c, protos, floor_rng, cp, team_cols, crowd)
     scoreboard(ctx, col, Hw)
     ctx.log("arena: spectators", n_crowd, "fill", round(fill, 2), "skip", sorted(skip))
 

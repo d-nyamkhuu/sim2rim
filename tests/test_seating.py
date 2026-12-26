@@ -4,7 +4,7 @@ from importlib.util import find_spec
 
 import numpy as np
 
-from sim2rim.render.seating import Sightlines, Tier, lower_bowl_profile, occupancy
+from sim2rim.render.seating import ARENA_ROW_DEPTH, Sightlines, Tier, lower_bowl_profile, occupancy
 
 L, W = 14.3256, 7.62
 # Broadcast + baseline from the seed 13 arena, with a wide and floor camera.
@@ -14,7 +14,7 @@ RIG = np.array([[1.066, -25.73, 7.177], [18.464, 2.698, 0.861], [0, -24, 15], [8
 def lower(nm, cameras=RIG):
     side = nm in ("near", "far")
     return Tier(nm, Sightlines(nm, L, W, cameras), L + 5 if side else W + 4.2, 4.2 if side else 5,
-                0.46, 15, 0.9, 0.34, apron=0.98)
+                0.46, 15, ARENA_ROW_DEPTH, 0.38, apron=0.98)
 
 
 class SeatingTests(unittest.TestCase):
@@ -28,6 +28,10 @@ class SeatingTests(unittest.TestCase):
                 fwd = np.stack([np.cos(yaw), np.sin(yaw), np.zeros_like(yaw)], axis=1)
                 np.testing.assert_allclose(fwd @ st.sight.v, -1)
                 self.assertGreater(np.min(abs(s[:, None] - st.aisles)), 0.85)
+                seat_depth = (positions - st.sight.o) @ st.sight.v
+                tread_front = st.d0 + rows * st.depth
+                self.assertGreater((seat_depth - tread_front).min(), 0.70)
+                self.assertGreater((tread_front + st.depth - seat_depth).min(), 0.28)
                 for row in np.unique(rows):
                     self.assertGreaterEqual(np.diff(s[rows == row]).min(), 0.599)
                 # A partial camera rig must never depend on its view order.
@@ -61,10 +65,10 @@ class SeatingTests(unittest.TestCase):
 
     def test_low_broadcast_rake_and_empty_bleachers(self):
         cp = np.array([[0, -W - 20, 6.]])
-        z0, apron, rise = lower_bowl_profile(cp, W, 0.9)
+        z0, apron, rise = lower_bowl_profile(cp, W, ARENA_ROW_DEPTH)
         sight = Sightlines("near", L, W, cp)
         for rig in (sight, Sightlines("near", L, W, [])):
-            st = Tier("near", rig, L + 5, 4.2, z0, 16, 0.9, rise, apron=apron)
+            st = Tier("near", rig, L + 5, 4.2, z0, 16, ARENA_ROW_DEPTH, rise, apron=apron)
             self.assertEqual(len(st.positions()[0]), len(st.positions(head=0.9)[0]))
             self.assertGreater(len(st.positions()[0]), 1000)
         bench = Tier("near", sight, L, 3, 0.1, 1, 0.78, 0.445, seats=False)

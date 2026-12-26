@@ -5,6 +5,11 @@ import math
 
 import numpy as np
 
+# A scaled seated spectator can extend 0.70 m forward of the hip. Keep
+# the shoes on the tread and clear of the preceding row's chair backs.
+ARENA_ROW_DEPTH = 1.04
+SEAT_FROM_REAR = 0.32
+
 
 def stand_frame(nm: str, L: float, W: float):
     """Origin on court edge, u along the stand, v away from the court."""
@@ -71,13 +76,14 @@ def lower_bowl_profile(cameras, width, depth):
     """Keep the rake below low sideline cameras, with a shared profile at the corners."""
     setback = abs(cameras[:, 1]) - width
     above_floor = setback > 4.2
-    slope = np.min(cameras[above_floor, 2] / setback[above_floor], initial=0.34 / depth)
+    slope = np.min(cameras[above_floor, 2] / setback[above_floor], initial=0.38)
     # Very low handheld/phone views still need a local opening.
     slope = max(0.30, slope)
-    rise = slope * depth
+    rise = min(0.38, slope * depth)
     z0 = min(0.46, 1.6 * slope - 0.14)
-    # First head is 0.2 m behind the apron, with 8 cm sightline allowance.
-    apron = max(0.98, (z0 + 1.59) / slope - 4.4)
+    # The first head is 32 cm from the back of its tread. Allow for the
+    # forward silhouette (38 cm) and 8 cm of sightline clearance.
+    apron = max(0.98, (z0 + 1.59) / slope - (4.2 + depth - SEAT_FROM_REAR - 0.38))
     return z0, apron, rise
 
 
@@ -116,7 +122,7 @@ class Tier:
         rows = []
         for i in range(self.rows - int(not self.seats)):
             s = self.s[abs(self.s) <= self.half_span(i) - 0.40]
-            d = self.d0 + (i + 1) * self.depth + (-0.32 if self.seats else 0.12)
+            d = self.d0 + (i + 1) * self.depth + (-SEAT_FROM_REAR if self.seats else 0.12)
             z = self.z0 + i * self.riser
             # The cut through the tread can be wider than the one at the
             # seat. Require the pedestal (or the next wooden bench) to remain.
