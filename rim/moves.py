@@ -2,6 +2,7 @@
 import numpy as np
 
 from .routes import right, unit
+from .timeline import HZ
 from .staging import formation, route
 
 EVENTS = ("hesitation", "crossover", "backdoor_cut", "pass:skip", "double_team", "switch", "roll")
@@ -9,6 +10,7 @@ EVENTS = ("hesitation", "crossover", "backdoor_cut", "pass:skip", "double_team",
 
 def _exchange(g, one, two):
     marks = g.floor.marks
+    g.floor.next_switch_tick = g.t+round(.75*HZ)
     a, b = one//2, two//2
     marks[[a, b]] = marks[[b, a]]
     g.event("switch", actor=one, other=two, target=int(2*marks[a]),
@@ -22,6 +24,7 @@ def _pindown(g, exchange):
     route(g, 8, 112, [7.4, 3.65], [10.1, 4.8])
     route(g, 2, 160, [5.65, 4.7], [4.5, .2])
     if exchange:
+        g.floor.next_switch_tick = 77
         route(g, 3, 77, [8.32, 3.86], [7.4, 4.7])
         route(g, 9, 77, [7., 2.64], [7.4, 4.7])
     g.hold(77)
@@ -69,6 +72,7 @@ def _post(g):
 def _roll(g):
     formation(g, p0=(5., 0.), p1=(6.1, .48), p8=(6.8, 1.55), p6=(7.7, -2.1),
               p2=(7., 5.), p3=(7.7, 4.1), p9=(7.94, 1.12))
+    g.floor.next_switch_tick = 92
     route(g, 8, 92, [6.05, 1.42], [5., 0.])
     g.hold(92)
     g.event("screen", actor=8, target=0, kind="pnr", pnr_coverage=g.floor.defense)

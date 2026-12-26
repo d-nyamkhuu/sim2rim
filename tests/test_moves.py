@@ -62,6 +62,14 @@ class MoveTests(unittest.TestCase):
                 self.assertLess(speed[tick-1, [0, 6]].max(), 13.)
         self.assertLess(speed[:, [0, 6]].max(), 20.)
 
+    def test_pick_does_not_switch_back_at_same_tick(self):
+        from rim.rules import simulate
+        r = simulate("pnr", duration=1.2, defense="switch", require_event="switch")
+        exchanges = [e for e in r.events if e["type"] == "switch"]
+        self.assertEqual(len(exchanges), 1)
+        self.assertEqual(exchanges[0]["target"], 8)
+        self.assertEqual(exchanges[0]["other_target"], 0)
+
     def test_backdoor_and_switch(self):
         g = self.move("backdoor_cut")
         e = next(e for e in g.events if e["type"] == "backdoor_cut")

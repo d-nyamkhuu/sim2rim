@@ -87,6 +87,7 @@ class Floor:
         self.phase = style.random(5)
         self.half = np.array([court.length, court.width])/2
         self.switches = []
+        self.next_switch_tick = 0
 
     def hoop(self, handler):
         return np.array(self.court.rim[:2])*(1-2*(handler%2))
@@ -97,7 +98,7 @@ class Floor:
         ball = now[handler]
         delayed = self.xy[np.maximum(0, t-self.delay), offense]
         predict = delayed + self.anticipation*self.velocity[offense]
-        if self.defense == "switch":
+        if self.defense == "switch" and t >= self.next_switch_tick:
             # Trade a pair of marks when a screen leaves both defenders closer
             # to the opposite player. Hysteresis avoids rapid assignment flips.
             costs = distance(now[defense, None], predict[None, self.marks])
@@ -105,8 +106,10 @@ class Floor:
             i, j = np.unravel_index(gain.argmax(), gain.shape)
             if gain[i, j] > 1.1 and max(costs[i, j], costs[j, i]) < 3.6:
                 self.marks[[i, j]] = self.marks[[j, i]]
+                self.next_switch_tick = t+round(.75*HZ)
                 self.switches.append(dict(type="switch", tick=t, actor=int(defense[i]),
-                                          other=int(defense[j])))
+                                          other=int(defense[j]), target=int(offense[self.marks[i]]),
+                                          other_target=int(offense[self.marks[j]])))
         marked = predict[self.marks]
         depth = distance(marked, hoop)
         gap = np.where(offense[self.marks] == handler, 1.1, 1.55)
