@@ -753,12 +753,26 @@ class Game:
         feet = np.empty((preview, 13, 2), bool)
         events = sorted([e for e in (*self.events, *floor.switches) if 0 <= e["tick"] < n],
                         key=lambda e: e["tick"])
-        self._pose(context, events, joints, feet)
+        # A stepback plant starts before the change of direction and
+        # ends in the shooting stance. Plan the complete move even if
+        # the visible clip ends during the entry, retreat or gather.
+        future = []
+        for turn in self.events:
+            if turn["type"] != "stepback" or turn["tick"] >= n+POSE_MARGIN:
+                continue
+            release = next((e for e in self.events if e["type"] == "release"
+                            and e["actor"] == turn["actor"] and e["tick"] > turn["tick"]), None)
+            if release is not None and release["tick"] >= n:
+                if turn["tick"] >= n:
+                    future.append(turn)
+                future.append(release)
+                context = min(len(self.owner), self.t+1, max(context, release["tick"]+HZ))
+        self._pose(context, events+future, joints, feet)
         candidate, changes = clear_dribbles(self, joints)
         joints, feet = joints[:n], feet[:n]
         if changes:
             events = [changes.get(id(event), event) for event in events]
-            candidate._pose(context, events, joints, feet)
+            candidate._pose(context, events+future, joints, feet)
         score = [0, 0]
         for event in events:
             if event["type"] == "score":

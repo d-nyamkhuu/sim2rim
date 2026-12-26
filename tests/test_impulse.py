@@ -158,6 +158,7 @@ class ImpulseTests(unittest.TestCase):
             with self.subTest(hand=hand):
                 shot = simulate(start="stepback_three", seed=1, hand=hand, duration=6., fps=HZ)
                 pivot = next(e["tick"] for e in shot["events"] if e["type"] == "stepback")
+                end = next(e["tick"] for e in shot["events"] if e["type"] == "takeoff")+1
                 frames = shot["frames"]
                 h = shot["people"][0]["height"]
                 p = np.stack([f["joints"][0] for f in frames])
@@ -171,9 +172,10 @@ class ImpulseTests(unittest.TestCase):
                 self.assertLess(split[1-front], -.18*h)
                 self.assertLess(hip[pivot, 2], .415*h)
                 self.assertTrue(support[pivot-9:pivot+20, front].all())
-                self.assertTrue(support[pivot:pivot+85].any(1).all())
+                self.assertTrue(support[pivot:end].any(1).all())
+                self.assertTrue(support[end-13:end].all())
                 for i, prefix in enumerate(("l_", "r_")):
-                    stance = support[:pivot+85, i]
+                    stance = support[:end, i]
                     self.assertLessEqual(np.count_nonzero(np.diff(stance)), 4)
                     drift = []
                     for name in ("heel", "toe"):
@@ -211,3 +213,32 @@ class ImpulseTests(unittest.TestCase):
                          shots=((123, "layup", 1),))
             self.assertTrue(pose.feet[160:190].any(axis=1).all())
             self.assertLess(pose.stretch[160:190].max(), .001)
+
+    def test_short_retreat_reserves_a_final_stance_and_rejects_an_incomplete_plant(self):
+        pivot = 49
+        self.root[:, 0] = np.interp(self.t, [0, pivot, 134], [-.39, 0., -.50*self.rig.height])
+        for push in (121, 157):
+            jump = np.maximum(0., 4.905*(self.t-push)*(push+60-self.t)/HZ**2)
+            gait = steps(self.rig, self.root, self.facing, self.left, jump, .3, 1.,
+                         False, None, 1, shots=((push+23, "three", 1),), reversals=(pivot,))
+            if push == 121:
+                self.assertFalse(gait.reversal.any())
+            else:
+                self.assertTrue(gait.feet[push-12:push+1].all())
+                self.assertEqual(gait.reversal[pivot], 1.)
+
+    def test_partial_stepback_preserves_plant_without_exporting_future_shot(self):
+        from sim2rim.bridge import simulate
+
+        def clip(duration):
+            return simulate(start="stepback_three", seed=1, hand="right", duration=duration, fps=HZ)
+
+        complete = clip(3.)
+        for duration in (.4, 1.2):
+            partial = clip(duration)
+            self.assertFalse(any(e["type"] == "shot" for e in partial["events"]))
+            for short, full in zip(partial["frames"], complete["frames"]):
+                np.testing.assert_array_equal(short["foot_contact"][0], full["foot_contact"][0])
+                for name in ("l_ankle", "r_ankle"):
+                    np.testing.assert_allclose(short["joints"][0, J[name]],
+                                               full["joints"][0, J[name]], atol=1.e-6)

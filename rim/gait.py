@@ -156,7 +156,9 @@ def _stepback(feet, root, forward, jump, hand, height, pivot, anchors):
     Fix each contact in the court frame. The trunk opens obliquely on
     entry, so the line of travel gives a more stable axis than yaw.
     """
-    approach = root[pivot]-root[max(0, pivot-31)]
+    if not 34 <= pivot < len(root) or jump[pivot-34:pivot].any():
+        return False
+    approach = root[pivot]-root[pivot-31]
     axis = unit(approach, forward[pivot])
     left = np.cross([0., 0., 1.], axis)
     front, rear = 1-hand, hand
@@ -164,12 +166,14 @@ def _stepback(feet, root, forward, jump, hand, height, pivot, anchors):
     # varies with the arc and approach. The retiring foot catches the
     # body, then the front foot steps into the final shooting stance.
     launch = np.flatnonzero(jump[pivot:] > 0)
-    end = pivot+launch[0] if len(launch) else min(len(root), pivot+109)
-    if end-pivot < 73 or pivot < 34 or jump[pivot-34:pivot].any():
-        return
+    if not len(launch) or launch[0] < 81:
+        return False
+    end = pivot+launch[0]
     travel = (root[pivot]-root[pivot:end]) @ axis
     receive = pivot+int(np.searchsorted(np.maximum.accumulate(travel), .58*height))
-    receive = min(end-25, max(receive, pivot+45))
+    # Allow 23 ticks for the rear step and at least 13 more to
+    # settle on both feet before initiating the vertical push.
+    receive = min(end-36, max(receive, pivot+45))
     reach = pivot-34
     plant = pivot-12
     catch = pivot+19
@@ -186,6 +190,7 @@ def _stepback(feet, root, forward, jump, hand, height, pivot, anchors):
 
     pin(front, pivot, .134, .10, True)
     pin(rear, pivot, -.23, .096)
+    return True
 
 
 def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws, anchors):
@@ -591,7 +596,8 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     if feet is None:
         feet = scheduled
         for pivot in reversals:
-            _stepback(feet, root, forward, jump, int(side > 0), rig.height, pivot, anchors)
+            if not _stepback(feet, root, forward, jump, int(side > 0), rig.height, pivot, anchors):
+                continue
             dt = np.arange(len(jump))-pivot
             reversal = np.maximum(reversal, smooth((dt+32)/28)*smooth((82-dt)/75))
         for tick, hand in throws:
