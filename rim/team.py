@@ -162,12 +162,15 @@ class Floor:
             side = right(ahead)
             if self.closeout is None or self.closeout[:2] != (handler, guard):
                 self.closeout = (handler, guard, np.copysign(1., (now[guard]-now[handler]) @ side))
-            lateral = self.closeout[2]*(CONTEST_GAP+.16)
+            lateral = self.closeout[2]*(CONTEST_GAP+.32)
             targets[guard] = now[handler] + .82*ahead + lateral*side + drive/3.35
         else:
-            # Shorten the last two steps to avoid flying past a pull-up.
             away = unit(now[guard]-now[handler])
-            targets[guard] += .34*away - .1*self.velocity[guard]
+            # Drive through open space and brake only on the last
+            # approach. A skip-pass receiver can otherwise shoot before
+            # the marker has even started to close the gap.
+            brake = np.clip((1.7-gap.min())/.35, 0., 1.)
+            targets[guard] += (.51*brake-.17)*away - .1*brake*self.velocity[guard]
 
     def _help(self, targets, handler, defense, hoop):
         """Pull one weak-side low defender into a penetrating drive."""

@@ -4,7 +4,7 @@ import numpy as np
 
 from rim import signature, staging
 from rim.game import Game
-from rim.timeline import HZ
+from rim.timeline import HZ, J
 
 
 def finish(start, outcome=None, seed=1, hand="right"):
@@ -108,3 +108,12 @@ class DriveTests(unittest.TestCase):
         self.assertGreater(np.linalg.norm(path[-1]-path[0]), 1.5)
         self.assertLess(speed.max(), 3.8)
         self.assertLess(max(speed[0], speed[-1]), .2)
+
+    def test_release_arm_drops_clear_of_the_contesting_defender(self):
+        game = finish("halfcourt", "make_layup", 13)
+        game.preroll = round(.6*HZ)
+        game.end = tick(game, "land")+25
+        pose = game.replay().joints[tick(game, "takeoff"):]
+        hands = pose[:, 0, [J["l_hand"], J["r_hand"]]]
+        head = pose[:, 1, J["head"]]
+        self.assertGreater(np.linalg.norm(hands-head[:, None], axis=-1).min(), .20)
