@@ -13,8 +13,13 @@ class WorldTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.replay = plan(request())
-        cls.options = dict(fps=2, width=320, height=180, masks=True,
-                           distortion=(-.2, .04, .002, -.001, .01))
+        cls.options = {
+            "fps": 2,
+            "width": 320,
+            "height": 180,
+            "masks": True,
+            "distortion": (-0.2, 0.04, 0.002, -0.001, 0.01),
+        }
         cls.master = annotate(cls.replay, "side", **cls.options)["side"]
 
     def test_common_world(self):
@@ -31,19 +36,19 @@ class WorldTests(unittest.TestCase):
                 self.assertEqual(player["xyz"], peer["xyz"])
                 self.assertNotEqual(player["xyz"], player["simulation_xyz"])
                 self.assertNotEqual(player["keypoints"], peer["keypoints"])
-                x, y, w, h = player["bbox"]
-                self.assertGreater(w*h, 0)
-                self.assertLess(y+h, self.master["height"])
+                _x, y, w, h = player["bbox"]
+                self.assertGreater(w * h, 0)
+                self.assertLess(y + h, self.master["height"])
 
     def test_reject_corruption(self):
         for change in (
             lambda f: f["players"][0].update(id=1),
             lambda f: f["ball"]["mask"]["counts"].append(1),
-            lambda f: f["ball"].update(bbox=[0]*4),
-            lambda f: f["ball"]["keypoints"][0].__setitem__(0, 9.e9),
+            lambda f: f["ball"].update(bbox=[0] * 4),
+            lambda f: f["ball"]["keypoints"][0].__setitem__(0, 9.0e9),
             lambda f: f["players"][0]["keypoints"][2].__setitem__(2, -1),
-            lambda f: f["camera"].update(distortion=[0.]*5),
-            lambda f: f["camera"]["R"][0].__setitem__(1, 2.),
+            lambda f: f["camera"].update(distortion=[0.0] * 5),
+            lambda f: f["camera"]["R"][0].__setitem__(1, 2.0),
             lambda f: f["court"].clear(),
         ):
             master = copy.deepcopy(self.master)

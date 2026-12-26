@@ -1,6 +1,8 @@
 """Pixel-centre software rasterization for instance masks and visibility."""
 
 from functools import lru_cache
+from itertools import pairwise
+
 import numpy as np
 
 from .camera import Camera
@@ -9,25 +11,28 @@ from .physics import RADIUS
 
 def triangulate(faces):
     """Fan triangulate skin quads and convex cap polygons."""
-    return np.array([(face[0], v, w) for face in faces
-                     for v, w in zip(face[1:], face[2:])], dtype=np.int32)
+    return np.array(
+        [(face[0], v, w) for face in faces for v, w in pairwise(face[1:])], dtype=np.int32
+    )
 
 
 @lru_cache(maxsize=1)
 def ball_mesh():
     rings, segments = 24, 40
-    theta, phi = np.meshgrid(np.arange(segments) * 2*np.pi/segments,
-                             np.linspace(0., np.pi, rings + 1))
-    vertices = RADIUS * np.stack((np.sin(phi)*np.cos(theta), np.sin(phi)*np.sin(theta),
-                                 np.cos(phi)), axis=-1).reshape(-1, 3)
+    theta, phi = np.meshgrid(
+        np.arange(segments) * 2 * np.pi / segments, np.linspace(0.0, np.pi, rings + 1)
+    )
+    vertices = RADIUS * np.stack(
+        (np.sin(phi) * np.cos(theta), np.sin(phi) * np.sin(theta), np.cos(phi)), axis=-1
+    ).reshape(-1, 3)
     quads = []
     for i in range(rings * segments):
-        j = i+1 if (i+1) % segments else i+1-segments
-        quads.append((i, j, j+segments, i+segments))
+        j = i + 1 if (i + 1) % segments else i + 1 - segments
+        quads.append((i, j, j + segments, i + segments))
     return vertices, triangulate(quads)
 
 
-def _clip(vertices, faces, depths, near=.1):
+def _clip(vertices, faces, depths, near=0.1):
     """Clip only triangles crossing the sensor's near plane."""
     outside = (depths < near)[faces]
     if not outside.any():
@@ -63,7 +68,7 @@ class Raster:
         """Project, cull and rasterize both sides. Earlier instances win ties."""
         camera = self.camera
         depth = (vertices - camera.eye) @ camera.rotation[2]
-        if depth.max() < .1:
+        if depth.max() < 0.1:
             return
         vertices, faces = _clip(vertices, faces, depth)
         uv, depth = camera.project(vertices)
@@ -72,30 +77,30 @@ class Raster:
         triangles = uv[faces]
         # Enumerate each clipped triangle's bounding rectangle at pixel centres.
         bounds = [camera.width, camera.height]
-        lo = np.ceil(triangles.min(1) - .5).clip(0, bounds).astype(int)
-        hi = np.floor(triangles.max(1) + .5).clip(0, bounds).astype(int)
-        sizes = (hi-lo).clip(min=0)
+        lo = np.ceil(triangles.min(1) - 0.5).clip(0, bounds).astype(int)
+        hi = np.floor(triangles.max(1) + 0.5).clip(0, bounds).astype(int)
+        sizes = (hi - lo).clip(min=0)
         area = sizes.prod(1)
         ends = np.cumsum(area)
         # Limit scratch space even for large or nearly edge-on surfaces.
         for start in range(0, ends[-1], 100_000):
-            flat = np.arange(start, min(ends[-1], start+100_000))
+            flat = np.arange(start, min(ends[-1], start + 100_000))
             which = np.searchsorted(ends, flat, side="right")
             offset = flat - (ends[which] - area[which])
             y, x = np.divmod(offset, sizes[which, 0])
             x += lo[which, 0]
             y += lo[which, 1]
             ax, ay, bx, by, cx, cy = triangles[which].reshape(-1, 6).T
-            den = (by-cy)*(ax-cx) + (cx-bx)*(ay-cy)
-            reciprocal = np.divide(1., den, out=np.zeros_like(den), where=abs(den) > 1e-10)
-            dx, dy = x+.5-cx, y+.5-cy
-            a = ((by-cy)*dx + (cx-bx)*dy) * reciprocal
-            b = ((cy-ay)*dx + (ax-cx)*dy) * reciprocal
-            c = 1-a-b
+            den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            reciprocal = np.divide(1.0, den, out=np.zeros_like(den), where=abs(den) > 1e-10)
+            dx, dy = x + 0.5 - cx, y + 0.5 - cy
+            a = ((by - cy) * dx + (cx - bx) * dy) * reciprocal
+            b = ((cy - ay) * dx + (ax - cx) * dy) * reciprocal
+            c = 1 - a - b
             hit = (reciprocal != 0) & (a >= -1e-8) & (b >= -1e-8) & (c >= -1e-8)
             x, y = x[hit], y[hit]
             za, zb, zc = depth[faces[which[hit]]].T
-            z = 1 / (a[hit]/za + b[hit]/zb + c[hit]/zc)
+            z = 1 / (a[hit] / za + b[hit] / zb + c[hit] / zc)
             closer = z < self.depth[y, x]
             self.ids[y[closer], x[closer]] = index
             np.minimum.at(self.depth, (y, x), z)
@@ -103,13 +108,15 @@ class Raster:
     def keypoints(self, xyz, index, tolerance):
         """Visibility is 0 outside the frame, 1 occluded, 2 visible."""
         uv, z = self.camera.project(xyz)
-        within = (z >= .1) & (uv >= 0).all(1) & (uv < [self.camera.width, self.camera.height]).all(1)
+        within = (
+            (z >= 0.1) & (uv >= 0).all(1) & (uv < [self.camera.width, self.camera.height]).all(1)
+        )
         v = np.zeros(len(z), dtype=int)
         x, y = uv[within].astype(int).T
         near = self.depth[y, x]
         allowance = np.broadcast_to(tolerance, z.shape)[within]
         own = self.ids[y, x] == index
-        visible = z[within] <= near + np.where(own, allowance, .002)
+        visible = z[within] <= near + np.where(own, allowance, 0.002)
         v[within] = 1 + visible
         return [[float(u), float(w), int(k)] for (u, w), k in zip(uv, v)]
 
@@ -119,7 +126,12 @@ class Raster:
         ys = np.flatnonzero(mask.any(1))
         result = {"bbox": [0, 0, 0, 0]}
         if xs.size:
-            result["bbox"] = [int(xs[0]), int(ys[0]), int(xs[-1]+1-xs[0]), int(ys[-1]+1-ys[0])]
+            result["bbox"] = [
+                int(xs[0]),
+                int(ys[0]),
+                int(xs[-1] + 1 - xs[0]),
+                int(ys[-1] + 1 - ys[0]),
+            ]
         if masks:
             pixels = mask.ravel(order="F")
             flips = np.flatnonzero(pixels[1:] != pixels[:-1]) + 1

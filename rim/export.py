@@ -11,14 +11,59 @@ from tempfile import TemporaryDirectory
 from .timeline import HZ, J
 from .world import validate
 
-FORMATS = ("coco", "yolo", "pose", "mot", "tracknet", "court", "events",
-           "actions", "play_by_play", "masks", "crops")
-_POSE = ("nose", "l_eye", "r_eye", "l_ear", "r_ear", "l_shoulder", "r_shoulder",
-         "l_elbow", "r_elbow", "l_wrist", "r_wrist", "l_hip", "r_hip", "l_knee",
-         "r_knee", "l_ankle", "r_ankle")
-_BONES = [(16, 14), (14, 12), (17, 15), (15, 13), (12, 13), (6, 12),
-          (7, 13), (6, 7), (6, 8), (7, 9), (8, 10), (9, 11), (2, 3),
-          (1, 2), (1, 3), (2, 4), (3, 5), (4, 6), (5, 7)]
+FORMATS = (
+    "coco",
+    "yolo",
+    "pose",
+    "mot",
+    "tracknet",
+    "court",
+    "events",
+    "actions",
+    "play_by_play",
+    "masks",
+    "crops",
+)
+_POSE = (
+    "nose",
+    "l_eye",
+    "r_eye",
+    "l_ear",
+    "r_ear",
+    "l_shoulder",
+    "r_shoulder",
+    "l_elbow",
+    "r_elbow",
+    "l_wrist",
+    "r_wrist",
+    "l_hip",
+    "r_hip",
+    "l_knee",
+    "r_knee",
+    "l_ankle",
+    "r_ankle",
+)
+_BONES = [
+    (16, 14),
+    (14, 12),
+    (17, 15),
+    (15, 13),
+    (12, 13),
+    (6, 12),
+    (7, 13),
+    (6, 7),
+    (6, 8),
+    (7, 9),
+    (8, 10),
+    (9, 11),
+    (2, 3),
+    (1, 2),
+    (1, 3),
+    (2, 4),
+    (3, 5),
+    (4, 6),
+    (5, 7),
+]
 
 
 def _text(path, text):
@@ -42,60 +87,87 @@ def _objects(frame):
 def _pose(record):
     for joint in _POSE:
         x, y, v = record["keypoints"][J[joint]]
-        yield (x, y, v) if v else (0., 0., 0)
+        yield (x, y, v) if v else (0.0, 0.0, 0)
 
 
 def _coco(master, root):
-    categories = [dict(id=1, name="person", keypoints=[k.replace("l_", "left_").replace(
-        "r_", "right_") for k in _POSE], skeleton=_BONES),
-                  dict(id=2, name="basketball")]
+    categories = [
+        {
+            "id": 1,
+            "name": "person",
+            "keypoints": [k.replace("l_", "left_").replace("r_", "right_") for k in _POSE],
+            "skeleton": _BONES,
+        },
+        {"id": 2, "name": "basketball"},
+    ]
     images, annotations = [], []
     for n, frame in enumerate(master["frames"], 1):
-        images.append(dict(id=n, file_name=f"images/{n:06d}.png", width=master["width"],
-                           height=master["height"]))
+        images.append(
+            {
+                "id": n,
+                "file_name": f"images/{n:06d}.png",
+                "width": master["width"],
+                "height": master["height"],
+            }
+        )
         for cls, track, obj in _objects(frame):
             _, _, w, h = obj["bbox"]
-            row = dict(id=len(annotations)+1, image_id=n, category_id=cls+1, track_id=track,
-                       bbox=obj["bbox"], area=w*h, iscrowd=0)
+            row = {
+                "id": len(annotations) + 1,
+                "image_id": n,
+                "category_id": cls + 1,
+                "track_id": track,
+                "bbox": obj["bbox"],
+                "area": w * h,
+                "iscrowd": 0,
+            }
             if "mask" in obj:
                 row.update(segmentation=obj["mask"], area=sum(obj["mask"]["counts"][1::2]))
             if cls == 0:
                 points = list(_pose(obj))
-                row.update(keypoints=[v for pt in points for v in pt],
-                           num_keypoints=sum(v > 0 for x, y, v in points))
+                row.update(
+                    keypoints=[v for pt in points for v in pt],
+                    num_keypoints=sum(v > 0 for x, y, v in points),
+                )
             annotations.append(row)
-    yield _json(root/"coco.json", dict(categories=categories, images=images, annotations=annotations))
+    yield _json(
+        root / "coco.json", {"categories": categories, "images": images, "annotations": annotations}
+    )
     people = [row for row in annotations if row["category_id"] == 1]
-    yield _json(root/"person_keypoints.json", dict(categories=categories[:1], images=images,
-                                                   annotations=people))
+    yield _json(
+        root / "person_keypoints.json",
+        {"categories": categories[:1], "images": images, "annotations": people},
+    )
 
 
 def _yolo(master, root, pose):
     width, height = master["width"], master["height"]
     if pose:
-        root = root/"pose"
-    label_dir = root/"labels"
+        root = root / "pose"
+    label_dir = root / "labels"
     config = "train: images\nval: images\nnames:\n  0: person\n"
     if pose:
-        config += ("kpt_shape: [17, 3]\n"
-                   "flip_idx: [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]\n")
+        config += (
+            "kpt_shape: [17, 3]\n"
+            "flip_idx: [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]\n"
+        )
     else:
         config += "  1: basketball\n"
-    yield _text(root/"data.yaml", config)
+    yield _text(root / "data.yaml", config)
     names = ["person"] if pose else ["person", "basketball"]
-    yield _text(label_dir/"classes.txt", "\n".join(names) + "\n")
+    yield _text(label_dir / "classes.txt", "\n".join(names) + "\n")
     for n, frame in enumerate(master["frames"], 1):
         rows = []
         for cls, _, obj in _objects(frame):
             if pose and cls:
                 continue
             x, y, w, h = obj["bbox"]
-            values = [cls, (x+w/2)/width, (y+h/2)/height, w/width, h/height]
+            values = [cls, (x + w / 2) / width, (y + h / 2) / height, w / width, h / height]
             if pose:
                 for u, v, visible in _pose(obj):
-                    values.extend([u/width, v/height, visible])
+                    values.extend([u / width, v / height, visible])
             rows.append(" ".join(str(v) for v in values) + "\n")
-        yield _text(label_dir/f"{n:06d}.txt", "".join(rows))
+        yield _text(label_dir / f"{n:06d}.txt", "".join(rows))
 
 
 def _mot(master, root):
@@ -105,16 +177,19 @@ def _mot(master, root):
             if cls == 0:
                 x, y, w, h = obj["bbox"]
                 # MOTChallenge uses one-based pixels and pedestrian class 1.
-                rows.append(f"{n},{track},{x+1},{y+1},{w},{h},1,1,1\n")
-    yield _text(root/"gt"/"gt.txt", "".join(rows))
-    yield _text(root/"seqinfo.ini", "[Sequence]\n"
-                f"name={master['view']}\nimDir=images\nframeRate={master['fps']}\n"
-                f"seqLength={len(master['frames'])}\nimWidth={master['width']}\n"
-                f"imHeight={master['height']}\nimExt=.png\n")
+                rows.append(f"{n},{track},{x + 1},{y + 1},{w},{h},1,1,1\n")
+    yield _text(root / "gt" / "gt.txt", "".join(rows))
+    yield _text(
+        root / "seqinfo.ini",
+        "[Sequence]\n"
+        f"name={master['view']}\nimDir=images\nframeRate={master['fps']}\n"
+        f"seqLength={len(master['frames'])}\nimWidth={master['width']}\n"
+        f"imHeight={master['height']}\nimExt=.png\n",
+    )
 
 
 def _tracknet(master, root):
-    path = root/"tracknet.csv"
+    path = root / "tracknet.csv"
     with path.open("w", newline="", encoding="utf-8") as output:
         rows = csv.writer(output)
         rows.writerow(["Frame", "Visibility", "X", "Y"])
@@ -126,9 +201,9 @@ def _tracknet(master, root):
 
 def _actions(master):
     """Intervals are half-open. Split supported actions at cuts and state changes."""
-    cuts = {math.ceil(t * master["fps"]/HZ) for t in master["meta"].get("cuts", [])}
+    cuts = {math.ceil(t * master["fps"] / HZ) for t in master["meta"].get("cuts", [])}
     active = {}
-    for n in range(len(master["frames"])+1):
+    for n in range(len(master["frames"]) + 1):
         now = set()
         if n < len(master["frames"]):
             frame = master["frames"][n]
@@ -142,7 +217,7 @@ def _actions(master):
                             now.add((actor, f"{side}_{name}"))
         for pair in sorted(active):
             if pair not in now or n in cuts:
-                yield dict(actor=pair[0], action=pair[1], start=active.pop(pair), stop=n)
+                yield {"actor": pair[0], "action": pair[1], "start": active.pop(pair), "stop": n}
         for pair in now:
             active.setdefault(pair, n)
 
@@ -154,7 +229,7 @@ def _play_by_play(master):
         event_name = event["type"].replace("_", " ")
         target = f" to {event['target']}" if "target" in event else ""
         points = f" ({event['points']} points)" if "points" in event else ""
-        yield f"{event['tick']/HZ:08.3f}  {role}  {event_name}{target}{points}\n"
+        yield f"{event['tick'] / HZ:08.3f}  {role}  {event_name}{target}{points}\n"
 
 
 def export(master, destination, formats=("coco",), *, video=None):
@@ -174,17 +249,18 @@ def export(master, destination, formats=("coco",), *, video=None):
         paths = _write(master, temp, formats, video)
         outputs = list(temp.iterdir())
         for path in outputs:
-            if (root/path.name).exists() or (root/path.name).is_symlink():
-                raise FileExistsError(f"Output already exists: {root/path.name}")
+            if (root / path.name).exists() or (root / path.name).is_symlink():
+                raise FileExistsError(f"Output already exists: {root / path.name}")
         for path in outputs:
-            path.rename(root/path.name)
-        return [root/path.relative_to(temp) for path in paths]
+            path.rename(root / path.name)
+        return [root / path.relative_to(temp) for path in paths]
 
 
 def _write(master, root, formats, video):
     paths = []
     if video is not None:
         from .images import extract
+
         paths.extend(extract(master, root, video, "crops" in formats))
     for fmt in formats:
         if fmt == "coco":
@@ -196,27 +272,46 @@ def _write(master, root, formats, video):
         elif fmt == "tracknet":
             paths.extend(_tracknet(master, root))
         elif fmt == "court":
-            paths.append(_json(root/"court.json", dict(
-                xyz=master["court"], frames=[dict(frame=f["frame"], camera=f["camera"],
-                                                   points=f["court"]) for f in master["frames"]])))
+            paths.append(
+                _json(
+                    root / "court.json",
+                    {
+                        "xyz": master["court"],
+                        "frames": [
+                            {"frame": f["frame"], "camera": f["camera"], "points": f["court"]}
+                            for f in master["frames"]
+                        ],
+                    },
+                )
+            )
         elif fmt == "events":
-            paths.append(_json(root/"events.json", master["events"]))
+            paths.append(_json(root / "events.json", master["events"]))
         elif fmt == "actions":
-            paths.append(_json(root/"actions.json", list(_actions(master))))
+            paths.append(_json(root / "actions.json", list(_actions(master))))
         elif fmt == "play_by_play":
-            paths.append(_text(root/"play_by_play.txt", "".join(_play_by_play(master))))
+            paths.append(_text(root / "play_by_play.txt", "".join(_play_by_play(master))))
         elif fmt == "masks":
-            paths.append(_json(root/"masks.json", [dict(frame=f["frame"],
-                players={str(p["id"]): p["mask"] for p in f["players"]},
-                ball=f["ball"]["mask"]) for f in master["frames"]]))
+            paths.append(
+                _json(
+                    root / "masks.json",
+                    [
+                        {
+                            "frame": f["frame"],
+                            "players": {str(p["id"]): p["mask"] for p in f["players"]},
+                            "ball": f["ball"]["mask"],
+                        }
+                        for f in master["frames"]
+                    ],
+                )
+            )
     if video is not None:
         for n in range(len(master["frames"])):
-            source = root/"images"/f"{n+1:06d}.png"
+            source = root / "images" / f"{n + 1:06d}.png"
             aliases = []
             if "pose" in formats:
-                aliases.append(root/"pose"/"images"/source.name)
+                aliases.append(root / "pose" / "images" / source.name)
             if "tracknet" in formats:
-                aliases.append(root/"tracknet"/f"{n}.png")
+                aliases.append(root / "tracknet" / f"{n}.png")
             for path in aliases:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 try:
