@@ -87,16 +87,22 @@ def _move(game, move, destination, side, exit_velocity):
         game.drive(destination, cycles=count)
         return
     length = int(max(98, np.linalg.norm(x-destination)*HZ/2.9))
-    t = np.arange(length+1)
+    plant = length//2
     middle = (x+destination)*.5
     if move == "stepback_three":
         middle = x + .39*f
+        # A cubic retreat starting and ending at rest peaks at 1.5
+        # times its mean speed. Reserve enough time for the push and
+        # brake, measuring from the actual forward plant.
+        retreat = np.linalg.norm(destination-middle)
+        length = plant + max(49, int(np.ceil(1.5*retreat*HZ/3.75)))
     else:
         middle += (.72 if move == "euro_step" else .49)*r
+    t = np.arange(length+1)
     # Leave the defender at the change of direction. Keep driving through
     # the cut and into the two-step gather on a running finish.
     cut = (destination-x)*HZ/length if move != "stepback_three" else np.zeros(2)
-    xy = curve(t, [(0, x, floor.velocity[actor]), (length//2, middle, cut),
+    xy = curve(t, [(0, x, floor.velocity[actor]), (plant, middle, cut),
                    (length, destination, exit_velocity)])
     yaw = np.full(len(t), np.arctan2(f[1], f[0]))
     if move == "behind_back_drive":
@@ -110,9 +116,9 @@ def _move(game, move, destination, side, exit_velocity):
     facing = np.column_stack((np.cos(yaw), np.sin(yaw)))
     _lock(game, actor, a, xy, facing)
     game.advance(a+length, destination, "drive")
-    game.event("move", actor, a+length//2, kind=move)
+    game.event("move", actor, a+plant, kind=move)
     if move == "stepback_three":
-        game.event("stepback", actor, a+length//2)
+        game.event("stepback", actor, a+plant)
     # Controlled bounces use the same impulses and floor as every other pass.
     primary = int(side > 0)
     count = max(1, round(length/57))

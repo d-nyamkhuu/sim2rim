@@ -98,3 +98,13 @@ class DriveTests(unittest.TestCase):
         game.contest(23, game.xy[0])
         self.assertFalse(game.events[-1]["airborne"])
         self.assertFalse(game.floor.jump[:, 1].any())
+
+    def test_stepback_reserves_time_for_the_plant_and_brake(self):
+        game = finish("stepback_three")
+        start = next(e["tick"] for e in game.events if e["type"] == "stepback")
+        end = tick(game, "gather")
+        path = game.floor.xy[start:end+1, 0]
+        speed = np.linalg.norm(np.diff(path, axis=0), axis=1)*HZ
+        self.assertGreater(np.linalg.norm(path[-1]-path[0]), 1.5)
+        self.assertLess(speed.max(), 3.8)
+        self.assertLess(max(speed[0], speed[-1]), .2)
