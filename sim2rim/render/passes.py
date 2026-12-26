@@ -20,6 +20,7 @@ from sim2rim.core.geom import srgb_to_linear
 from sim2rim.core.skeleton import J
 from sim2rim.world import WORLD_FILE, WorldTimeline, read_world_view
 from sim2rim.render.bl_dsl import get_verts, is_occluder_excluded, temp_scene_overrides
+from sim2rim.render.occlusion import surface_indices
 from sim2rim.render.card_alpha import ALPHA_CUT, face_alpha_coverage, polygon_uv_at, sample_alpha
 
 KP_TOL = np.full(len(J), 0.12)
@@ -496,7 +497,7 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
                     uv, z = project(Kf, Rf, tf, X, lenses[fi] if lenses is not None else None)
                     return uv, z, (z > 0.05) & (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
 
-                def record(key: str, P, n_samples: int, kps=None, tol=None):
+                def record(key: str, P, n_samples: int, kps=None, tol=None, actor=0):
                     uv, z, visible = proj(P)
                     front = z > 0.05
                     if not np.any(front):
@@ -507,23 +508,11 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
                     x1, y1 = uvf.max(0)
                     d = dict(in_view=bool(np.any(inside)), bbox_amodal=[float(x0), float(y0), float(x1), float(y1)],
                              truncation=float(1 - inside.mean()), depth=float(np.median(z[front])))
-                    if np.any(inside):
-                        cand = np.where(front)[0][inside]
-                        vis = occ = 0
-                        for p in P[cand[rng.choice(len(cand), min(n_samples, len(cand)), replace=False)]]:
-                            hit, loc, hob, _ = _cast_ray_to_point(s, deps, origin, p, -0.01, cards, raycaster=raycaster)
-                            if not hit:
-                                vis += 1
-                            elif groups.get(hob.name) == key:
-                                if sum((float(loc[i]) - float(p[i])) ** 2 for i in range(3)) < 0.0009:
-                                    vis += 1
-                            else:
-                                occ += 1
-                        d["occlusion"], d["n_samples"] = float(occ / max(vis + occ, 1)), int(vis + occ)
+                    blocked = False
+                    kv = []
                     if kps is not None:
                         _, _, kin = proj(kps)
                         cx, cy, cz = origin
-                        kv = []
                         for i, p in enumerate(kps):
                             if not kin[i]:
                                 kv.append(0)
@@ -536,7 +525,26 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
                                     dd = dist - math.sqrt((float(loc[0]) - cx) ** 2 + (float(loc[1]) - cy) ** 2 + (float(loc[2]) - cz) ** 2)
                                     kv.append(2 if ((g == key and (dd < (0.16 if tol is None else tol[i]) or (i == head_top_idx and hob.get("sim2rim_card") == "hair")))
                                                     or (g is None and dd < 0.05)) else 1)
+                                    # Do not interpret self-occlusion (a turned head, for example)
+                                    # as evidence that a different object covers this player.
+                                    if g != key and kv[-1] == 1:
+                                        blocked = True
                         d["kp_vis"] = kv
+                    if np.any(inside):
+                        cand = np.flatnonzero(visible)
+                        probes = surface_indices(len(cand), n_samples, rng, refine=blocked and 2 in kv,
+                                                 frame=fi, actor=actor)
+                        vis = occ = 0
+                        for p in P[cand[probes]]:
+                            hit, loc, hob, _ = _cast_ray_to_point(s, deps, origin, p, -0.01, cards, raycaster=raycaster)
+                            if not hit:
+                                vis += 1
+                            elif groups.get(hob.name) == key:
+                                if sum((float(loc[i]) - float(p[i])) ** 2 for i in range(3)) < 0.0009:
+                                    vis += 1
+                            else:
+                                occ += 1
+                        d["occlusion"], d["n_samples"] = float(occ / max(vis + occ, 1)), int(vis + occ)
                     rec["objects"][key] = d
 
                 for ob, corners, surface in frame_bench:
@@ -549,8 +557,8 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
                             rec["sideline_people"].append(dict(category=ob["ignore_category"], corners=corners.tolist()))
                             break
 
-                for pkey, P_all, kps, kp3d, tol in frame_people:
-                    record(pkey, P_all, 40, kps=kps, tol=tol)
+                for pe, (pkey, P_all, kps, kp3d, tol) in zip(people, frame_people, strict=True):
+                    record(pkey, P_all, 40, kps=kps, tol=tol, actor=pe["pid"])
                     if kp3d:
                         rec["objects"][pkey]["kp3d"] = kp3d
 

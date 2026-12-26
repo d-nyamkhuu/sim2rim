@@ -102,6 +102,13 @@ so a plant between exported frames still counts. Dribbling, release and loss of 
 the fields to `null, null, 0`. For older archives the exporter uses recorded video-rate contacts
 when available. Without contacts the pivot is unknown and the count stays zero.
 
+**Surface occlusion.** The label pass casts rays to up to 40 randomly sampled on-screen mesh
+vertices per person. When another object hides a joint and at least one joint remains visible,
+the pass samples up to 160 more vertices without replacement. The raw `n_samples` in
+`render_labels.json` counts the usable rays after removing self-occlusion. The same estimate
+applies with or without ID masks. Vertex density affects this fraction, so use `visible_pixels`
+for an exact count of visible mask pixels.
+
 Keypoint visibility follows COCO: 0 = outside the image, 1 = inside but occluded (by another object or
 self-occluded), 2 = visible. With an ID pass, a visible landmark must also have a pixel
 of its own actor within two pixels on each axis of its projected position. This check uses
