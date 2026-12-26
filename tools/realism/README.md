@@ -63,3 +63,14 @@ python tools/realism/pelvis_tilt.py . out/game out/game/bodies.npz
 The bone audit compares the observed child head with the point carried by its anatomical parent. Rows ending in `@` skip one segment. Each result array contains player, frame, local gap x/y/z and total gap in cm, stretch ratio, twist and bend in degrees. Use `--out` with a new NPZ path for named numeric arrays. The original default `bones_audit.npy` stores a Python dictionary for compatibility.
 
 The pitch report fits the rest mesh to each sampled body region. Positive pitch tips forward. A region with fewer than 20 sufficiently weighted vertices returns NaN.
+
+### Surface contact
+
+```sh
+python tools/realism/ball_mesh_check.py out/game out/game/bodies.npz --min-cm 0.5
+python tools/realism/mesh_collisions.py out/game out/game/bodies.npz --min-cm 1 --json out/contacts.json
+```
+
+The ball check groups arm vertices by dominant bone and uses the court's rendered ball radius in metres. Override it with `--radius` to inspect a different size. In Python, `tools.realism.ball_mesh_check.hand_steps(path, pid, "r")` returns ending frame numbers and hand rotation changes in degrees relative to the forearm. Changes span consecutive exported samples, which may be more than one video frame apart.
+
+The broader collision check tests sampled vertices against the ball and the convex hulls of trunk, head, upper arm, forearm, thigh and calf regions. It skips adjacent parts of the same body and hulls with fewer than 21 vertices or insufficient volume. It subtracts 4 mm from hull depths to allow for surface approximation. Confirm flags visually. Add `--frames-only` for a list of affected sample numbers. Each JSON row contains frame, player ID, source bone, target bone or ball, target player ID (-1 for ball) and depth in metres. Use a new JSON path. The ROM command reports twist only at exported samples and breaks flagged runs across unsampled intervals.

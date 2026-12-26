@@ -396,12 +396,12 @@ def frame_scores(env, jt):
     return {"joint": joint, "joint_what": jwhat, "pose": pose, "pose_what": pwhat}
 
 
-def _runs(mask):
+def _runs(mask, frames=None):
     t = 0
     while t < len(mask):
         if mask[t]:
             e = t
-            while e + 1 < len(mask) and mask[e + 1]:
+            while e + 1 < len(mask) and mask[e + 1] and (frames is None or frames[e + 1] == frames[e] + 1):
                 e += 1
             yield t, e
             t = e + 1
@@ -476,11 +476,15 @@ def _fmt(f, lo=0, pre=""):
 TWIST_LIMIT = 90.0  # forearm turned from thumb-up neutral, deg (real pronation ~80, supination ~85)
 
 
-def forearm_twist(bodies):
+def forearm_twist(bodies, clip=None):
     """{(pid, side): (frames [F], twist deg [F])} of the rendered rig: the hand's thumb side (pinky -> index knuckle)
     against the elbow's hinge plane, about the forearm; 0 = thumb toward the shoulder side of the elbow plane
     (thumb-up with the elbow bent), nan where the elbow is nearly straight and the hinge plane is undefined."""
     with np.load(bodies) as b:
+        if clip is not None and (Path(clip) / "scene.json").exists():
+            from tools.realism.rig_data import validate
+
+            validate(clip, b)
         frames = [int(f) for f in b["frames"]]
         pids = sorted({int(k[1:].split("_")[0]) for k in b.files if k.startswith("p") and k.endswith("_posebones")})
         out = {}
@@ -504,11 +508,14 @@ def forearm_twist(bodies):
     return out
 
 
-def rig_flags(bodies):
+def rig_flags(bodies, clip=None, window=None):
     res = []
-    for (pid, side), (frames, tw) in forearm_twist(bodies).items():
+    for (pid, side), (frames, tw) in forearm_twist(bodies, clip).items():
+        if window is not None:
+            keep = (frames >= window[0]) & (frames <= window[1])
+            frames, tw = frames[keep], tw[keep]
         ex = np.nan_to_num(np.abs(tw)) - TWIST_LIMIT
-        for a, b in _runs(ex > 0):
+        for a, b in _runs(ex > 0, frames):
             w = a + int(np.argmax(ex[a : b + 1]))
             res.append(
                 {
@@ -553,7 +560,7 @@ def clip_flags(clip, out_json=None, env=None):
             )
     bodies = os.path.join(clip, "bodies.npz")
     if os.path.exists(bodies):
-        res += rig_flags(bodies)
+        res += rig_flags(bodies, clip)
     res.sort(key=lambda f: ({"rig": 0, "joint": 1}.get(f["kind"], 2), -f["score"]))
     if out_json:
         Path(out_json).write_text(json.dumps(res, indent=1))
@@ -567,15 +574,15 @@ def check_clip(clip, pids=None, frames=None, reference=REF):
     lo, hi = frames if frames else (0, len(jt) - 1)
     if not 0 <= lo <= hi < len(jt):
         raise ValueError("Frame endpoints must fall within the clip")
+    bodies = Path(clip) / "bodies.npz"
+    rig = rig_flags(bodies, clip, (lo, hi)) if bodies.exists() else []
     for pid in pids if pids is not None else range(jt.shape[1]):
         if not 0 <= pid < jt.shape[1]:
             raise ValueError("Invalid player id")
         fl, _ = flags(env, jt[lo : hi + 1, pid])
-        bodies = os.path.join(clip, "bodies.npz")
-        if os.path.exists(bodies):
-            for f in sorted(rig_flags(bodies), key=lambda f: -f["score"]):
-                if f["pid"] == pid and f["end"] >= lo and f["start"] <= hi:
-                    print(f["text"])
+        for f in sorted(rig, key=lambda f: -f["score"]):
+            if f["pid"] == pid:
+                print(f["text"])
         for f in sorted(fl, key=lambda f: (f["kind"], -f["score"])):
             print(_fmt(f, lo, f"p{pid} "))
 
