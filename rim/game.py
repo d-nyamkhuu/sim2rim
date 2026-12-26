@@ -491,12 +491,16 @@ class Game:
         gap = distance(self.xy[opponents], self.xy[actor])
         guard = int(opponents[gap.argmin()])
         space = gap.min()
-        if space >= 2.25 or floor.locked[guard] > self.t:
+        if space >= 2.25:
             return
         # A squared-up marker sees the gather. A helper arriving from
         # the side needs another step to turn and locate the release.
         square = floor.facing[self.t, guard] @ unit(self.xy[actor]-self.xy[guard])
         read = np.clip((square-.1)/.75, 0., 1.) * np.clip(2.7-space, 0., 1.)
+        # On a directed foul the committed approach is itself the
+        # contest. Leave its timing and ground contacts intact.
+        if floor.locked[guard] > self.t:
+            read = 0.
         delay = max(2, int(round(floor.delay[guard//2]-20*read)))
         self.advance(min(release, self.t+delay), target, "shoot")
         separation = self.xy[actor]-self.xy[guard]

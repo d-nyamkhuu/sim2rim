@@ -120,6 +120,11 @@ class Floor:
         # Give the ball handler a longer stride in the backcourt.
         # Close the cushion as the drive approaches shooting range.
         cushion = .25*np.clip((distance(ball, hoop)-10.)/5., 0., 1.) if driving else 0.
+        if driving and self.locked[handler] > self.t:
+            # A committed cut cannot swerve around a defender's lead
+            # foot. Retreat one short step as the driver accelerates.
+            closing = self.velocity[handler] @ unit(hoop-ball)
+            cushion += .38*np.clip(closing/2., 0., 1.)
         gap = np.where(offense[self.marks] == handler, 1.1+cushion, 1.55)
         if self.defense == "press":
             gap[:] = .84
