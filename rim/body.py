@@ -1,0 +1,217 @@
+"""Fit one player's preview skeleton over a candidate route and contact schedule."""
+from dataclasses import dataclass
+
+import numpy as np
+
+from .anatomy import UP, Rig, axes, limb, norm, smooth, unit, xyz
+from .gait import blur, rate, runs, steps
+from .timeline import HZ, J, JOINTS
+
+
+@dataclass
+class Motion:
+    joints: np.ndarray
+    feet: np.ndarray
+    reach: np.ndarray
+    stretch: np.ndarray
+    support: np.ndarray
+
+
+def _lower(rig, p, root, f, left, jump, gait, defender):
+    h = rig.height
+    # Leave enough knee flexion for load transfer. At takeoff and landing,
+    # match the airborne trajectory supplied by the planner.
+    t = np.arange(len(p))
+    extension = np.zeros(len(p))
+    for start, stop in runs(jump > 0):
+        extension = np.maximum(extension, smooth(1-np.maximum.reduce(
+            (start-1-t, t-stop, np.zeros(len(p))))/14))
+    bob = np.cos(4*np.pi*gait.cycle)*gait.drive
+    depth = .032 + .028*defender + .011*bob + .057*gait.load
+    pelvis = root.copy()
+    pelvis[:, 2] = rig.hip + jump - h*depth*(1-extension)
+    offset = .053*h*left[:, None]*np.array([1., -1.])[None, :, None]
+    # The lower of the two feasible hip heights bounds the pelvis. Smooth
+    # the adjustment in both directions without crossing the stance limit.
+    lateral = norm((pelvis[:, None]+offset-gait.ankle)[:, :, :2])
+    bound = gait.ankle[:, :, 2] + np.sqrt(np.maximum(0, (.487*h)**2-lateral**2))
+    ceiling = np.min(np.where(gait.feet, bound, np.inf), axis=1)
+    nominal = pelvis[:, 2].copy()
+    capped = np.minimum(nominal, np.maximum(.36*h, ceiling))
+    # A long final step may require lowering the root before touchdown
+    # and taking time to extend again after the toe leaves the floor.
+    drop = nominal-capped
+    envelope = np.pad(drop, 16)
+    ramps = smooth(1-abs(np.arange(-16, 17))/16)
+    anticipate = (np.lib.stride_tricks.sliding_window_view(envelope, 33)*ramps).max(1)
+    pelvis[:, 2] = np.where(jump > 0, nominal, np.minimum(capped, nominal-blur(anticipate, 6)))
+    p[:, J["pelvis"]] = pelvis
+    stretch = np.empty((len(p), 2))
+    for i, prefix in enumerate(("l_", "r_")):
+        hip = pelvis + offset[:, i]
+        pole = f + (1-2*i)*(.14 + .18*defender[:, None])*left
+        knee, ankle, error = limb(hip, gait.ankle[:, i], pole, *rig.leg, (6, 146))
+        # A free shoe follows the solved ankle. Report any failure to put
+        # a supporting shoe at its prescribed contact instead of stretching.
+        shift = ankle - gait.ankle[:, i]
+        stretch[:, i] = error*gait.feet[:, i]
+        for name, point in (("hip", hip), ("knee", knee), ("ankle", ankle),
+                            ("heel", gait.heel[:, i]+shift), ("toe", gait.toe[:, i]+shift)):
+            p[:, J[prefix+name]] = point
+    return stretch
+
+
+def _torso(rig, p, f, left, gait, hands, focus, defender):
+    h = rig.height
+    speed = norm(gait.velocity)
+    accel = blur(rate(gait.velocity), 24)
+    yaw = .108*np.cos(2*np.pi*gait.cycle)*gait.drive
+    yaw *= 1-.85*blur(hands.any(axis=1).astype(float), 32)
+    ahead = np.cos(yaw[:, None])*f + np.sin(yaw[:, None])*left
+    lean = .1 + .1*defender + .018*np.minimum(speed, 6.) + .13*gait.load
+    tilt = lean[:, None]*ahead + .024*np.clip(accel, -6., 6.)
+    up = unit(UP + tilt)
+    across = unit(np.cross(up, ahead))
+    pelvis = p[:, J["pelvis"]]
+    spine = pelvis + .105*h*unit(UP + .8*tilt)
+    chest = spine + .165*h*up
+    shoulders = chest + .016*h*up
+    neck = chest + .071*h*unit(UP + .6*tilt)
+    head = neck + .064*h*unit(UP + .2*tilt)
+    view = blur(focus-head, 20)
+    lateral, along = (view*left).sum(1), (view*f).sum(1)
+    turn = np.clip(np.arctan2(lateral, along), -1.1, 1.1)
+    turn = blur(turn, 60)[:, None]
+    pitch = np.clip(np.arctan2(view[:, 2], np.hypot(lateral, along)), -.62, .54)[:, None]
+    gaze = np.cos(turn)*f + np.sin(turn)*left
+    ear = np.cross(UP, gaze)
+    nose = np.cos(pitch)*gaze + np.sin(pitch)*UP
+    crown = np.cross(nose, ear)
+    for name, point in (("spine", spine), ("chest", chest), ("neck", neck),
+                        ("head", head), ("head_top", head + .062*h*crown),
+                        ("nose", head + .061*h*nose)):
+        p[:, J[name]] = point
+    for prefix, sign in (("l_", 1), ("r_", -1)):
+        p[:, J[prefix+"shoulder"]] = shoulders + .108*h*sign*across
+        p[:, J[prefix+"ear"]] = head + .043*h*sign*ear
+        p[:, J[prefix+"eye"]] = head + h*(.048*nose + .013*crown + sign*.017*ear)
+
+
+def _cue(palm, shoulder, goal, active, ball, h):
+    """Approach a moving catch and follow a release before the arm settles."""
+    for a, b in runs(active):
+        # Work shoulder-relative so the arriving hand travels with its owner.
+        for k, direction, duration in ((a, -1, .26), (b-1, 1, .36)):
+            ticks = k + direction*np.arange(1, round(HZ*duration)+1)
+            ticks = ticks[(ticks >= 0) & (ticks < len(palm))]
+            ticks = ticks[~active[ticks]]
+            u = abs(ticks-k)[:, None]/(HZ*duration)
+            offset = goal[k]-shoulder[k]
+            if direction > 0:
+                launch = ball[min(k+4, len(ball)-1)] - ball[k]
+                follow = .108*h*unit(launch) if norm(launch) > .025 else np.zeros(3)
+                offset = offset + follow*smooth(4*u)
+            weight = 1-smooth(u)
+            palm[ticks] += weight*(shoulder[ticks]+offset-palm[ticks])
+        palm[a:b] = goal[a:b]
+
+
+def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
+    reach = np.empty((len(p), 2))
+    contest = np.zeros(len(p))
+    if defender.any():
+        for a, b in runs(jump > 0):
+            # Anticipate the contest from the last plant, then bring both
+            # arms back into the defensive stance during the landing.
+            ticks = np.arange(len(p))
+            contest = np.maximum(contest, smooth((ticks-a+23)/40)*smooth((b+24-ticks)/40))
+    h = rig.height
+    upper, lower, hand = rig.arm
+    for i, prefix in enumerate(("l_", "r_")):
+        sign = 1-2*i
+        outward = sign*left
+        shoulder = p[:, J[prefix+"shoulder"]]
+        swing = -sign*np.cos(2*np.pi*gait.cycle)*gait.drive
+        stride = gait.drive[:, None]
+        free = (.09+.054*stride+.13*swing[:, None])*f + .043*outward
+        free -= (.305-.105*stride-.056*swing[:, None])*UP
+        if defender.any():
+            guard = .148*f + .235*outward - (.108 + .037*swing[:, None])*UP
+            # Reach up into the passing lane. A ball already behind the
+            # defender should not rotate either arm through its socket.
+            aim = unit(ball-shoulder)
+            front = np.maximum(0., (aim*f).sum(axis=1, keepdims=True))
+            high = unit(.88*UP + (.19+.58*front)*f + .25*outward + .09*aim)
+            guard += contest[:, None]*(.36*high-guard)
+            free += defender[:, None]*(guard-free)
+        palm = shoulder + h*free
+        goal = ball + .12*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
+        active = hands[:, i]
+        _cue(palm, shoulder, goal, active, ball, h)
+        direction = unit(palm-shoulder)
+        # The elbow moves backward as the hand drops and forward on a
+        # high finish. Keep lateral space between elbow and rib cage.
+        pole = np.cross(left, direction) + .48*outward
+        elbow, palm, error = limb(shoulder, palm, pole, upper, lower+hand, (7, 146))
+        wrist = elbow + lower/(lower+hand)*(palm-elbow)
+        for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):
+            p[:, J[prefix+name]] = point
+        reach[:, i] = error*active
+    return reach
+
+
+def _balance(p, feet):
+    """Horizontal COM proxy distance outside the two-shoe support capsule.
+
+    This is a ranking cost, not a static-balance constraint on running.
+    """
+    com = .52*p[:, J["pelvis"]] + .34*p[:, J["chest"]] + .14*p[:, J["head"]]
+    shoes = .65*p[:, [J["l_heel"], J["r_heel"]]] + .35*p[:, [J["l_toe"], J["r_toe"]]]
+    a = np.where(feet[:, :1], shoes[:, 0], shoes[:, 1])[:, :2]
+    b = np.where(feet[:, 1:], shoes[:, 1], shoes[:, 0])[:, :2]
+    ab, ac = b-a, com[:, :2]-a
+    fraction = np.clip((ac*ab).sum(1)/np.maximum((ab*ab).sum(1), 1e-9), 0, 1)
+    return np.maximum(0, norm(ac-ab*fraction[:, None])-.09)*feet.any(axis=1)
+
+
+def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
+          defender=False, feet=None, targets=None, side=1, focus=None):
+    """Solve a T-tick candidate. All arrays use metres and left/right order.
+
+    XY is the pelvis path, facing is a horizontal forward vector, jump is
+    positive airborne height above standing. Optional targets are world-space
+    palm points [T,2,3]. Reach and stretch are active-contact errors in metres.
+    Defender is a scalar or a [T] blend between attacking and guarding.
+    The caller owns acceptance and the ball. No motion inputs are modified.
+    """
+    rig = Rig(height)
+    n = len(xy)
+    if n == 0 or side not in (-1, 1) or cadence <= 0:
+        raise ValueError("Expected at least one tick, side ±1 and positive cadence")
+    def track(value, shape, dtype=float):
+        value = np.asarray(value, dtype=dtype)
+        if value.shape != (n, *shape) or not np.isfinite(value).all():
+            raise ValueError(f"Expected a finite {(n, *shape)} track")
+        return value
+
+    if np.ndim(defender) == 0:
+        defender = np.full(n, float(defender))
+    defender = track(defender, ())
+    if np.any((defender < 0) | (defender > 1)):
+        raise ValueError("Defensive stance strength must be in [0, 1]")
+    root = xyz(track(xy, (2,)))
+    f, left = axes(track(facing, (2,)))
+    ball = track(ball, (3,))
+    hands = track(hands, (2,), bool)
+    focus = ball if focus is None else track(focus, (3,))
+    jump = np.zeros(n) if jump is None else track(jump, ())
+    if feet is not None:
+        feet = track(feet, (2,), bool)
+    if targets is not None:
+        targets = track(targets, (2, 3))
+    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side)
+    p = np.empty((n, len(JOINTS), 3))
+    stretch = _lower(rig, p, root, f, left, jump, gait, defender)
+    _torso(rig, p, f, left, gait, hands, focus, defender)
+    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender)
+    return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

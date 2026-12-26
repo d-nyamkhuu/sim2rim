@@ -68,6 +68,8 @@ def _schedule(speed, jump, phase, cadence, height, side):
             plant = ground & (distance < hold)
             lead = push if direction < 0 else 1-push
             feet[ground & (distance >= hold) & (distance < hold+9), lead] = False
+            if speed_at_plant < 1.6:
+                feet[ground & (distance >= hold) & (distance < hold+12), 1-lead] = False
             feet[plant, lead] = True
             feet[plant, 1-lead] = speed_at_plant < 1.6
             # Maximum load shortly before push-off and after impact.
@@ -78,7 +80,7 @@ def _schedule(speed, jump, phase, cadence, height, side):
 def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, side):
     h = rig.height
     sign = 1 - 2*i
-    width = (.125 if defender else .087) - .023*drive
+    width = .087 + .038*defender - .023*drive
     # A modest toe-out and yaw towards travel for cutting and shuffling.
     travel = unit(velocity, forward)
     approach = (velocity*forward).sum(axis=-1)
@@ -88,7 +90,16 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
     pitch = np.zeros(len(root))
     for a, b in runs(ground):
         k = (a+b-1)//2
-        base[a:b] = placement[k]
+        # Centre the plant over distance rather than time. A player
+        # accelerating from rest can spend most of the step near one end.
+        track = root[a:b]
+        center = .5*(track.min(0) + track.max(0))
+        anchor = center + placement[k] - root[k]
+        if b < len(jump) and jump[b] > 0:
+            anchor = .75*placement[b-1] + .25*anchor
+        if a > 0 and jump[a-1] > 0:
+            anchor = .75*placement[a] + .25*anchor
+        base[a:b] = anchor
         yaw[a:b] = heading[k]
         progress = np.linspace(0, 1, b-a) if b-a > 1 else np.array([.5])
         # Landing heel, full sole and toe pivot at push-off. Reverse the
@@ -102,6 +113,14 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
             pitch[a:b] += .21*smooth(np.linspace(-1, 1, b-a))
     for a, b in runs(~ground):
         lo, hi = max(a-1, 0), min(b, len(root)-1)
+        # In an incomplete first/last step the unseen end of the stride
+        # must not force the shoe to traverse half a stride in one tick.
+        if a == 0 and b < len(root):
+            base[lo] = base[hi] + root[lo] - root[hi]
+            pitch[lo] = pitch[hi]
+        if b == len(root) and a > 0:
+            base[hi] = base[lo] + root[hi] - root[lo]
+            pitch[hi] = pitch[lo]
         u = (np.arange(a, b) - lo)/max(1, hi-lo)
         weight = smooth(u)
         arc = np.sin(np.pi*u)**2

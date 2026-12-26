@@ -1,0 +1,79 @@
+import unittest
+
+import numpy as np
+
+from rim.anatomy import Rig, norm
+from rim.body import solve
+from rim.timeline import HZ, J, JOINTS
+
+
+def inputs(n=240, speed=2.6):
+    t = np.arange(n)/HZ
+    facing = np.column_stack((np.cos(t*.7), np.sin(t*.7)))
+    xy = speed*facing.cumsum(axis=0)/HZ
+    ball = np.column_stack((xy+.49*facing, 1.35 + .09*t))
+    hands = np.zeros((n, 2), bool)
+    hands[60:138] = True
+    return xy, facing, ball, hands
+
+
+class Body(unittest.TestCase):
+    def test_rigid_limb_lengths_and_reach(self):
+        for h in (1.72, 1.94, 2.14):
+            xy, facing, ball, hands = inputs()
+            result = solve(h, xy, facing, ball, hands)
+            p = result.joints
+            self.assertEqual(p.shape, (len(xy), len(JOINTS), 3))
+            self.assertTrue(np.isfinite(p).all())
+            np.testing.assert_array_equal(p[:, J["pelvis"], :2], xy)
+            self.assertLess(result.reach.max(), 1e-12)
+            for side in ("l_", "r_"):
+                for parts, lengths in [(("hip", "knee", "ankle"), Rig(h).leg),
+                                       (("shoulder", "elbow", "wrist", "hand"), Rig(h).arm)]:
+                    joints = p[:, [J[side+name] for name in parts]]
+                    np.testing.assert_allclose(norm(np.diff(joints, axis=1)),
+                                               np.tile(lengths, (len(p), 1)), atol=1e-12)
+                hand = p[:, J[side+"hand"]]
+                distance = norm(hand-ball)
+                np.testing.assert_allclose(distance[hands[:, 0]], .12, atol=1e-12)
+                # The free arm reaches before the catch, then follows through.
+                self.assertLess(distance[57], .2)
+                self.assertLess(distance[140], .2)
+            self.assertGreater(p[:, :, 2].min(), -1.e-10)
+            self.assertLess(result.stretch.max(), 1e-10)
+
+    def test_jump_and_defense_transition(self):
+        xy, facing, ball, hands = inputs(speed=1.1)
+        hands[:] = False
+        t = np.arange(len(xy))/HZ
+        jump = np.maximum(0, 4.905*(t-.75)*(1.25-t))
+        result = solve(1.94, xy, facing, ball, hands, jump=jump, side=-1,
+                       defender=np.clip(t*2, 0, 1))
+        p = result.joints
+        z = p[:, J["pelvis"], 2]
+        airborne = jump > 0
+        self.assertFalse(result.feet[airborne].any())
+        np.testing.assert_allclose(z[airborne], jump[airborne]+Rig(1.94).hip)
+        self.assertLess(z[77], z[90]-.1)
+        self.assertLess(z[163], z[150]-.1)
+        self.assertGreater(p[120, J["l_hand"], 2], p[120, J["head"], 2])
+        self.assertLess(abs(np.diff(z)).max()*HZ, 5.)
+
+    def test_reports_impossible_grip_and_preserves_input(self):
+        values = inputs(80, 0.)
+        targets = np.full((80, 2, 3), 6.)
+        feet = np.ones((80, 2), bool)
+        original = [x.copy() for x in (*values, targets, feet)]
+        result = solve(1.92, *values, targets=targets, feet=feet)
+        self.assertGreater(result.reach[values[-1]].min(), 1.)
+        self.assertEqual(result.reach[~values[-1]].max(), 0.)
+        np.testing.assert_array_equal(result.feet, feet)
+        for actual, expected in zip((*values, targets, feet), original):
+            np.testing.assert_array_equal(actual, expected)
+
+    def test_short_and_malformed_tracks(self):
+        self.assertTrue(np.isfinite(solve(1.86, *inputs(1)).joints).all())
+        with self.assertRaises(ValueError):
+            solve(1.86, *inputs(1), jump=np.array([np.nan]))
+        with self.assertRaises(ValueError):
+            solve(1.86, *inputs(1), defender=1.4)
