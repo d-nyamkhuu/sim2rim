@@ -245,6 +245,11 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
         # The elbow moves backward as the hand drops and forward on a
         # high finish. Keep lateral space between elbow and rib cage.
         pole = np.cross(left, direction) + .48*outward
+        # A rearward reach passes outside the rib cage. Continuing the
+        # forward bend plane behind the hip lifts the elbow above the
+        # shoulder, even with the hand dribbling below the waist.
+        back = smooth(-((palm-shoulder)*f).sum(1)/(.31*h)) * smooth(-direction[:, 2]/.28)
+        pole += back[:, None]*(1.2*outward - 1.3*UP)
         flex = _wrist_flexion(active, ball, palm, shoulder, swing, defender, h)
         elbow, wrist, palm, error = _articulated_arm(shoulder, palm, pole, rig.arm, flex)
         for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):

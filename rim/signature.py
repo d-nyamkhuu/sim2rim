@@ -133,9 +133,17 @@ def _move(game, move, destination, side):
         target = np.r_[contact, .57*game.actors[actor]["height"]]
         velocity = bounce_aim(point, target, stop-k, court=game.court)
         ball = flight(point, velocity, stop-k, court=game.court)
+        # An opening behind-the-back dribble starts beside the lead hip.
+        # Pulling the ball from a two-hand chest hold to the far side of
+        # the hip in the first 100 ms forced an immediate elbow reversal.
+        incoming = [0., 0., 1.]
+        if switch and not a:
+            game.ball[0] = game.grip(actor, 0, ahead=-.04, across=.53, height=.535)
+            game.targets[0, actor, primary] = game.ball[0] + game.court.ball_radius*np.array([0., 0., 1.])
+            incoming = np.r_[-2.*f, -1.5]
         game.ball[a+start:a+k] = curve(t[start:k], [
-            (start, game.ball[a+start], [0., 0., 1.]), (k, point, velocity)])
-        if switch:
+            (start, game.ball[a+start], incoming), (k, point, velocity)])
+        if switch and a:
             u = np.linspace(0., 1., k-start+1)
             # Sweep down and out around the hip, keeping the wrist far
             # enough below the shoulder for the elbow to stay folded.

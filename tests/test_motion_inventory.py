@@ -99,6 +99,24 @@ class MotionInventory(unittest.TestCase):
                         active = primary if i == 0 or start == "spin_move" else 1-primary
                         self.assertTrue(hands[active])
 
+    def test_behind_back_tuck_reaches_around_the_hip_without_an_elbow_snap(self):
+        from rim.rules import simulate as native
+        from rim.timeline import J
+        for hand in ("left", "right"):
+            with self.subTest(hand=hand):
+                r = native(seed=1, start="behind_back_drive", hand=hand, duration=2., warmup=.6)
+                stop = next(e["tick"] for e in r.events if e["type"] == "dribble") + 1
+                arm = r.joints[:stop, 0]
+                sh, el, wr, palm = (arm[:, J[hand[0]+"_"+part]]
+                                    for part in ("shoulder", "elbow", "wrist", "hand"))
+                self.assertTrue(r.hands[:stop, 0, int(hand == "right")].all())
+                gap = np.linalg.norm(palm-r.ball[:stop], axis=1)
+                np.testing.assert_allclose(gap, r.meta["ball_radius"], atol=1e-6)
+                for point in (el, wr, palm):
+                    speed = np.linalg.norm(np.diff(point-sh, axis=0), axis=1)*HZ
+                    self.assertLess(speed.max(), 9.)
+                self.assertLess((el-sh)[:, 2].max(), .10)
+
     def test_reaimed_dribble_metadata_reproduces_flight(self):
         from rim import physics
         from rim.game import Game
