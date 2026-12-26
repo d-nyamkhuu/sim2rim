@@ -94,7 +94,8 @@ def matching_event(events, selector):
     kinds = kind if isinstance(kind, tuple) else (kind,)
     for event in events:
         attrs = event.get("attrs", {})
-        if (event["type"] == event_type and (kind is None or attrs.get("kind") in kinds)
+        set_shot = kind == "set_shot" and attrs.get("native_kind") == "set_shot"
+        if (event["type"] == event_type and (kind is None or attrs.get("kind") in kinds or set_shot)
                 and (points is None or attrs.get("points") == points)):
             return event
     return None

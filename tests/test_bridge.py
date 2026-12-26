@@ -390,3 +390,67 @@ class ProductionBridge(unittest.TestCase):
             opponents = f["pos"][1 - p % 2 : 10 : 2] - f["pos"][p]
             self.assertTrue(any(v @ ball < 0 and np.linalg.norm(v) < 1.55 for v in opponents))
         self.assertTrue(any(np.linalg.norm(f["vel"][p]) >= 3.3 for f, p in examples("outlet", "running_catch")))
+
+    def test_visible_release_technique_and_instantaneous_actions(self):
+        from sim2rim.bridge import sample
+
+        source = rules.simulate("outlet_break", 1, duration=1.5)
+        delivery = next(e for e in source.events if e["type"] == "pass")
+        delivery["kind"] = "onehand"
+        source.events.append({"type": "action", "actor": 10, "tick": 7, "kind": "clap"})
+        source.events.sort(key=lambda e: e["tick"])
+        result = sample(source, 24)
+        self.assertEqual(result["frames"][2]["action"][10], "clap")
+        event = next(e for e in result["events"] if e["type"] == "pass")
+        self.assertEqual(event["attrs"]["kind"], "outlet")
+        self.assertEqual(result["frames"][event["frame"]]["action"][event["player"]], "pass_onehand")
+
+    def test_opening_free_throw_keeps_requested_next_possession(self):
+        result = simulate(7, 24, 1, start="free_throw", required_event="steal_pass", max_event_attempts=1)
+        requests = result["replay_metadata"]["directed_requests"]
+        self.assertEqual(requests[0]["start"], "free_throw")
+        self.assertIsNone(requests[0]["outcome"])
+        self.assertEqual(requests[1]["outcome"], "steal_pass")
+        self.assertEqual(result["selection"]["type"], "steal")
+
+    def test_unknown_inputs_report_valid_openings(self):
+        for kw in ({"start": "halfcort"}, {"outcomes": ["make_tree"]}, {"weights": {"make_tree": 1.0}}, {"defense": "zones"}):
+            with self.subTest(options=kw), self.assertRaises(ValueError):
+                simulate(duration=.1, warmup=0., **kw)
+        with self.assertRaisesRegex(ValueError, "halfcourt"):
+            simulate(duration=.1, warmup=0., start="halfcort")
+
+    def test_onehand_and_set_shot_follow_native_contacts(self):
+        from sim2rim.sim.events import event_selector, matching_event
+
+        result = simulate(3, HZ, 1, required_event="pass:onehand")
+        delivery = matching_event(result["events"], event_selector("pass:onehand"))
+        for frame in result["frames"][delivery["tick"] - 8 : delivery["tick"] + 1]:
+            self.assertEqual(frame["action"][delivery["player"]], "pass_onehand")
+            self.assertEqual(frame["hand_contact"][delivery["player"]].sum(), 1)
+        for result_type in ("made", "missed"):
+            result = simulate(6, 24, 1, required_event=f"{result_type}:set_shot", max_event_attempts=1)
+            self.assertEqual(result["selection"]["type"], result_type)
+            for when in ("shot_start", "shot"):
+                shot = matching_event(result["events"], event_selector(f"{when}:set_shot"))
+                frame = result["frames"][shot["frame"]]
+                self.assertEqual(frame["action"][shot["player"]], "set_shot")
+                self.assertTrue(frame["foot_contact"][shot["player"]].all())
+            self.assertEqual(shot["attrs"]["points"], 2)
+            self.assertIsNotNone(matching_event(result["events"], event_selector("shot:jump_shot")))
+
+    def test_missed_long_set_shot_keeps_release_value(self):
+        from rim.game import simulate as play
+        from rim.staging import formation
+        from sim2rim.bridge import sample
+        from sim2rim.sim.events import event_selector, matching_event
+
+        def opening(game):
+            if not game.t:
+                formation(game, p0=(4.8, 0.))
+                game.shot("set_shot", make=False)
+
+        events = sample(play("live", seed=1, duration=3, opening=opening), 24)["events"]
+        for selector in ("shot:set_shot", "missed:set_shot", "miss_three"):
+            self.assertEqual(matching_event(events, event_selector(selector))["attrs"]["points"], 3)
+        self.assertIsNone(matching_event(events, event_selector("miss_jumper")))

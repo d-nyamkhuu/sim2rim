@@ -310,6 +310,8 @@ def _events(replay, native, times=None):
                 begin = result[gathered.pop(pid)]
                 begin["type"] = "shot_start"
                 begin["attrs"]["kind"] = shot_form
+                if detail == "set_shot":
+                    begin["attrs"]["native_kind"] = detail
             release = tick
             plants = np.flatnonzero(replay.feet[: tick + 1, pid].any(axis=1))
             attrs.update(_measure_shot(replay, event, plants[-1] if len(plants) else None))
@@ -355,6 +357,11 @@ def _events(replay, native, times=None):
             attrs["points"] = 2
         if raw in ("release", "score", "miss"):
             attrs["kind"] = shot_form or detail
+            if raw == "release" and detail == "set_shot" and "points" not in attrs:
+                clearance = attrs["foot_to_3pt_line_m"]
+                if clearance is None:
+                    raise ValueError("Set shot requires its point value or a visible plant")
+                attrs["points"] = 3 if clearance > 0 else 2
             attrs.setdefault("points", {"three": 3, "free_throw": 1}.get(detail, 2))
         xy = attrs.get("position", replay.ball[tick])[:2]
         if raw in ("release", "gather", "screen", "contest", "pass", "steal"):
@@ -477,7 +484,7 @@ def _actions(frames, events):
                     "handoff": "pass_handoff",
                     "outlet": "pass_chest",
                     "jump_ball": "jump_ball",
-                }.get(kind)
+                }.get(e["attrs"].get("technique", kind), "pass_chest" if kind == "outlet" else None)
             )
             if action:
                 f["action"][p] = action
@@ -493,7 +500,8 @@ def _actions(frames, events):
         elif name == "action" and kind in (
             "charge_fall", "hands_on_knees", "call_for_ball", "box_out", "celebrate", "clap", "fist_pump",
         ):
-            for row in window(e["tick"], e["attrs"].get("end_tick", e["tick"])):
+            stop = e["attrs"].get("end_tick")
+            for row in window(e["tick"], stop) if stop is not None else (f,):
                 row["action"][p] = kind
         elif name == "violation" and kind == "goaltending":
             for row in window(e["tick"] - 60, e["tick"] + 60):
@@ -958,6 +966,9 @@ def _request(required_event):
         start = "halfcourt"
     event, _, kind = required_event.partition(":")
     if event in ("shot", "shot_start", "made", "missed"):
+        if kind == "set_shot":
+            opening, make = rules.preferred_request("release:set_shot")
+            return opening, "miss_jumper" if event == "missed" else make
         finish = {"jump_shot": "jumper", "layup": "layup", "hook_shot": "hook", "floater": "floater"}.get(kind)
         if finish:
             proposal = ("miss_" if event == "missed" else "make_") + finish
