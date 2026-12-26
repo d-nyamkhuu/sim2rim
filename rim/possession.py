@@ -74,7 +74,8 @@ def propose(req, choice, tracks, compact=0.):
             ball[start] = grip(0, start, .38, .31, .56)
             catch = grip(0, b, .42, .22, .55)
             v = connect("dribble", 0, start, b, catch, True)
-            ball[a:start] = curve(t[a:start], [(a, ball[a], [0., 0., 1.9]), (start, ball[start], v)])
+            initial = req.get("ball_velocity", zero) if a == 0 else [0., 0., 1.9]
+            ball[a:start] = curve(t[a:start], [(a, ball[a], initial), (start, ball[start], v)])
             hands[start+1:b, 0] = False
             events.append(dict(type="receive", actor=0, tick=b))
             last = b + 13
@@ -111,7 +112,9 @@ def propose(req, choice, tracks, compact=0.):
         last = min(n-1, gather+18)
         ball[gather] = begin[-1][1]
         goal = grip(0, last, .4, .22, .54)
-        ball[begin[0][0]:last+1] = curve(t[begin[0][0]:last+1], begin + [(last, goal, zero)])
+        stride = tracks[0].xy[last] - tracks[0].xy[last-1]
+        pocket = (last, goal, np.r_[stride*HZ, 0.])
+        ball[begin[0][0]:last+1] = curve(t[begin[0][0]:last+1], begin + [pocket])
         hands[gather+6:, 0, 1-primary] = False
         mix = np.clip((t-gather)/15., 0, 1)[:, None]
         palm = targets[:, 0, primary]
@@ -120,7 +123,11 @@ def propose(req, choice, tracks, compact=0.):
             ball[k] = grip(0, k, .4, .22, .54)
         while last+12 < n:
             b = min(last+55, n-1)
-            v = bounce_aim(ball[last], grip(0, b, .4, .22, .54), 55)
+            target = grip(0, b, .4, .22, .54)
+            # Keep aiming at the next hand control even when the clip ends
+            # while the ball is detached and the receiver is still running.
+            target[:2] += (last + 55 - b) * stride
+            v = bounce_aim(ball[last], target, 55)
             trace = flight(ball[last], v, n-last-1)
             events.append(dict(type="dribble", tick=last, actor=0, velocity=v.tolist()))
             for e in trace.events:

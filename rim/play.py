@@ -124,12 +124,14 @@ def main():
     cli.add_argument("--request", type=Path)
     cli.add_argument("--out", type=Path, required=True)
     args = cli.parse_args()
-    req = (json.loads(args.request.read_text()) if args.request else
-           request(args.scenario, args.seed, args.pace, args.hand))
     try:
+        req = (json.loads(args.request.read_text()) if args.request else
+               request(args.scenario, args.seed, args.pace, args.hand))
         replay = plan(req, args.attempts)
     except Unsatisfied as error:
         cli.error(f"{error}: {json.dumps(error.attempts)}")
+    except (ValueError, OSError, KeyError, IndexError, TypeError) as error:
+        cli.error(str(error))
     replay.save(args.out)
     print(json.dumps(dict(out=str(args.out), ticks=len(replay), events=replay.events)))
 

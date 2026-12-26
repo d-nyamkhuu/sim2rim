@@ -75,3 +75,24 @@ class PlannerTests(unittest.TestCase):
             plan(req, attempts=3)
         self.assertEqual(len(caught.exception.attempts), 3)
         self.assertTrue(all(a["rejected"] == "Player clearance" for a in caught.exception.attempts))
+
+    def test_outlet_dribble_keeps_running_speed_to_clip_end(self):
+        from rim.play import plan
+        r = plan(request("outlet"), attempts=1)
+        actor = np.asarray(r.meta["xy"])[:, 0]
+        start = next(e["tick"] for e in r.events if e["type"] == "dribble")
+        before, after = np.diff(r.ball[start-1:start+2, :2], axis=0)*HZ
+        self.assertLess(np.linalg.norm(before-after), .6)
+        heading = r.meta["yaw"][-1][0]
+        forward = np.array([np.cos(heading), np.sin(heading)])
+        expected = actor[-1] + .4*forward + .22*np.array([forward[1], -forward[0]])
+        self.assertLess(np.linalg.norm(expected-r.ball[-1, :2]), .09)
+
+    def test_stepback_accepts_initial_velocity(self):
+        from rim.play import plan
+        req = request("stepback")
+        first = plan(req, attempts=1)
+        req["ball_velocity"] = [0., 0., .5]
+        next_run = plan(req, attempts=1)
+        self.assertAlmostEqual((next_run.ball[1, 2]-first.ball[1, 2])*HZ,
+                               .5*(1.-1./13)**2)
