@@ -241,6 +241,23 @@ class Game:
             if e["tick"] <= stop and e["type"] != "score":
                 self.events.append(e)
 
+    def _protect_return(self, send, end, target, hip):
+        """Estimate space along the rising half of a pivot dribble."""
+        ticks = np.arange((send+end)//2, end+1)
+        fraction = ((ticks-send)/(end-send))[:, None]
+        start = self.ball[send, :2]
+        front = start + fraction*(target[:2]-start)
+        wide = start + fraction*(hip[:2]-start)
+        players = self.floor.xy[ticks]
+        guards = players[:, sides(self.handler)[1]]
+        space = distance(front[:, None], guards).min()
+        gain = distance(wide[:, None], guards).min()-space
+        # Bring it beside the hip only if it clears the defender and
+        # leaves the handler room to stride through the turn.
+        room = distance(wide, players[:, self.handler]).min()
+        protect = _ease(np.clip(min(.5-space, gain, room-.38)/.08, 0., 1.))
+        return target + protect*(hip-target)
+
     def drive(self, goal, cycles=2, *, crossover=False):
         actor = self.handler
         for _ in range(cycles):
@@ -265,6 +282,7 @@ class Game:
                 across += turn*(-.075-across)
                 forward, wide = (.26, -.08) if crossover else (.142, .222)
             self.tuck(start, send, ahead*height, across*height)
+            pivot = turn and not outside and not crossover
             if crossover:
                 self.side *= -1
                 self.primary = 1-self.primary
@@ -273,6 +291,10 @@ class Game:
                 crossover = False
             target = self.grip(actor, end, (.18+turn*(forward-.18))*height,
                                (.17+turn*(wide-.17))*height, .56)
+            if pivot:
+                hip = self.grip(actor, end, (.18+turn*(.25-.18))*height,
+                                (.17+turn*(.155-.17))*height, .56)
+                target = self._protect_return(send, end, target, hip)
             v = physics.bounce_aim(self.ball[send], target, end-send, court=self.court)
             trace = physics.flight(self.ball[send], v, end-send, court=self.court)
             self._trace(trace, send, end)

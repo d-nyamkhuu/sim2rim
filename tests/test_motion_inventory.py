@@ -182,6 +182,18 @@ class MotionInventory(unittest.TestCase):
         u = np.clip((axis*delta).sum(1)/(axis*axis).sum(1), 0., 1.)
         self.assertGreater(np.linalg.norm(delta-u[:, None]*axis, axis=1).min(), .235)
 
+    def test_post_inbound_pivot_protects_the_rising_dribble_from_the_guard(self):
+        clip = simulate(start="stepback_three", hand="left", seed=1, fps=HZ, duration=6.2)
+        events = clip["events"]
+        start = next(e["tick"] for e in events if e["type"] == "hesitation")
+        bounce = next(e["tick"] for e in events if e["type"] == "floor_bounce" and e["tick"] > start)
+        catch = next(e for e in events if e["type"] == "dribble_end" and e["tick"] > bounce)
+        self.assertTrue(clip["frames"][catch["tick"]]["hand_contact"][catch["player"]].any())
+        clip["frames"] = clip["frames"][start:catch["tick"]+1]
+        metrics = measure(clip)["overall"]
+        self.assertGreater(metrics["ball_to_shin_or_shoe_axis_m"]["min"], .19)
+        self.assertLess(metrics["palm_landmark_error_m"]["max"], .04)
+
     def test_turn_direction_keeps_post_catch_bounce_outside_the_legs(self):
         for scene in ("toe_on_line", "free_throw", "make_three", "make_floater", "stepback_three"):
             with self.subTest(scene=scene):
