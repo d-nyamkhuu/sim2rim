@@ -117,6 +117,24 @@ class MatchingTests(unittest.TestCase):
                 names = {s["action"] for s in result["replay_metadata"]["matching"]["selections"]}
                 self.assertIn("free_throw" if start == "free_throw" else "contest", names)
 
+    def test_running_contest_preserves_the_reach_during_a_short_stride(self):
+        for outcome in ("foul_shooting", "and_one"):
+            with self.subTest(outcome=outcome):
+                options = dict(self.options, start="halfcourt", outcomes=[outcome])
+                result = simulate(**options, fps=120, solve_contacts=True, keep_baseline=True)
+                native = result["baseline"]
+                actor = next(e["player"] for e in result["events"] if e["type"] == "contest")
+                # A seven-tick stride was squeezing a 52-tick contest leap
+                # between toe-off and touchdown, snapping the hand upward.
+                self.assertTrue(field(native, "airborne")[72:79, actor].all())
+                selections = result["replay_metadata"]["matching"]["selections"]
+                self.assertFalse(any(s["action"] == "contest" and s["player"] == actor
+                                     and s["start"] <= 73 <= s["end"] for s in selections))
+                hand = field(result, "joints")[66:81, actor, J["r_hand"]]
+                self.assertLess(np.linalg.norm(np.diff(hand, axis=0), axis=1).max()*120, 12.)
+                for key in ("foot_contact", "hand_contact", "action", "ball_pos"):
+                    np.testing.assert_array_equal(field(native, key), field(result, key))
+
     def test_projection_uses_native_hands(self):
         info = self.solved["replay_metadata"]["contacts"]
         self.assertLess(info["after"]["foot_slide_mps"], .01)

@@ -228,7 +228,13 @@ def _finish(track, candidates, start, release, end, left_handed):
             if src > 0 and start < plant < takeoff:
                 knots["plant"] = plant, src
             if air[-1] < end:
-                knots["landing"] = int(air[-1]) + 1, ev["landing"]
+                landing = int(air[-1]) + 1
+                # Both feet can briefly leave the floor during a running
+                # contest. Keep the native reach if fitting a catalog leap
+                # into that stride would more than double its playback rate.
+                if clip.action == "contest" and ev["landing"] - ev["takeoff"] > 2 * (landing - takeoff):
+                    continue
+                knots["landing"] = landing, ev["landing"]
         if release is not None:
             knots["release"] = release, ev["release"]
             if "guide_off" in ev:
