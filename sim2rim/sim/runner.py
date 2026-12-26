@@ -29,8 +29,22 @@ def build_script(g: Game):
 
 def simulate(duration=10.0, fps=30.0, seed=0, court="nba", start=None, outcomes=None, weights=None,
              defense="man", warmup=0.6, teams=None, n_refs=3, progress=None, pace=1.0, board_shape="rect",
-             required_event=None, max_event_attempts=8, environment=None):
-    """Collect frames, events and game state. Pass defense=None to sample a dataset scheme."""
+             required_event=None, max_event_attempts=8, environment=None, *, fixed_clock=False):
+    """Collect frames and game state. Fixed mode samples a procedural 120 Hz recording."""
+    options = dict(duration=duration, seed=seed, court=court, start=start, outcomes=outcomes, weights=weights,
+                   defense=defense, warmup=warmup, teams=teams, n_refs=n_refs, progress=progress, pace=pace,
+                   board_shape=board_shape, required_event=required_event, max_event_attempts=max_event_attempts,
+                   environment=environment)
+    if fixed_clock:
+        from .replay import record, sample_count
+        sample_count(duration, fps)
+        return record(**options).sample(fps)
+    return _run(fps=fps, **options)
+
+
+def _run(*, fps, duration, seed, court="nba", start=None, outcomes=None, weights=None, defense="man",
+         warmup=0.6, teams=None, n_refs=3, progress=None, pace=1.0, board_shape="rect", required_event=None,
+         max_event_attempts=8, environment=None, procedural_only=False):
     if max_event_attempts < 1:
         raise ValueError("max_event_attempts must be positive")
     selector = event_selector(required_event) if required_event is not None else None
@@ -53,11 +67,12 @@ def simulate(duration=10.0, fps=30.0, seed=0, court="nba", start=None, outcomes=
         if attempt and required_event == "steal" and outcomes is None and not weights:
             plans = ["steal_pass" if attempt % 2 else "steal_dribble"]
         result = _simulate_once(duration, fps, candidate, court, start, plans, weights, defense,
-                                warmup, teams, n_refs, progress, pace, board_shape, environment)
+                                warmup, teams, n_refs, progress, pace, board_shape, environment, procedural_only)
         match = matching_event(result["events"], selector) if selector else None
         if selector and match is None:
             continue
-        apply_capture(result["frames"], result["game"].people, fps)
+        if not procedural_only:
+            apply_capture(result["frames"], result["game"].people, fps)
         heights = {p.pid: p.body.height for p in result["game"].people}
         steady_elbows(result["frames"], fps, heights=heights)
         court_spec = getattr(result["game"], "c", None)
@@ -104,12 +119,12 @@ def _clear_recorded_path(frames, heights, fps, radius):
 
 
 def _simulate_once(duration, fps, seed, court, start, outcomes, weights, defense, warmup,
-                   teams, n_refs, progress, pace, board_shape, environment):
+                   teams, n_refs, progress, pace, board_shape, environment, procedural_only=False):
     rng = np.random.default_rng(seed)
     c = get_court(court, board_shape)
     director = Director(rng, weights=weights, forced=outcomes, pace=pace)
     g = Game(c, rng, fps=fps, director=director, start=start, defense=defense, n_refs=n_refs, teams=teams,
-             environment=environment)
+             environment=environment, procedural_only=procedural_only)
     # warm up: feet plant / bodies settle. Half-court / transition starts hold the play for the warm-up time
     # (game_script reads g.warmup) so no decisive action is cut off before frame 0.
     g.warmup = warmup
@@ -126,8 +141,9 @@ def _simulate_once(duration, fps, seed, court, start, outcomes, weights, defense
         snap = g.snapshot()
         tick, pivot, steps = snap["held_footwork"]
         snap["held_footwork"] = (-1 if tick < 0 else max(0, (tick - n_warm) // g.k), pivot, steps)
-        snap["_capture"] = [(g.ball.dribble_phase if p.act.name in DRIBBLES else p.info["tn"],
-                             p.act.t0, p.left_handed ^ p.act.mirror, g.ball.dribble_hand) for p in g.people]
+        if not procedural_only:
+            snap["_capture"] = [(g.ball.dribble_phase if p.act.name in DRIBBLES else p.info["tn"],
+                                 p.act.t0, p.left_handed ^ p.act.mirror, g.ball.dribble_hand) for p in g.people]
         g.cut_flag = False
         frames.append(snap)
         if progress and len(frames) % 30 == 0:
@@ -147,11 +163,14 @@ def _simulate_once(duration, fps, seed, court, start, outcomes, weights, defense
     for e in g.events:
         # phase markers raised while the scene settled (before frame 0) describe the state the clip opens in
         d = asdict(e)
+        step = d.pop("step") - n_warm
         d["t"] = float(e.t - t0)
         if e.t < t0 and (e.type in ("warmup", "break", "period_start", "timeout", "period_end", "game_end")
                          or opening_setup.get(e.type) is e):
             d["t"] = 0.0
-        d["frame"] = int(math.floor(d["t"] * fps + 1e-6))
+            step = 0
+        # The recording path takes one sample per step, even across long warmups.
+        d["frame"] = step if procedural_only else int(math.floor(d["t"] * fps + 1e-6))
         if d["frame"] < 0 or d["frame"] >= n_frames:
             continue
         events.append(d)

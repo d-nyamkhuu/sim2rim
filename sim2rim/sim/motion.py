@@ -410,7 +410,8 @@ class ActionState:
 class Animator:
     """Turns kinematic state + action into joints for one person."""
 
-    def __init__(self, body: Body, rng: np.random.Generator, left_handed: bool = False):
+    def __init__(self, body: Body, rng: np.random.Generator, left_handed: bool = False, *, procedural_only=False):
+        self.procedural_only = procedural_only
         self.b, self.rng, self.left_handed = body, rng, left_handed
         self.phase = rng.random()
         self.mocap_phase = self.phase - 0.38
@@ -455,7 +456,7 @@ class Animator:
         # Per-player CMU gait variant & NBA-calibrated style variation (independent RNG so seeded game / shot streams stay unchanged).
         self._vseed = (int(self.phase * 2 ** 32) ^ 0x51A7E) + int(body.height * 1e6)
         vrng = np.random.default_rng(self._vseed)
-        lib0 = _mocap.get_library() if USE_MOCAP else None
+        lib0 = _mocap.get_library() if USE_MOCAP and not self.procedural_only else None
         self.loco_variants = lib0.pick_variants(vrng) if lib0 is not None else None
         self.vstyle = dict(
             arm_relax=float(vrng.uniform(0.75, 1.25)),
@@ -625,7 +626,7 @@ class Animator:
         self.latf, self.backf = lerp(self.latf, lat_t, min(dt * 8, 1.0)), lerp(self.backf, back_t, min(dt * 8, 1.0))
         latf, backf = self.latf, self.backf
 
-        lib, mweights, v_walk, v_top = (_mocap.get_library() if USE_MOCAP else None), None, None, None
+        lib, mweights, v_walk, v_top = (_mocap.get_library() if USE_MOCAP and not self.procedural_only else None), None, None, None
         if lib is not None:
             vscale = math.sqrt(G * b.leg_len)
             v_walk, v_top = float(lib.speed[lib.i_walk]) * vscale, float(lib.speed[lib.fwd[-1]]) * vscale

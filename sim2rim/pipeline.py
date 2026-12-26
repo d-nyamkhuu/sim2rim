@@ -219,6 +219,7 @@ class ClipConfig:
     id_pass: bool = True
     lens_distortion: bool = False
     cameras: list[str] | None = None
+    fixed_clock: bool = False
 
 
 def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
@@ -642,6 +643,9 @@ def config_fingerprint(cfg: ClipConfig) -> str:
     """Stable hash of every ClipConfig field that affects a clip's rendered content or labels."""
     import hashlib
     d = {k: v for k, v in asdict(cfg).items() if k not in _FINGERPRINT_EXCLUDE}
+    # Preserve fingerprints for clips prepared before the optional fixed clock was added.
+    if not cfg.fixed_clock:
+        d.pop("fixed_clock")
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=_json_default).encode()).hexdigest()[:16]
 
 
@@ -681,6 +685,8 @@ def _marker_matches_cfg(meta: dict, cfg: ClipConfig | None) -> bool:
         return True
     if "fingerprint" in meta:
         return meta["fingerprint"] == config_fingerprint(cfg)
+    if cfg.fixed_clock:
+        return False
     return not any(meta.get(k) != v for k, v in (("seed", cfg.seed), ("duration", cfg.duration), ("fps", cfg.fps)))
 
 
@@ -962,7 +968,8 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
     res = simulate(duration=cfg.duration, fps=cfg.fps, seed=cfg.seed, court=court, start=start, outcomes=cfg.outcomes,
                    weights=cfg.outcome_weights, defense=cfg.defense, pace=cfg.pace,
                    board_shape=sample_board_shape(cfg.seed, env_type), environment=env_type,
-                   required_event=cfg.required_event, max_event_attempts=cfg.max_event_attempts)
+                   required_event=cfg.required_event, max_event_attempts=cfg.max_event_attempts,
+                   **({"fixed_clock": True} if cfg.fixed_clock else {}))
     if "selection" in res:
         progress(f"[sim2rim] matched {cfg.required_event} at frame {res['selection']['frame']} on attempt {res['selection']['attempts']}")
     os.makedirs(clip_dir, exist_ok=True)
@@ -1004,6 +1011,9 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
     )
     if "selection" in res:
         meta["selection"] = res["selection"]
+    if "clock" in res:
+        meta["clock"] = res["clock"]
+        gt["timestamps"] = np.array([f["t"] for f in frames], dtype=float)
     from .broadcast import display_timeline, venue_displays
     meta["display"] = display_timeline(g.c, start, frames, res["events"], cfg.fps)
     if clock_showcase and env_type == "arena":

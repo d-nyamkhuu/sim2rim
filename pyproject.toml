@@ -60,6 +60,7 @@ sim2rim = "sim2rim.cli:main"
 include = ["sim2rim*"]
 
 [tool.setuptools.package-data]
+"sim2rim" = ["replay_viewer.html"]
 "sim2rim.assets" = ["fonts/*"]
 
 [tool.ruff]

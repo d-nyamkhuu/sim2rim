@@ -54,9 +54,9 @@ def dunk_ballistic(src: np.ndarray, rim: np.ndarray) -> tuple[np.ndarray, np.nda
 
 
 class Person:
-    def __init__(self, pid, kind, team, number, role, body, rng, left_handed=False):
+    def __init__(self, pid, kind, team, number, role, body, rng, left_handed=False, *, procedural_only=False):
         self.pid, self.kind, self.team, self.number, self.role = pid, kind, team, number, role
-        self.body, self.left_handed, self.anim = body, left_handed, Animator(body, rng, left_handed)
+        self.body, self.left_handed, self.anim = body, left_handed, Animator(body, rng, left_handed, procedural_only=procedural_only)
         self.pos, self.vel = np.zeros(2), np.zeros(2)
         self.yaw = self.turn_rate = self.spot_t = 0.0
         self.speed_cap, self.decel = 3.0, 8.0
@@ -85,6 +85,7 @@ class Event:
     other: int | None = None
     xy: tuple | None = None
     attrs: dict = field(default_factory=dict)
+    step: int = 0
 
 
 class Ball:
@@ -173,7 +174,7 @@ class Game:
 
     def __init__(self, court: CourtSpec, rng: np.random.Generator, fps: float = 30.0, teams=None,
                  director: Director | None = None, start: str = "halfcourt", defense: str = "man",
-                 n_refs: int = 3, attack_side0: int | None = None, environment=None):
+                 n_refs: int = 3, attack_side0: int | None = None, environment=None, *, procedural_only=False):
         self.c, self.rng, self.fps, self.start = court, rng, fps, start
         self.k = max(1, int(math.ceil(60.0 / fps)))
         self.dt, self.t, self.warmup, self.step_i, self.possession = 1.0 / (fps * self.k), 0.0, 0.0, 0, 0
@@ -196,18 +197,20 @@ class Game:
         self.attack_side0 = attack_side0 if attack_side0 is not None else int(rng.choice([-1, 1]))
         self.dead_ball, self.cut_flag, self.oob_check = False, False, True
         self.whistle_t = self.screen_contact = self.script = self.last_pass = self.phase = None
-        self._build_people(teams or [{}, {}], n_refs)
+        self._build_people(teams or [{}, {}], n_refs, procedural_only)
 
-    def _build_people(self, teams, n_refs):
+    def _build_people(self, teams, n_refs, procedural_only):
         rng, pid = self.rng, 0
         for team in (0, 1):
             nums = teams[team].get("numbers") or list(rng.choice(np.r_[0:56], 5, replace=False))
             for i, role in enumerate(ROLES):
                 body = Body(float(rng.uniform(*ROLE_HEIGHT[role])), build=float(rng.uniform(0.95, 1.12)) + (0.04 if role in ("PF", "C") else 0))
-                self.people.append(Person(pid, "player", team, int(nums[i]), role, body, rng, left_handed=bool(rng.random() < 0.12)))
+                self.people.append(Person(pid, "player", team, int(nums[i]), role, body, rng,
+                                          left_handed=bool(rng.random() < 0.12), procedural_only=procedural_only))
                 pid += 1
         for _ in range(n_refs):
-            p = Person(pid, "referee", None, -1, "REF", Body(float(rng.uniform(*ROLE_HEIGHT["REF"])), build=float(rng.uniform(0.95, 1.15))), rng)
+            p = Person(pid, "referee", None, -1, "REF", Body(float(rng.uniform(*ROLE_HEIGHT["REF"])),
+                       build=float(rng.uniform(0.95, 1.15))), rng, procedural_only=procedural_only)
             p.max_speed = 6.0
             self.people.append(p)
             pid += 1
@@ -224,7 +227,7 @@ class Game:
         xy = None if xy is None else (float(xy[0]), float(xy[1]))
         if getattr(self, "phase", None):
             attrs.setdefault("phase", self.phase)
-        ev = Event(self.t, type_, team, player, other, xy, attrs)
+        ev = Event(self.t, type_, team, player, other, xy, attrs, self.step_i)
         self.events.append(ev)
         return ev
 

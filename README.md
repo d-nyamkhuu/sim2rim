@@ -526,6 +526,8 @@ uv run sim2rim verify out/smoke
 * **[docs/COLAB.md](docs/COLAB.md)** — Rendering on Google Colab GPUs: setup script, EEVEE driver fix, workers per GPU, and where render time goes.
 * **[docs/ASSETS.md](docs/ASSETS.md)** — Provenance and full licensing table for every third-party tool, HDRI, MakeHuman pack, and CMU motion-capture clip.
 * **[docs/research.md](docs/research.md)** — Survey of basketball video analytics tasks and standard dataset formats behind `sim2rim`'s design.
+* **[Fixed-clock replay](docs/FIXED_REPLAY.md)** — Record a possession at 120 Hz and inspect its movements and contacts in an offline 3D viewer.
+* **[Full-body motion catalog](docs/MOTION_CATALOG.md)** — Standalone 120 Hz movement library, video references, coverage and rebuild instructions.
 
 ### Design Notes & Current Limitations
 

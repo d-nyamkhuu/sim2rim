@@ -155,17 +155,8 @@ def frame_metrics(frames, fps, heights=None, events=(), radius=R_BALL):
     ax = g("head_top") - ank
     tilt = np.degrees(np.arctan2(np.linalg.norm(ax[..., :2], axis=-1), ax[..., 2]))
     body[..., 2] = np.where(air, tilt, np.nan)
-    # planted-foot slide: slower of toe and heel horizontal speed, foot flagged in contact on both frames
-    sk = np.full((T, P), np.nan)
-    if T > 1:
-        sp = []
-        for s in "lr":
-            sp.append(np.minimum(*(np.linalg.norm(np.diff(g(f"{s}_{k}")[..., :2], axis=0), axis=-1) * fps
-                                   for k in ("toe", "heel"))))
-        sp = np.stack(sp, -1)                                                       # [T-1,P,2]
-        ok = fc[1:] & fc[:-1] & ~air[1:, :, None] & ~air[:-1, :, None] & ~newseg[1:, None, None]
-        s = np.where(ok, sp, -np.inf).max(-1)
-        sk[1:] = np.where(np.isfinite(s), s, np.nan)
+    from sim2rim.sim.diagnostics import planted_speed
+    sk = planted_speed(jt, fc, air, newseg, fps)
     body[..., 3] = sk
     # High-percentile speeds alone miss rare, single-frame failures.
     body[..., BODY.index("slip")] = np.where(np.isfinite(sk), sk / fps > 0.05, np.nan)
