@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -315,16 +316,21 @@ class Footwork(unittest.TestCase):
         np.testing.assert_allclose(np.diff(ankle, axis=0), 0.)
 
     def test_dribble_turn_transfers_load_without_dragging_the_plant(self):
-        from sim2rim.bridge import simulate
-
-        for outcome, first, stop in (("make_three", 602, 622), ("miss_jumper", 481, 501)):
+        # Reproduce the difficult pivots regardless of changes to shot
+        # selection, rebounding routes or the subsequent possession.
+        # Cropped solve inputs from 92cf9e0 halfcourt seed 1, actor 7 at
+        # 120 Hz. Row 77 is tick 602 or 481 respectively. The gait phase
+        # accounts for the prefix trimmed from the original route.
+        for outcome, phase in (("make_three", .58447978467), ("miss_jumper", .60715889461)):
             with self.subTest(outcome=outcome):
-                replay = simulate(start="halfcourt", seed=1, duration=6., fps=HZ,
-                                  outcomes=[outcome])
-                h = replay["people"][7]["height"]
-                frames = replay["frames"][first:stop]
-                self.assertTrue(all(f["foot_contact"][7, 0] for f in frames))
-                joints = np.stack([f["joints"][7] for f in frames]).astype(float)
+                path = Path(__file__).with_name("fixtures")/(outcome+".csv")
+                route = np.loadtxt(path, delimiter=",")
+                h = 1.96003597607
+                replay = solve(h, route[:, :2], route[:, 2:4], route[:, 4:7],
+                               route[:, 7:9].astype(bool), jump=route[:, 9],
+                               defender=route[:, 10], phase=phase, cadence=.96963196604, side=-1)
+                self.assertTrue(replay.feet[77:97, 0].all())
+                joints = replay.joints[77:97]
                 heel, toe = joints[:, J["l_heel"]], joints[:, J["l_toe"]]
                 left = joints[:, J["l_hip"]]-joints[:, J["r_hip"]]
                 facing = np.arctan2(-left[:, 0], left[:, 1])
@@ -338,7 +344,7 @@ class Footwork(unittest.TestCase):
                 hip[:, 2] = .38*h
                 reach = np.linalg.norm(joints[:, J["l_ankle"]]-hip, axis=1)
                 self.assertLessEqual(reach.max(), .487*h)
-                near = np.stack([f["joints"][7] for f in replay["frames"][first-8:stop]])
+                near = replay.joints[69:97]
                 soles = []
                 for side in ("l_", "r_"):
                     base = near[:, J[side+"heel"]]
@@ -353,6 +359,45 @@ class Footwork(unittest.TestCase):
                 np.testing.assert_allclose(np.minimum(speed(heel), speed(toe)), 0., atol=1.e-8)
                 self.assertGreater(toe[:, 2].max(), .01)
                 np.testing.assert_allclose(np.linalg.norm(axis, axis=1), .15*h, atol=1.e-6)
+
+    def test_live_recovery_tracks_keep_the_load_bearing_landmark_fixed(self):
+        # Game decisions can move either footfall. Check every overlap
+        # of consecutive contacts for both shoes in the same live windows.
+        from sim2rim.bridge import simulate
+
+        for outcome, first in (("make_three", 602), ("miss_jumper", 481)):
+            with self.subTest(outcome=outcome):
+                replay = simulate(start="halfcourt", seed=1, duration=6., fps=HZ,
+                                  outcomes=[outcome])
+                h = replay["people"][7]["height"]
+                frames = replay["frames"][first-8:first+20]
+                ground = np.stack([f["foot_contact"][7] for f in frames])
+                p = np.stack([f["joints"][7] for f in frames]).astype(float)
+
+                def pair(name):
+                    return p[:, [J["l_"+name], J["r_"+name]]]
+
+                heel, toe = pair("heel"), pair("toe")
+                axis = toe-heel
+                center = .65*heel+.35*toe-p[:, None, J["pelvis"]]
+                pressure = np.linalg.norm(center[:, :, :2], axis=-1)
+                self.assertLessEqual(pressure[ground].max(), .34*h+1.e-8)
+                hip = pair("hip")
+                hip[:, :, 2] = .38*h
+                reach = np.linalg.norm(pair("ankle")-hip, axis=-1)
+                self.assertLessEqual(reach[ground].max(), .487*h)
+                soles = heel[:, :, None]+np.linspace(.08, .92, 9)[:, None]*axis[:, :, None]
+                gap = np.linalg.norm(soles[:, 0, :, None]-soles[:, 1, None], axis=-1)
+                self.assertGreater(gap.min(), .09)
+                overlap = ground[:-1] & ground[1:]
+                self.assertTrue(overlap.any())
+
+                def speed(point):
+                    return np.linalg.norm(np.diff(point, axis=0), axis=-1)*HZ
+
+                drift = np.minimum(speed(heel), speed(toe))
+                np.testing.assert_allclose(drift[overlap], 0., atol=1.e-8)
+                np.testing.assert_allclose(np.linalg.norm(axis, axis=-1), .15*h, atol=1.e-6)
 
     def test_turning_on_either_heel_preserves_the_rigid_shoe(self):
         from rim.gait import _open_landing
