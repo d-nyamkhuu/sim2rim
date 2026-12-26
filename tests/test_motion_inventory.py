@@ -82,6 +82,23 @@ class MotionInventory(unittest.TestCase):
                     separation = np.linalg.norm(delta-u[:, None]*axis, axis=1)
                     self.assertGreater(separation.min(), .19)
 
+    def test_spin_and_behind_back_clear_the_stride_on_both_hands(self):
+        for start in ("spin_move", "behind_back_drive"):
+            for hand in ("left", "right"):
+                with self.subTest(start=start, hand=hand):
+                    clip = simulate(start=start, seed=1, fps=HZ, duration=6., hand=hand)
+                    clip["frames"] = clip["frames"][:128]
+                    audit = measure(clip)["overall"]
+                    self.assertGreater(audit["ball_to_shin_or_shoe_axis_m"]["min"], .18)
+                    self.assertLess(audit["palm_landmark_error_m"]["max"], .04)
+                    self.assertLess(audit["speed_mps"]["max"], 21.)
+                    releases = [e["tick"] for e in clip["events"] if e["type"] == "dribble_start"]
+                    primary = int(hand == "right")
+                    for i in range(2):
+                        hands = clip["frames"][releases[i]]["hand_contact"][0]
+                        active = primary if i == 0 or start == "spin_move" else 1-primary
+                        self.assertTrue(hands[active])
+
     def test_reaimed_dribble_metadata_reproduces_flight(self):
         from rim import physics
         from rim.game import Game
@@ -91,6 +108,11 @@ class MotionInventory(unittest.TestCase):
         np.testing.assert_array_equal(game.replay().ball, replay.ball)
         self.assertEqual(game.replay().events, replay.events)
         self.assertGreater(abs(game.ball[:len(replay)]-replay.ball).max(), .01)
+        changed = np.flatnonzero(np.linalg.norm(replay.ball-game.ball[:len(replay)], axis=1) > .01)
+        start, send, _, _, _ = next(d for d in game.dribbles if d[0] < changed[0] < d[2])
+        for crop in (start+10, send+8):
+            game.end = crop
+            np.testing.assert_allclose(game.replay().ball, replay.ball[:crop+1], atol=1e-6)
         for release in (e for e in replay.events if e["type"] == "dribble"):
             t = release["tick"]
             n = min(47, len(replay)-t-1)

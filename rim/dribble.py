@@ -12,33 +12,50 @@ from .timeline import J
 def _lane(joints, path, radius, hand, height, weight):
     # The shoe sits above the heel/toe landmarks. Sample both sides of
     # each ankle, including the toe box when a sole rolls off the floor.
-    ankle, knee, heel, toe = (joints[:, :, [J["l_"+part], J["r_"+part]]]
-                              for part in ("ankle", "knee", "heel", "toe"))
+    ankle, knee, hip, heel, toe = (joints[:, :, [J["l_"+part], J["r_"+part]]]
+                                   for part in ("ankle", "knee", "hip", "heel", "toe"))
     shin = ankle[..., None, :] + (knee-ankle)[..., None, :]*np.linspace(0., 1., 6)[:, None]
     shoe = heel[..., None, :] + (toe-heel)[..., None, :]*np.linspace(0., 1., 5)[:, None]
     shoe[..., 2] += .053
-    points = np.concatenate((shin, shoe), axis=3).reshape(len(joints), -1, 3)
-    delta = path[:, None]-points
+    thigh = knee[..., None, :] + (hip-knee)[..., None, :]*np.linspace(.2, 1., 5)[:, None]
+    legs = np.concatenate((shin, shoe, thigh), axis=3).reshape(*joints.shape[:2], -1, 3)
+    body = joints[:, :, [J["pelvis"], J["spine"], J["chest"], J["neck"], J["head"]]]
+    points = np.concatenate((legs, body), axis=2)
+    radii = np.array(([.095]*11+[.11]*5)*2+[.145, .14, .15, .09, .14])
+    delta = path[:, None, None]-points
     # Only evaluate obstacles reachable by a candidate trajectory.
-    t, j = np.nonzero(norm(delta) < radius+.10+.38*weight[:, None])
+    t, p, j = np.nonzero(norm(delta) < radius+radii+.38*weight[:, None, None])
     if not len(t):
         return None
-    obstacle = delta[t, j]
-    clearance = radius+.095
-    if norm(obstacle).min() >= clearance:
+    obstacle = delta[t, p, j]
+    clearance = radius+radii[j]
+    original = clearance-norm(obstacle)
+    if original.max() <= 0.:
         return None
     angle = np.linspace(0., 2.*np.pi, 24, endpoint=False)
     xy = np.stack((np.cos(angle), np.sin(angle), np.zeros_like(angle)), axis=-1)
     shifts = (xy[:, None]*np.linspace(.04, .36, 9)[:, None]).reshape(-1, 3)
     # The contact palm sits on top of the ball. Reserve some arm length
     # for wrist flexion and the elbow, even with a fully extended dribble.
-    shifts = shifts[norm(hand+shifts) <= .361*height]
+    # Check the whole tuck too. A valid launch can still pull the
+    # wrist through the shoulder on the way down from a high catch.
+    distance = norm(hand[:, None]+weight[1:len(hand)+1, None, None]*shifts)
+    current = norm(hand)[:, None]
+    reachable = (distance <= np.maximum(current, .361*height)+.001)
+    reachable &= distance >= np.minimum(current, .144*height)-.001
+    shifts = shifts[reachable.all(axis=0)]
     if not len(shifts):
         return None
-    gaps = norm(obstacle[:, None] + weight[t, None, None]*shifts).min(axis=0)
-    cost = np.maximum(0., clearance-gaps) + .065*norm(shifts)
+    gaps = norm(obstacle[:, None] + weight[t, None, None]*shifts)
+    depth = np.maximum(0., clearance[:, None]-gaps)
+    # An inward detour must not solve a stride at the expense of passing
+    # through the thigh, torso or head in the initial tuck.
+    upper = (j >= 32) | (j % 16 >= 11)
+    unsafe = (depth[upper] > np.maximum(0., original[upper, None])+.001).any(axis=0)
+    cost = depth.max(axis=0) + .065*norm(shifts)
+    cost[unsafe] = np.inf
     best = cost.argmin()
-    return shifts[best] if cost[best] < clearance-norm(obstacle).min() else None
+    return shifts[best] if cost[best] < original.max() else None
 
 
 def clear_dribbles(game, joints):
@@ -50,24 +67,27 @@ def clear_dribbles(game, joints):
     candidate = game
     events = {}
     for start, send, end, release, bounce in game.dribbles:
-        if send >= len(joints):
+        if start >= game.end:
             continue
         actor = release["actor"]
         stop = min(end, len(joints))
-        path = game.ball[send:stop]
-        flight = np.arange(len(path))
+        path = game.ball[start:stop]
+        flight = np.arange(stop-send)
         impact = bounce["contact_tick"]-send
         tangent = physics.FLOOR_TANGENTIAL
         elapsed = np.minimum(flight, impact)+tangent*np.maximum(0., flight-impact)
-        weight = 1.-elapsed/(impact+tangent*(end-send-impact))
+        rise = smooth(np.linspace(0., 1., send-start+1))
+        weight = np.r_[rise[:-1], 1.-elapsed/(impact+tangent*(end-send-impact))]
         side = game.hands[send, actor].argmax()
         shoulder = J["l_shoulder"] if side == 0 else J["r_shoulder"]
-        hand = game.targets[send, actor, side]-joints[send, actor, shoulder]
-        shift = _lane(joints[send:stop], path, game.court.ball_radius, hand,
+        tuck = slice(start+1, send+1)
+        palm = game.targets[tuck, actor, side]
+        hand = palm-joints[tuck, actor, shoulder]
+        shift = _lane(joints[start:stop], path, game.court.ball_radius, hand,
                       game.actors[actor]["height"], weight)
         if shift is None:
             continue
-        launch = path[0]+shift
+        launch = game.ball[send]+shift
         v = physics.bounce_aim(launch, game.ball[end], end-send, court=game.court)
         trace = physics.flight(launch, v, end-send, court=game.court)
         if len(trace.events) != 1 or trace.events[0]["type"] != "bounce":
@@ -84,7 +104,7 @@ def clear_dribbles(game, joints):
         events[id(bounce)] = dict(event, actor=actor, tick=send+event["tick"],
                                   contact_tick=send+event["contact_tick"])
         events[id(release)] = dict(release, velocity=v.tolist())
-        blend = smooth(np.linspace(0., 1., send-start+1))[:, None]*shift
+        blend = rise[:, None]*shift
         candidate.ball[start:send] += blend[:-1]
         candidate.targets[start+1:send+1, actor, side] += blend[1:]
         candidate.ball[send:end] = trace.positions[:-1]

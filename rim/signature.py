@@ -114,21 +114,45 @@ def _move(game, move, destination, side):
         k = start+12
         end_hand = 1-primary if switch else primary
         lateral = right(facing[k])*(2*primary-1)
-        launch = xy[k] + .38*lateral + (-.21 if switch else .36)*facing[k]
-        contact = xy[stop] + .32*(2*end_hand-1)*right(facing[stop])
-        contact += (-.23 if switch else .33)*facing[stop]
-        point, target = np.r_[launch, 1.02], np.r_[contact, 1.07]
+        if move == "spin_move":
+            # Reach across the turn, then receive outside the hips. Shorten
+            # the last return to leave room for the gather.
+            ahead, across = .60, .10 if i == 0 else .26
+            catch, wide = (.40, .62) if i == 0 else (.04, .50)
+        elif switch:
+            # Cross behind the trailing foot, keeping both wrists out of
+            # the spine as the other hand takes over.
+            ahead, across, catch, wide = -.50, .38, -.49, .31
+        elif move == "behind_back_drive":
+            ahead, across, catch, wide = .01, .59, .29, .48
+        else:
+            ahead, across, catch, wide = .36, .38, .33, .32
+        launch = xy[k]+ahead*facing[k]+across*lateral
+        contact = xy[stop]+catch*facing[stop]+wide*(2*end_hand-1)*right(facing[stop])
+        point = np.r_[launch, .56*game.actors[actor]["height"]]
+        target = np.r_[contact, .57*game.actors[actor]["height"]]
         velocity = bounce_aim(point, target, stop-k, court=game.court)
         ball = flight(point, velocity, stop-k, court=game.court)
         game.ball[a+start:a+k] = curve(t[start:k], [
             (start, game.ball[a+start], [0., 0., 1.]), (k, point, velocity)])
+        if switch:
+            u = np.linspace(0., 1., k-start+1)
+            # Sweep down and out around the hip, keeping the wrist far
+            # enough below the shoulder for the elbow to stay folded.
+            game.ball[a+start:a+k] += np.sin(np.pi*u[:-1, None])**2*np.r_[.25*lateral, -.19]
         game.ball[a+k:a+stop+1] = ball.positions
         game.owner[a+start:a+stop+1] = actor
         game.hands[a+start:a+stop+1, actor] = False
         game.hands[a+start:a+k+1, actor, primary] = True
         game.hands[a+stop, actor, end_hand] = True
-        game.event("dribble", actor, a+k, velocity=velocity.tolist())
+        offset = game.court.ball_radius*(np.r_[.6*f, .8] if switch else np.array([0., 0., 1.]))
+        tuck = slice(a+start+1, a+k+1)
+        game.targets[tuck, actor, primary] = game.ball[tuck]+offset
+        game.targets[a+stop, actor, end_hand] = game.ball[a+stop]+offset
+        release = game.event("dribble", actor, a+k, velocity=velocity.tolist())
         _event_trace(game, ball, a+k, actor)
+        if len(ball.events) == 1 and ball.events[0]["type"] == "bounce":
+            game.dribbles.append((a+start, a+k, a+stop, release, game.events[-1]))
         game.event("receive", actor, a+stop)
         primary = end_hand
 
