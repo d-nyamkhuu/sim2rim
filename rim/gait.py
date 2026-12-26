@@ -217,14 +217,14 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
     return rig.foot(base, direction, pitch)
 
 
-def _separate(shoes, feet, left, height, ball):
+def _separate(shoes, feet, left, height, ball, root=None):
     """Reserve room for both shoes before committing the next plant.
 
     A crossover stride can be clear when one shoe passes in front of or
     above the other. Only widen the step when the two soles share space.
     Carry each adjusted foothold through its entire stance, including rolls.
     """
-    _, heel, toe = shoes
+    ankle, heel, toe = shoes
     # Approximate each sole by a capsule from heel to toe box. Compute
     # lateral clearance at the same fore-aft position and elevation.
     axis = toe - heel
@@ -237,20 +237,26 @@ def _separate(shoes, feet, left, height, ball):
     short = np.maximum(0., radius-across)*danger
     # Both feet share the load. A high-speed crossing outside the shoe
     # capsule should not draw the legs into an artificial wide split.
-    need = np.minimum(.072*height, .5*short.max((1, 2)))
+    need = short.max((1, 2))
     if not need.any():
         return
+    room = np.zeros((len(feet), 2))
+    ticks = np.arange(len(feet))
+    contacts = []
     for i, sign in enumerate((1., -1.)):
         ground = feet[:, i]
         if not ground.any():
             continue
-        ticks = np.arange(len(ground))
+        room[:, i] = 1.
         previous = np.maximum.accumulate(np.where(ground, ticks, 0))
         following = np.minimum.accumulate(np.where(ground, ticks, len(ticks)-1)[::-1])[::-1]
+        # At a clip edge only the visible plant can steer the swing.
+        # Assign both the separation and the bounce lane to this anchor.
+        if not ground[0]:
+            previous[:following[0]] = following[0]
+        if not ground[-1]:
+            following[previous[-1]+1:] = previous[-1]
         u = smooth((ticks-previous)/np.maximum(1, following-previous))
-        pressure = np.zeros(len(ticks))
-        np.maximum.at(pressure, previous, need*smooth((1-u)/.58))
-        np.maximum.at(pressure, following, need*smooth(u/.58))
         # Reserve space for a low bounce. A swing inherits the offset
         # of both adjacent footholds, so check both before widening.
         reserve = np.zeros(len(ticks))
@@ -258,19 +264,49 @@ def _separate(shoes, feet, left, height, ball):
             distance = norm((ball[:, None] - points[:, i])[..., :2]).min(-1)
             near = smooth((.29*height-distance)/(.10*height))
             near *= smooth((.39*height-ball[:, 2])/(.09*height))
-            np.maximum.at(reserve, previous, near)
-            np.maximum.at(reserve, following, near)
+            # Reserve the bounce side only. Steps widening away from a low
+            # ball are the safest way to make room for the other shoe.
+            toward = (sign*left[:, None]*(ball[:, None]-points[:, i])).sum(-1).max(1)
+            near *= smooth((toward+.04)/.09)
+            np.maximum.at(reserve, previous, near*smooth((1.-u)/.45))
+            np.maximum.at(reserve, following, near*smooth(u/.45))
+            for a, b in runs(ground):
+                reserve[a:b] = reserve[a:b].max()
+            room[:, i] = 1.-(reserve[previous]*(1.-u)+reserve[following]*u)
+        contacts.append((i, sign, ground, previous, following, u, reserve))
+    # Share the transfer with the available shoe when its partner
+    # must hold a bounce lane. Stay within a lateral half-step even
+    # if the two shoes have little room to move.
+    required = np.minimum(.16*height, need/np.maximum(.25, room.sum(1)))
+    for i, sign, ground, previous, following, u, reserve in contacts:
+        pressure = np.zeros(len(ticks))
+        np.maximum.at(pressure, previous, required*smooth((1-u)/.58))
+        np.maximum.at(pressure, following, required*smooth(u/.58))
         shifts = pressure[:, None]*left
         for a, b in runs(ground):
             if pressure[a:b].any():
                 k = a+pressure[a:b].argmax()
-                shifts[a:b] = shifts[k]*(1.-reserve[a:b].max())
-        # An unfinished edge swing has only one observed contact.
-        # Translate its unseen anchor with the visible one.
-        if not ground[0]:
-            shifts[0] = shifts[following[0]]
-        if not ground[-1]:
-            shifts[-1] = shifts[previous[-1]]
+                distance = pressure[k]*(1.-reserve[k])
+                if root is not None:
+                    # One anchor must be reachable through the entire
+                    # stance. Intersect the proposed step with each hip's
+                    # reach disk at the bottom of an athletic crouch.
+                    hip = root[a:b]+sign*.053*height*left[a:b]
+                    hip[:, 2] = .38*height
+                    offset = ankle[a:b, i]-hip
+                    along = offset @ (sign*left[k])
+                    spare = (.487*height)**2-(offset**2).sum(1)
+                    limit = np.sqrt(np.maximum(0., along**2+spare))-along
+                    # The shoe also has to accept the body weight. Keep
+                    # its pressure center within one loaded half-stride
+                    # of the pelvis even as the hip rotates over the foot.
+                    center = .65*heel[a:b, i]+.35*toe[a:b, i]-root[a:b]
+                    center[:, 2] = 0.
+                    advance = center @ (sign*left[k])
+                    room_sq = (.34*height)**2-(center**2).sum(1)
+                    support = np.sqrt(np.maximum(0., advance**2+room_sq))-advance
+                    distance = min(distance, max(0., min(limit.min(), support.min())))
+                shifts[a:b] = distance*left[k]
         delta = (1.-u[:, None])*shifts[previous] + u[:, None]*shifts[following]
         for point in shoes:
             point[:, i] += sign*delta
@@ -297,5 +333,5 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
                    velocity, drive, side, width) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
-    _separate(tracks, feet, left, rig.height, ball)
+    _separate(tracks, feet, left, rig.height, ball, root)
     return Steps(feet, cycle, velocity, drive, load, *tracks)

@@ -242,3 +242,56 @@ class Footwork(unittest.TestCase):
                 self.assertLess(np.abs(np.diff(pitch)).max(), .13)
                 if count == 9:
                     self.assertAlmostEqual(pitch.max(), .3)
+
+    def test_free_foot_can_open_while_opposite_shoe_reserves_bounce_lane(self):
+        from rim.gait import _separate
+        n = 60
+        left = np.tile([0., 1., 0.], (n, 1))
+        support = np.ones((n, 2), bool)
+        for i, sign in enumerate((1, -1)):
+            with self.subTest(side=i):
+                heel = np.zeros((n, 2, 3))
+                ankle = heel + [.08, 0., .08]
+                toe = heel + [.30, 0., 0.]
+                ball = np.tile([.15, sign*.28, 1.], (n, 1))
+                ball[40, 2] = .12
+                _separate((ankle, heel, toe), support, left, 1.94, ball)
+                np.testing.assert_array_equal(heel[:, i], 0.)
+                self.assertGreater((-sign*heel[:, 1-i, 1]).min(), .12)
+                np.testing.assert_allclose(np.diff(ankle, axis=0), 0.)
+
+    def test_edge_and_mid_swing_reserve_ball_lane_at_visible_plants(self):
+        from rim.gait import _separate
+        n = 61
+        left = np.tile([0., 1., 0.], (n, 1))
+        support = np.ones((n, 2), bool)
+        support[:10, 0] = support[21:40, 0] = support[51:, 0] = False
+        for t in (0, 30, 60):
+            with self.subTest(t=t):
+                heel = np.zeros((n, 2, 3))
+                ankle = heel + [.08, 0., .08]
+                toe = heel + [.30, 0., 0.]
+                ball = np.tile([.15, .28, 1.], (n, 1))
+                ball[t, 2] = .12
+                _separate((ankle, heel, toe), support, left, 1.94, ball)
+                np.testing.assert_allclose(heel[t, 0], 0.)
+                self.assertLess(heel[t, 1, 1], -.12)
+
+    def test_lateral_step_respects_the_reach_of_the_supporting_leg(self):
+        from rim.gait import _separate
+        t = np.arange(36)/HZ
+        root = np.column_stack((0*t, -1.4*t, 0*t))
+        n = len(t)
+        left = np.tile([0., 1., 0.], (n, 1))
+        support = np.ones((n, 2), bool)
+        heel = np.zeros((n, 2, 3))
+        heel[:, 0, 1] = -.14
+        heel[:, 1, 1] = .14
+        ankle = heel + [.08, 0., .08]
+        toe = heel + [.30, 0., 0.]
+        _separate((ankle, heel, toe), support, left, 1.94, None, root)
+        for i, sign in enumerate((1, -1)):
+            hip = root+sign*.053*1.94*left
+            hip[:, 2] = .38*1.94
+            self.assertLessEqual(np.linalg.norm(ankle[:, i]-hip, axis=1).max(), .487*1.94+1.e-8)
+            np.testing.assert_allclose(np.diff(ankle[:, i], axis=0), 0.)
