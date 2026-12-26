@@ -576,8 +576,19 @@ def _situational_actions(replay, ticks, frames, events):
     joints = replay.joints[:, :10]
     roots = joints[:, :, J["pelvis"]]
     v = _velocity(roots[:, :, :2], replay.meta["cuts"])
+    # A gather after a bounce leaves only passing and shooting available.
+    # Restore the dribble option only when the ball enters new control.
+    can_dribble = np.ones(len(frames), dtype=bool)
+    used = None
     for e in events:
-        if e["type"] != "catch" or not e["observed"] or e["player"] is None:
+        if not e["observed"]:
+            continue
+        if e["type"] == "dribble_start" and used is None:
+            used = e["frame"]
+        if used is not None and e["type"] in ("possession_start", "possession_change", "catch", "steal", "rebound", "recovery"):
+            can_dribble[used:e["frame"]] = False
+            used = None
+        if e["type"] != "catch" or e["player"] is None:
             continue
         p, t = e["player"], e["tick"]
         if p >= 10 or np.linalg.norm(v[t, p]) < 3.3:
@@ -586,6 +597,8 @@ def _situational_actions(replay, ticks, frames, events):
         for f in frames[start:stop]:
             if f["action"][p] == "catch":
                 f["action"][p] = "running_catch"
+    if used is not None:
+        can_dribble[used:] = False
 
     active = np.array([not (f["dead"] or f["paused"]) for f in frames])
     owner = replay.owner[ticks]
@@ -616,6 +629,7 @@ def _situational_actions(replay, ticks, frames, events):
     square = (facing * aim).sum(1) > 0.75 * np.linalg.norm(facing, axis=1) * np.linalg.norm(aim, axis=1)
     threat = (
         square
+        & can_dribble[i]
         & replay.feet[t, h].all(1)
         & replay.hands[t, h].all(1)
         & (np.linalg.norm(v[t, h], axis=1) < 0.55)
