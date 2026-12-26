@@ -1,0 +1,50 @@
+import unittest
+
+import numpy as np
+
+from rim.strategy import clearance, evaluate, sides
+from rim.timeline import rng
+
+
+class StrategyTests(unittest.TestCase):
+    def setUp(self):
+        self.xy = np.array([[4, 0], [5, 0], [9, 5], [7, 1], [2, -3],
+                            [2, -2], [6, 2], [6, 1.5], [2, 4], [3, 4]], float)
+        self.hoop = np.array([12.7, 0])
+        self.vel = np.zeros_like(self.xy)
+        self.tired = np.zeros(10)
+
+    def read(self, clock=18., **kwargs):
+        return evaluate(self.xy, self.vel, 0, self.hoop, clock, self.tired,
+                        rng(32, "test"), **kwargs)
+
+    def test_role_eligibility(self):
+        for i in range(10):
+            attack, guard = sides(i)
+            self.assertIn(i, attack)
+            self.assertEqual(sorted([*attack, *guard]), list(range(10)))
+        self.assertEqual({v.target for v in self.read() if v.action == "pass"}, {2, 4, 6, 8})
+
+    def test_obstruction_and_spacing(self):
+        lane = clearance(self.xy[0], self.xy[2], np.array([[7., 3.]]))
+        self.assertAlmostEqual(lane, 0.)
+        self.xy[1] = [4.8, -.2]
+        self.xy[7] = [6, .2]
+        self.assertEqual(self.read()[0].target, 2)
+        self.xy[1] = [7, 3]
+        self.assertNotEqual(self.read()[0].target, 2)
+
+    def test_completion_and_clock(self):
+        self.assertEqual(self.read(.7)[0].action, "shoot")
+        self.xy[0] = [11.1, .3]
+        self.assertEqual(self.read()[0].action, "shoot")
+        self.xy[0] = [-6, .3]
+        self.assertNotEqual(self.read()[0].action, "shoot")
+
+    def test_reproducible_and_contextual(self):
+        first = self.read()
+        self.assertEqual(first, self.read())
+        self.tired[0] = .95
+        self.vel[2] = [2., -2.]
+        self.assertNotEqual(first, self.read())
+        self.assertNotEqual(first, self.read(previous=2, passes=1))
