@@ -197,7 +197,16 @@ def _recess(g, start):
     for actor, (spot, center) in enumerate(_bench(g)):
         _walk(g, actor, until, spot + stream.uniform(-0.07, 0.07, 2), center)
     _walk(g, 10, until, g.xy[10], [0.0, 0.0])
+    begin = g.t
     _wait(g, until)
+    # A few players catch their breath while the others stay upright.
+    resting = rng(g.seed, "resting")
+    for team in range(2):
+        actor = 2 * int(resting.integers(1, 5)) + team
+        start_tick = begin + int(resting.integers(2, 25))
+        stop_tick = until - int(resting.integers(3, 17))
+        g.floor.defend[start_tick:stop_tick, actor] = 0.76
+        g.event("action", actor, start_tick, kind="hands_on_knees", end_tick=stop_tick)
     if g.t < g.end:
         g.event("timeout_end" if start == "timeout" else "period_start", actor=-1, team=0)
         _return(g, 0)

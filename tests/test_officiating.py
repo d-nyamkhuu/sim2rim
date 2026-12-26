@@ -196,9 +196,9 @@ class Officiating(unittest.TestCase):
                 self.assertGreater(np.linalg.norm(points[J["r_hand"]] - points[J["r_shoulder"]]), 0.5)
 
     def test_contact_actions_survive_hand_retargeting(self):
-        from sim2rim.bridge import sample
         from rim.rules import simulate as native
         from rim.timeline import J as joints
+        from sim2rim.bridge import sample
 
         r = native(start="inbound", seed=15, duration=3.0)
         baseline = sample(r, 30)
@@ -210,3 +210,19 @@ class Officiating(unittest.TestCase):
         r.joints[:, :, [joints["l_hand"], joints["r_hand"]], 2] += 0.3
         fitted = sample(r, 30)
         self.assertEqual([f["action"] for f in baseline["frames"]], [f["action"] for f in fitted["frames"]])
+
+    def test_huddle_rest_is_grounded_and_reaches_each_knee(self):
+        self.assertEqual(ACTION_MAP["hands_on_knees"], "rest")
+        for start in ("timeout", "break"):
+            result = simulate(seed=15, duration=7.0, fps=24, start=start)
+            rests = [e for e in result["events"] if e["attrs"].get("kind") == "hands_on_knees"]
+            self.assertEqual({e["team"] for e in rests}, {0, 1})
+            for e in rests:
+                actor = e["player"]
+                frame = result["frames"][round((e["tick"] + e["attrs"]["end_tick"]) / 10)]
+                self.assertEqual(frame["action"][actor], "hands_on_knees")
+                self.assertFalse(frame["airborne"][actor])
+                self.assertTrue(frame["paused"])
+                p = frame["joints"][actor]
+                for side in ("l", "r"):
+                    self.assertLess(np.linalg.norm(p[J[side + "_hand"]] - p[J[side + "_knee"]]), 0.15)

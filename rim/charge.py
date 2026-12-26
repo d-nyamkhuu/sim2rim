@@ -3,6 +3,7 @@
 import numpy as np
 
 from .anatomy import UP, Rig, limb, smooth, unit
+from .posture import hinge
 from .timeline import HZ, J
 
 DURATION = round(2.65 * HZ)
@@ -41,13 +42,7 @@ def pose(replay, event):
     seated = smooth(dt / 0.73) * smooth((2.55 - dt) / 1.04)
     lift = smooth((dt - 1.16) / 0.68) * smooth((2.52 - dt) / 0.65)
     tilt = -0.85 * seated + 0.94 * lift
-    upper = p[:, J["spine"] : J["l_hip"]]
-    rel = upper - root[:, None]
-    x = np.sum(rel * front[:, None], axis=2)
-    z = rel[:, :, 2].copy()
-    c, s = np.cos(tilt[:, None]), np.sin(tilt[:, None])
-    upper += ((c - 1) * x + s * z)[:, :, None] * front[:, None]
-    upper[:, :, 2] += (c - 1) * z - s * x
+    hinge(p, front, tilt)
     p[:, : J["r_hip"] + 1, 2] += ((0.155 * rig.height - root[:, 2]) * seated)[:, None]
 
     for i, prefix in enumerate(("l_", "r_")):

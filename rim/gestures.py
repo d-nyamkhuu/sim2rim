@@ -3,6 +3,7 @@
 import numpy as np
 
 from .anatomy import UP, Rig, limb, smooth, unit
+from .posture import hinge
 from .rules import Infeasible
 from .timeline import J
 
@@ -39,6 +40,20 @@ def _reach(r, actor, slice_, goal, amount, side="r"):
     xyz[:, e] = elbow
     xyz[:, w] = elbow + (point - elbow) * lower / (lower + palm)
     xyz[:, p] = point
+
+
+def _rest(r, event):
+    actor, start, stop = event["actor"], event["tick"], event["end_tick"]
+    span = slice(start, min(len(r), stop + 1))
+    pose = r.joints[span, actor]
+    tick = np.arange(span.start, span.stop)
+    amount = smooth((tick - start) / 42) * smooth((stop - tick) / 44)
+    left = unit(pose[:, J["l_hip"]] - pose[:, J["r_hip"]])
+    front = np.cross(left, UP)
+    hinge(pose, front, 0.78 * amount)
+    for side, sign in (("l", 1), ("r", -1)):
+        knee = pose[:, J[f"{side}_knee"]]
+        _reach(r, actor, span, knee + 0.09 * UP + sign * 0.03 * left, amount, side)
 
 
 def _greet(r, event):
@@ -130,6 +145,8 @@ def apply(r):
             from .charge import pose
 
             pose(r, event)
+        elif event["type"] == "action" and event.get("kind") == "hands_on_knees":
+            _rest(r, event)
         elif event["type"] == "handshake":
             _greet(r, event)
     r.events.sort(key=lambda e: e["tick"])
