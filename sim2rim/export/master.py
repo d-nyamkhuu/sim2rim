@@ -32,7 +32,7 @@ ACTION_MAP = {
     "clap": "celebrate", "handshake": "celebrate", "hands_on_knees": "rest", "jump_ball": "jump_ball",
     "ref_whistle": "referee_signal", "ref_point": "referee_signal", "ref_three": "referee_signal",
     "ref_foul": "referee_signal", "ref_charge": "referee_signal", "ref_travel": "referee_signal",
-    "ref_count": "referee_signal", "idle": None, "ready": None,
+    "ref_count": "referee_signal", "ref_timeout": "referee_signal", "idle": None, "ready": None,
 }
 MOVE_LABELS = ["stand", "walk", "jog", "run", "sprint", "backpedal", "shuffle", "airborne"]
 BALL_ACTIONS = sorted({v for v in ACTION_MAP.values() if v})

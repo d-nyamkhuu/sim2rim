@@ -299,3 +299,8 @@ class ProductionBridge(unittest.TestCase):
             event = next(e for e in result["events"] if e["type"] == "referee_signal" and e["attrs"]["kind"] == signal)
             self.assertEqual(event["player"], 10)
             self.assertEqual(result["frames"][event["frame"]]["action"][10], signal)
+
+    def test_timeout_hand_signal_is_distinct_from_whistle(self):
+        result = simulate(6, 24, 1, required_event="referee_signal:timeout")
+        event = next(e for e in result["events"] if e["type"] == "referee_signal" and e["attrs"]["kind"] == "timeout")
+        self.assertEqual(result["frames"][event["frame"]]["action"][event["player"]], "ref_timeout")
