@@ -312,6 +312,9 @@ class Floor:
             if fixed.any():
                 v[fixed] = (self.xy[end, fixed]-now[fixed])/dt
             speed = self.speeds*(1.-.23*self.fatigue)*min(1.17, self.pace)
+            # The normal running ceiling remains the safety cap. Braking
+            # limits the desired velocity and still takes time to act.
+            ceiling = speed+1.
             if seal:
                 # Brake before contact, then resume the charge once the
                 # defender is no longer between the cutter and the rim.
@@ -365,6 +368,6 @@ class Floor:
             self.defend[t:end] = stance
             self.defend[end] = stance
             velocity = (next_xy-now)/dt
-            self.velocity = cap(velocity+.5*dt*acceleration*(~fixed[:, None]), speed+1.)
+            self.velocity = cap(velocity+.5*dt*acceleration*(~fixed[:, None]), ceiling)
             self.fatigue = np.clip(self.fatigue + dt*(.0016*np.sum(velocity**2, axis=1)-.005), 0., 1.)
             self.t = end

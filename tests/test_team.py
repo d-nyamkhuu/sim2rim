@@ -46,3 +46,20 @@ class TeamTests(unittest.TestCase):
         floor.move(360, 0, np.asarray(req["rim"][:2]), "drive")
         for i, track in enumerate(tracks):
             np.testing.assert_array_equal(floor.xy[:360, i], track.xy)
+
+    def test_box_out_slows_a_fast_cutter_before_contact(self):
+        floor = self.floor()
+        floor.xy[0, 2:4] = [[8.4, 0.], [10., 0.]]
+        floor.velocity[2] = [5., 0.]
+        floor.move(120, 0, floor.xy[0, 0], "rebound", chase=5, focus=floor.hoop(0))
+        begin, _, guard, cutter = floor.boxouts[0]
+        self.assertEqual((guard, cutter), (3, 2))
+        # Compare the two steering intervals straddling the first braking
+        # update. Neither body has reached the separation constraint.
+        dt = 4 / HZ
+        points = floor.xy[begin:begin+9:4]
+        gap = np.linalg.norm(points[:, guard] - points[:, cutter], axis=1)
+        self.assertGreater(gap.min(), .81)
+        velocity = np.diff(points[:, cutter], axis=0) / dt
+        self.assertLess(np.linalg.norm(velocity[1]), np.linalg.norm(velocity[0]))
+        self.assertLessEqual(np.linalg.norm(velocity[1]-velocity[0]) / dt, 10.8+1e-6)
