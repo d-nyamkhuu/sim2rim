@@ -16,6 +16,12 @@ class Flight:
     hand: int
     running: bool
 
+    def stagger(self, foot):
+        """Fraction of body height fore/aft in a staggered jump stance."""
+        if self.running:
+            return 0.
+        return .031 if self.hand == foot else -.031
+
 
 def flights(intervals, speed, shots, side):
     """Recognize the plant from the action and approach, before scheduling."""
@@ -129,12 +135,12 @@ def flight_leg(rig, arc, i, ticks, lo, hi, root, forward, left):
         # The shot is released during extension. A small forward
         # counter-swing and stagger balance the torso during descent.
         glide = smooth((phase-.14)/.58)
-        along = -.065 + .134*glide + (.015 if lead else -.015)
+        along = -.065 + .134*glide + arc.stagger(i)
         width = .071
         flex = np.deg2rad(14. + 12.*smooth((phase-.5)/.45)+(0. if lead else 3.))
         radius = .49*np.cos(.5*flex)
         rise = .533 - np.sqrt(radius**2-along**2-(width-.053)**2)
-        toe_down = .19+.14*np.sin(np.pi*phase)**2
+        toe_down = .19+(.10 if lead else .18)*np.sin(np.pi*phase)**2
     target = root[ticks]+rig.height*(along[:, None]*forward[ticks]+sign*width*left[ticks])
     target[:, 2] = rig.height*rise
     return target, toe_down, blend

@@ -95,8 +95,18 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
                 # When moving, transfer weight to the opposite foot before
                 # moving either shoe into its final two-foot stance.
                 if speed_at_plant > .25 or turn_rate[contact] > .4:
-                    for foot, offset in ((lead, hold), (1-lead, hold+12)):
-                        swing = ground & (distance >= offset) & (distance < offset+12)
+                    # A fast retreat needs time for the first shoe to
+                    # cover almost a metre. Release it during absorption
+                    # while the other leg still supports the full load.
+                    transfer = hold+12
+                    if direction > 0 and arc.kind:
+                        burst = speed[ground & (distance < 48)].max()
+                        advance = round(9*smooth((burst-1.1)/1.6))
+                        hold = max(9, hold-advance)
+                        plant = ground & (distance < hold)
+                    for foot, start_step, end_step in ((lead, hold, transfer),
+                                                       (1-lead, transfer, transfer+12)):
+                        swing = ground & (distance >= start_step) & (distance < end_step)
                         feet[swing, foot] = False
                         feet[swing, 1-foot] = True
             else:
@@ -145,8 +155,8 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
     facing = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
     yaw = facing + np.arctan2((heading*left).sum(1), (heading*forward).sum(1))
     pitch = np.zeros(len(root))
-    launches = {arc.first for arc in arcs if arc.kind}
-    landings = {arc.land for arc in arcs if arc.kind}
+    launches = {arc.first: arc for arc in arcs if arc.kind}
+    landings = {arc.land: arc for arc in arcs if arc.kind}
     for a, b in runs(ground):
         k = (a+b-1)//2
         # Centre the plant over distance rather than time. A player
@@ -165,9 +175,9 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
                 stagger = .018 if hand == i else -.018
                 anchor = placement[release]+stagger*h*forward[release]
         if b in launches:
-            anchor -= .042*h*forward[b-1]
+            anchor += (-.042+launches[b].stagger(i))*h*forward[b-1]
         if a in landings:
-            anchor += .036*h*forward[a]
+            anchor += (.036+landings[a].stagger(i))*h*forward[a]
         base[a:b] = anchor
         # During a pivot, aim along the middle of the hip excursion so
         # internal and external rotation share the turn. Leave the usual
@@ -191,10 +201,12 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
         push = smooth((b-a-1)/(.06*HZ))
         if b < len(jump) and jump[b] > 0:
             lift = push*smooth(np.linspace(-1, 1, b-a))
-            pitch[a:b] += (.12-pitch[a:b] if b in launches else .3)*lift
+            roll = .118-.23*launches[b].stagger(i)-pitch[a:b] if b in launches else .3
+            pitch[a:b] += roll*lift
         if a > 0 and jump[a-1] > 0:
             touch = push*smooth(np.linspace(1, -1, b-a))
-            pitch[a:b] += (.155-pitch[a:b] if a in landings else .3)*touch
+            roll = .155-.5*landings[a].stagger(i)-pitch[a:b] if a in landings else .3
+            pitch[a:b] += roll*touch
         # Always pass through a flat sole when changing the pivot.
         angles = pitch[a:b]
         for k in np.flatnonzero(angles[1:]*angles[:-1] < 0):

@@ -68,6 +68,9 @@ class ImpulseTests(unittest.TestCase):
         self.assertGreater(flex[176].min(), 60.)
         self.assertTrue(shot.feet[[100, 160]].all())
         self.assertFalse(shot.feet[101:160].any())
+        delta = shot.joints[123, J["r_ankle"]]-shot.joints[123, J["l_ankle"]]
+        self.assertGreater(delta[0], .10)
+        self.assertLess(delta[1], -.21)
         for foot in ("l_", "r_"):
             toe = shot.joints[:, J[foot+"toe"]]
             heel = shot.joints[:, J[foot+"heel"]]
@@ -103,3 +106,13 @@ class ImpulseTests(unittest.TestCase):
                 ankle = shot.joints[123, [J["l_ankle"], J["r_ankle"]], 0]
                 self.assertGreater(ankle[hand], ankle[1-hand])
                 self.assertLess(shot.stretch[:220].max(), .001)
+
+    def test_rapid_recovery_has_time_for_first_retreat_step(self):
+        velocity = np.clip((self.t-160)*.068, 0., 4.1)
+        self.root[:, 0] = -np.cumsum(velocity)/HZ
+        shot = self.pose("jumper", self.jump)
+        self.assertTrue(shot.feet[160].all())
+        self.assertTrue(shot.feet[160:192].any(1).all())
+        self.assertTrue((~shot.feet[170:190, 1]).any())
+        toe = shot.joints[160:192, J["r_toe"]]
+        self.assertLess(np.linalg.norm(np.diff(toe, axis=0), axis=-1).max()*HZ, 10.)
