@@ -110,7 +110,7 @@ def _call(r, event):
             hand="left" if side == "l" else "right", pass_tick=send)
 
 
-def apply(r):
+def apply(r, boxouts=()):
     """Reserve cues in event order, keeping all existing ball contacts."""
     for event in tuple(r.events):
         if event["type"] == "pass":

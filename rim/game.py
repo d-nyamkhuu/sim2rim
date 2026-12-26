@@ -686,13 +686,17 @@ class Game:
     def replay(self):
         n = self.end+1
         floor = self.floor
-        context = min(len(self.owner), self.t+1, n+POSE_MARGIN)
-        joints = np.empty((n, 13, len(JOINTS), 3), np.float32)
-        feet = np.empty((n, 13, 2), bool)
+        # A visible tuck needs the complete bounce, including subsequent
+        # footfalls. Cropping in mid-flight must not change its launch.
+        preview = max([n]+[end+1 for start, _, end, _, _ in self.dribbles if start < n])
+        context = min(len(self.owner), self.t+1, preview+POSE_MARGIN)
+        joints = np.empty((preview, 13, len(JOINTS), 3), np.float32)
+        feet = np.empty((preview, 13, 2), bool)
         events = sorted([e for e in (*self.events, *floor.switches) if 0 <= e["tick"] < n],
                         key=lambda e: e["tick"])
         self._pose(context, events, joints, feet)
         candidate, changes = clear_dribbles(self, joints)
+        joints, feet = joints[:n], feet[:n]
         if changes:
             events = [changes.get(id(event), event) for event in events]
             candidate._pose(context, events, joints, feet)
@@ -705,7 +709,7 @@ class Game:
                     cuts=[i for i in self.meta.get("cuts", []) if i < n])
         record = Replay(joints, candidate.ball[:n], self.owner[:n], feet, self.hands[:n],
                         events, self.actors, meta)
-        return offball.apply(record)
+        return offball.apply(record, floor.boxouts)
 
     def _pose(self, context, events, joints, feet):
         n, floor = len(joints), self.floor

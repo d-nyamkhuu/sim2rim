@@ -87,6 +87,7 @@ class Floor:
         self.phase = style.random(5)
         self.half = np.array([court.length, court.width])/2
         self.switches = []
+        self.boxouts = []
         self.next_switch_tick = 0
 
     def hoop(self, handler):
@@ -249,9 +250,47 @@ class Floor:
         push = apart * (weight*(2.8+1.8*fixed))[:, :, None]
         return desired + push.sum(axis=1)
 
+    def _seal(self, handler, chase, focus):
+        """Find an inside defender who can hold a cutter out of the paint."""
+        if self.boxouts and self.t-self.boxouts[-1][1] < HZ:
+            return None
+        now = self.xy[self.t]
+        hoop = self.hoop(handler)
+        attack, guards = sides(handler)
+        pairs = []
+        for guard in guards:
+            if guard == chase or self.locked[guard] > self.t:
+                continue
+            for attacker in attack:
+                if attacker in (handler, chase) or self.locked[attacker] > self.t:
+                    continue
+                side = now[guard]-now[attacker]
+                gap = np.linalg.norm(side)
+                toward = hoop-now[guard]
+                depth = np.linalg.norm(toward)
+                if not (.85 < gap < 2.4 and 1.55 < depth < 5.3):
+                    continue
+                if distance(now[guard], focus) < 2.2:
+                    continue
+                inside = (toward @ side)/(depth*gap)
+                if inside > .66:
+                    pairs.append((gap+.22*depth-1.5*inside, int(guard), int(attacker)))
+        return min(pairs)[1:] if pairs else None
+
     def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1, crossing=None):
         """Commit the next route through stop, leaving earlier ticks untouched."""
         stop = int(stop)
+        pair = None
+        if action == "rebound" and stop-self.t >= 90 and chase >= 0:
+            pair = self._seal(handler, chase, focus)
+        if pair:
+            guard, threat = pair
+            engage = self.t+12
+            release = min(stop-12, engage+138)
+            rim = self.hoop(handler)
+            lane = unit(rim-self.xy[self.t, threat])
+            anchor = self.xy[self.t, guard]-.29*lane
+            self.boxouts.append((engage, release, guard, threat))
         while self.t < stop:
             t = self.t
             fixed = self.locked > t
@@ -261,6 +300,12 @@ class Floor:
             end, dt = t+step, step/HZ
             now, v = self.xy[t], self.velocity
             targets, defense = self._goals(handler, goal, action, target, focus, chase, crossing)
+            seal = pair and engage <= t < release
+            if seal:
+                # The attacker crashes. The defender pivots to face the rim
+                # and slides into the lane with their back to the attacker.
+                targets[threat] = anchor-.68*lane
+                targets[guard] = anchor
             if fixed.any():
                 v[fixed] = (self.xy[end, fixed]-now[fixed])/dt
             speed = self.speeds*(1.-.23*self.fatigue)*min(1.17, self.pace)
@@ -295,6 +340,8 @@ class Floor:
                 gaze[handler] = unit(-now[handler])
             if chase >= 0:
                 gaze[chase] = unit(focus-now[chase])
+            if seal:
+                gaze[guard] = gaze[threat] = lane
             angle = np.arctan2(*self.facing[t].T[::-1])
             turn = (np.arctan2(*gaze.T[::-1])-angle+np.pi)%(2*np.pi)-np.pi
             delta_yaw = np.clip(turn*6., -5.8, 5.8)*dt
