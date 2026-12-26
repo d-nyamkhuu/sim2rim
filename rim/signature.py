@@ -81,11 +81,11 @@ def _move(game, move, destination, side, exit_velocity):
         game.ball[a:a+49, 2] += .44*np.sin(u)**2
         game.event("pump_fake", actor, a+24)
         game.drive(destination, cycles=2)
-        return
+        return game.t
     if move not in ("euro_step", "spin_move", "behind_back_drive", "stepback_three"):
         count = max(1, round(np.linalg.norm(x-destination)/1.75))
         game.drive(destination, cycles=count)
-        return
+        return game.t
     length = int(max(98, np.linalg.norm(x-destination)*HZ/2.9))
     plant = length//2
     middle = (x+destination)*.5
@@ -101,10 +101,19 @@ def _move(game, move, destination, side, exit_velocity):
     t = np.arange(length+1)
     # Leave the defender at the change of direction. Keep driving through
     # the cut and into the two-step gather on a running finish.
-    cut = (destination-x)*HZ/length if move != "stepback_three" else np.zeros(2)
-    xy = curve(t, [(0, x, floor.velocity[actor]), (plant, middle, cut),
-                   (length, destination, exit_velocity)])
+    approach = [(0, x, floor.velocity[actor])]
+    cut = (destination-x)*HZ/length
+    gather = length
     yaw = np.full(len(t), np.arctan2(f[1], f[0]))
+    if move == "stepback_three":
+        # Sell the drive, then stop over the lead foot. The second
+        # bounce comes back while the shooter still has ground to cover.
+        approach.append((plant-19, middle-.14*f, 1.8*f))
+        cut = np.zeros(2)
+        gather = length-min(36, (length-plant)//2)
+        yaw -= side*curve(t, [(0, [0.], [0.]), (plant, [.32], [0.]),
+                              (gather, [0.], [0.])])[:, 0]
+    xy = curve(t, [*approach, (plant, middle, cut), (length, destination, exit_velocity)])
     if move == "behind_back_drive":
         # Sell the outside lane before turning the shoulders back into
         # the seam as the bounce crosses behind the hips.
@@ -115,14 +124,16 @@ def _move(game, move, destination, side, exit_velocity):
         yaw += side*2*np.pi*u*u*(3.-2*u)
     facing = np.column_stack((np.cos(yaw), np.sin(yaw)))
     _lock(game, actor, a, xy, facing)
-    game.advance(a+length, destination, "drive")
+    game.advance(a+gather, destination, "drive")
+    if gather < length:
+        game.advance(a+length, destination, "shoot")
     game.event("move", actor, a+plant, kind=move)
     if move == "stepback_three":
         game.event("stepback", actor, a+plant)
     # Controlled bounces use the same impulses and floor as every other pass.
     primary = int(side > 0)
-    count = max(1, round(length/57))
-    edges = np.linspace(0, length, count+1).astype(int).tolist()
+    count = max(1, round(gather/57))
+    edges = np.linspace(0, gather, count+1).astype(int).tolist()
     for i, (start, stop) in enumerate(itertools.pairwise(edges)):
         switch = move == "behind_back_drive" and i == 0
         k = start+12
@@ -195,6 +206,7 @@ def _move(game, move, destination, side, exit_velocity):
             game.dribbles.append((a+start, a+k, a+stop, release, game.events[-1]))
         game.event("receive", actor, a+stop)
         primary = end_hand
+    return a+gather
 
 
 def _prepare(game, start, outcome):
@@ -377,7 +389,7 @@ def _finish(game, move, outcome):
     # Receive the last bounce a stride before the plant instead of
     # stopping at takeoff and backing up to create forward velocity.
     stride = speed if kind == "layup" else np.zeros(2)
-    _move(game, move, plant-stride*21/HZ, side, stride)
+    gather = _move(game, move, plant-stride*21/HZ, side, stride)
     begin = game.t
     settle = max(21, round(HZ*np.linalg.norm(game.xy[actor]-plant)/2.4))
     if outcome == "block":
@@ -392,12 +404,12 @@ def _finish(game, move, outcome):
     game.floor.facing[begin:takeoff, actor] = unit(
         game.floor.facing[begin, actor]*(1-weight) + weight*release_facing)
     pose = move if move in ("finger_roll", "reverse_layup") else kind
-    launch = shooting.gather(game, begin, release, pose)
+    launch = shooting.gather(game, gather, release, pose)
     contest = None
     if outcome == "block":
         v = _arc(launch, rim, kind, True, court=game.court)
         contest = _plan_block(game, launch, v, release, f)
-    game.event("gather", actor, begin)
+    game.event("gather", actor, gather)
     game.advance(takeoff, plant, "shoot")
     if contest is None:
         game.contest(release, goal)
