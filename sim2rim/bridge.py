@@ -78,7 +78,12 @@ def _measure_shot(replay, event, foot_tick):
         * HZ
         / max(1, b - a)
     )
+    fade = False
+    if foot_tick is not None and k > foot_tick and distance > 0:
+        takeoff = replay.joints[foot_tick, p, J["pelvis"], :2]
+        fade = bool((pos[p] - takeoff) @ delta / distance < -0.10)
     return {
+        "fadeaway": fade,
         "distance": float(distance),
         "closest_defender_dist_m": float(gap.min()),
         "contest_hand_to_ball_m": float(np.linalg.norm(hand - ball, axis=1).min()),
@@ -89,6 +94,135 @@ def _measure_shot(replay, event, foot_tick):
         "apex_m": float(path[:, 2].max()) if np.any(np.diff(path[:, 2]) < 0) else None,
         "entry_angle_deg": angle,
     }
+
+
+def _miss_type(replay, release, end):
+    """Classify the first observed impact in shooter-relative coordinates."""
+    start = release["tick"]
+    contact = next(
+        (e for e in replay.events if start < e["tick"] <= end and e["type"] in ("board_hit", "rim_hit")),
+        None,
+    )
+    if contact is None:
+        return "airball"
+    if contact["type"] == "board_hit":
+        return "backboard_miss"
+    sign = replay.meta.get("attack_sign", 1) * (1 - 2 * release["team"])
+    rim = get_court(replay.meta["court"]).rim_center(sign)[:2]
+    delta = np.asarray(contact["position"][:2]) - rim
+    forward = rim - replay.ball[start, :2]
+    along = delta @ forward
+    left = delta @ [-forward[1], forward[0]]
+    if abs(along) >= abs(left):
+        return "front_rim" if along < 0 else "back_rim"
+    return "left_rim" if left > 0 else "right_rim"
+
+
+def _annotate(replay, rows):
+    """Only link completed passes, attempts and contacts within this recording."""
+    result = []
+    delivery = attempt = setup = possession = last_drive = free_throw = None
+    tip = deflected = False
+    cuts = set(replay.meta.get("cuts", []))
+    start = replay.meta["start"]
+    for row in rows:
+        kind, p, t, attrs = row["type"], row["player"], row["tick"], row["attrs"]
+        if t in cuts:
+            result.append(dict(row, type="camera_cut", player=None, team=None, other=None, attrs={}))
+            cuts.remove(t)
+        if kind in ("possession_start", "possession_change"):
+            possession = row
+            attrs.setdefault("pnr_coverage", None)
+            delivery = last_drive = None
+        elif kind == "screen" and possession:
+            possession["attrs"]["pnr_coverage"] = attrs.get("pnr_coverage")
+        elif kind == "tip" and attrs.get("kind") == "jump_ball":
+            tip = row
+        elif kind == "inbound":
+            result.append(dict(row, type="inbound_setup"))
+        elif kind == "award":
+            setup = attrs.get("attempts")
+        elif kind == "free_throw":
+            if attrs.get("attempt", 1) == 1:
+                result.append(dict(row, type="free_throw_setup", attrs={"n": setup or 1}))
+            attrs.update(of=setup or 1, made=None)
+            attrs.setdefault("attempt", 1)
+            free_throw = row
+        elif kind == "pass":
+            delivery = row
+            deflected = False
+        elif kind == "catch":
+            if tip:
+                tip["other"] = p
+                if possession is None and not any(
+                    e["type"] == "possession_start" and e["tick"] == t for e in rows
+                ):
+                    possession = dict(
+                        row,
+                        type="possession_start",
+                        attrs={"defense_scheme": replay.meta["defense"], "pnr_coverage": None},
+                    )
+                    result.append(possession)
+                tip = False
+            if deflected:
+                result.append(dict(row, type="recovery", attrs={"kind": "tip"}))
+                deflected = False
+            if delivery and delivery["other"] == p:
+                delivery["attrs"]["intended_outcome"] = "complete"
+                row["other"] = delivery["player"]
+                attrs["kind"] = delivery["attrs"].get("kind")
+        elif kind in ("steal", "deflection", "out_of_bounds"):
+            if delivery:
+                delivery["attrs"]["intended_outcome"] = kind
+            deflected = kind == "deflection"
+            delivery = None
+        elif kind == "dribble_start":
+            if start != "pump_fake_drive" and (last_drive is None or t - last_drive > HZ * 0.75):
+                # Verify progress toward the attacking hoop, excluding retreat bounces.
+                end = min(len(replay), t + HZ // 2)
+                path = replay.joints[t:end, p, J["pelvis"], :2]
+                sign = replay.meta.get("attack_sign", 1) * (1 - 2 * row["team"])
+                rim = get_court(replay.meta["court"]).rim_center(sign)[:2]
+                distance = np.linalg.norm(path - rim, axis=1)
+                if distance[0] - distance[-1] > 0.35 and (replay.owner[t:end] == p).all():
+                    result.append(dict(row, type="drive", attrs={}))
+                    if start in ("transition", "outlet_break") and not any(
+                        e["type"] == "fast_break" for e in result
+                    ):
+                        result.append(dict(row, type="fast_break", attrs={}))
+            last_drive = t
+            delivery = None
+        elif kind == "shot":
+            attempt = row
+            attrs.setdefault("planned_make", None)
+            attrs.setdefault("miss_type", None)
+            if delivery and (
+                delivery["other"] != p
+                or delivery["attrs"].get("intended_outcome") != "complete"
+                or t - delivery["tick"] > 3 * HZ
+            ):
+                delivery = None
+        elif kind in ("made", "missed") and attempt is not None:
+            attrs["points"] = attempt["attrs"]["points"]
+            if attrs.get("kind") == "free_throw" and free_throw:
+                free_throw["attrs"]["made"] = kind == "made"
+            if kind == "missed":
+                attrs["miss_type"] = attempt["attrs"]["miss_type"] = _miss_type(replay, attempt, t)
+            elif delivery and delivery["team"] == row["team"] and delivery["player"] != p:
+                result.append(
+                    dict(
+                        row,
+                        type="assist",
+                        player=delivery["player"],
+                        other=p,
+                        attrs={"pass_tick": delivery["tick"]},
+                    )
+                )
+            attempt = delivery = None
+        elif kind in ("turnover", "rebound", "block"):
+            delivery = None
+        result.append(row)
+    return result
 
 
 def _events(replay, native):
@@ -119,7 +253,7 @@ def _events(replay, native):
         "backcourt_violation": "backcourt",
     }
     start = replay.meta["start"]
-    phase = {"pregame_warmup": "pregame", "break": "break", "timeout": "timeout"}.get(start)
+    phase = "pregame" if start == "pregame_warmup" else None
     shooter = passer = release = buzzer = None
     shot_form = None
     gathered = {}
@@ -135,15 +269,21 @@ def _events(replay, native):
         detail = attrs.get("kind")
         if detail in kinds:
             attrs.update(kind=kinds[detail], native_kind=detail)
-        if raw in ("period_end", "game_end"):
+        if raw == "whistle" and detail in ("timeout", "period_end", "game_end"):
+            phase = detail
+        if raw in ("timeout", "break", "period_end", "game_end"):
             phase = raw
+        if raw == "period_start":
+            phase = None
         if phase:
             attrs["phase"] = phase
+        if raw == "timeout_end":
+            phase = None
         if raw in ("possession", "steal", "turnover", "violation", "dribble", "pass", "restart"):
             gathered.clear()
             shooter = None
         if raw == "possession":
-            if pid >= 10 or start in ("pregame_warmup", "timeout", "break"):
+            if pid >= 10 or phase in ("pregame", "timeout", "break"):
                 continue
             name = "possession_change" if attrs["number"] else "possession_start"
             attrs["defense_scheme"] = replay.meta["defense"]
@@ -222,7 +362,7 @@ def _events(replay, native):
         ):
             result.append(dict(row, type="drive", attrs={"kind": "pump_fake"}))
         result.append(row)
-    return result
+    return _annotate(replay, result)
 
 
 def _velocity(points, cuts):
@@ -276,7 +416,16 @@ def _actions(frames, events):
         "pump_fake": "pump_fake",
         "spin_move": "spin_move",
         "behind_back": "behind_back",
+        "hesitation": "hesitation",
+        "handshake": "handshake",
+        "recovery": "pickup",
     }
+    times = np.array([f["t"] for f in frames]) * HZ
+
+    def window(begin, end):
+        lo, hi = np.searchsorted(times, [begin - 1e-8, end + 1 - 1e-8])
+        return frames[lo:hi]
+
     active = {}
     for e in events:
         p, k, name = e["player"], e["frame"], e["type"]
@@ -301,6 +450,7 @@ def _actions(frames, events):
                 if e["attrs"].get("inbound")
                 else {
                     "chest": "pass_chest",
+                    "skip": "pass_skip",
                     "bounce": "pass_bounce",
                     "lob": "pass_overhead",
                     "handoff": "pass_handoff",
@@ -315,15 +465,43 @@ def _actions(frames, events):
                         break
                     frames[j]["action"][p] = action
         elif name in ("contest", "block"):
-            f["contest_targets"][p] = e["other"]
+            for row in window(e["tick"] - 36, e["tick"] + 72):
+                lifted = np.max(row["joints"][p, _CONTACT[:2], 2]) > row["joints"][p, J["l_shoulder"], 2]
+                if row is f or row["airborne"][p] or lifted:
+                    row["contest_targets"][p] = e["other"]
+                    row["action"][p] = effects[name]
+        elif name == "referee_signal":
+            raw = (
+                kind if kind.startswith("ref_") else "ref_point" if kind == "goaltending" else "ref_whistle"
+            )
+            for row in window(e["tick"] - 34, e["tick"] + 74):
+                row["action"][p] = raw
+        elif name in effects and (
+            name != "catch" or f["action"][p] not in ("steal_reach", "block", "pickup")
+        ):
             f["action"][p] = effects[name]
-            for row in frames[k + 1 :]:
-                if not row["airborne"][p]:
-                    break
-                row["contest_targets"][p] = e["other"]
-                row["action"][p] = effects[name]
-        elif name in effects and (name != "catch" or f["action"][p] not in ("steal_reach", "block")):
-            f["action"][p] = effects[name]
+            if name == "handshake":
+                for row in window(e["tick"] - 42, e["tick"] + 68):
+                    row["action"][p] = row["action"][e["other"]] = "handshake"
+            elif name == "hesitation":
+                for row in window(e["tick"], e["attrs"]["end"]):
+                    row["action"][p] = "hesitation"
+            elif name in ("screen", "pump_fake", "post_up", "spin_move", "behind_back"):
+                for row in window(e["tick"] - 24, e["tick"] + 24):
+                    if name == "screen":
+                        if np.linalg.norm(row["pos"][p] - f["pos"][p]) < 0.20:
+                            row["action"][p] = "screen"
+                    elif row["ball_holder"] == p:
+                        row["action"][p] = effects[name]
+            elif name in ("catch", "steal", "recovery", "deflection", "rebound"):
+                # The approach and absorption belong to the exchange only
+                # while a hand remains within reach of the ball.
+                for row in window(e["tick"] - 18, e["tick"] + 16):
+                    if row["ball_holder"] not in (-1, p):
+                        continue
+                    hand = row["joints"][p, _CONTACT[:2]]
+                    if np.linalg.norm(hand - row["ball_pos"], axis=1).min() < 0.36:
+                        row["action"][p] = effects[name]
 
 
 def _coverage(meta, clock, marks, positions, team, owner, action):
@@ -389,6 +567,8 @@ def _frames(replay, sampled, events):
     dribble = _dribble_phases(replay)
     frames = []
     possession, score = -1, [0, 0]
+    dead = meta["start"] in ("break", "jump_ball", "tipoff")
+    loose = False
     tracker = GatherTracker()
     clock = {
         "tick": 0,
@@ -413,19 +593,49 @@ def _frames(replay, sampled, events):
             while event and event["tick"] <= t:
                 if event["type"] in ("possession_start", "possession_change"):
                     possession = event["team"]
-                if event["type"] == "switch":
+                name = event["type"]
+                if name == "switch":
                     a, b = event["player"] // 2, event["other"] // 2
-                    marks[a], marks[b] = marks[b], marks[a]
+                    attrs = event["attrs"]
+                    if "target" in attrs and "other_target" in attrs:
+                        marks[a], marks[b] = attrs["target"] // 2, attrs["other_target"] // 2
+                    else:
+                        marks[a], marks[b] = marks[b], marks[a]
+                if name in (
+                    "made",
+                    "out_of_bounds",
+                    "whistle",
+                    "period_end",
+                    "game_end",
+                    "timeout",
+                    "break",
+                    "restart",
+                    "violation",
+                ):
+                    dead = True
+                elif name in ("free_throw", "inbound") or (
+                    name in ("pass", "tip") and event["attrs"].get("kind") == "jump_ball"
+                ):
+                    dead = False
+                if name in ("shot", "pass", "catch", "made", "steal", "rebound", "restart"):
+                    loose = False
+                elif name in ("deflection", "block", "missed"):
+                    loose = True
                 if event["type"] == "made":
                     score[event["team"]] += event["attrs"]["points"]
                 event = next(changes, None)
             pid = int(replay.owner[t])
+            if not clock["paused"] and pid >= 0 and clock.get("action") not in ("inbound", "retrieve"):
+                dead = False
             if 0 <= pid < 10:
                 possession = pid % 2
             held = pid if pid >= 0 and replay.hands[t, pid].any() and np.isnan(dribble[t]) else None
             tracker.update(held, replay.feet[t, pid], i)
         owner = int(sampled["owner"][i])
-        state = "flight" if owner < 0 else "held" if tracker.holder is not None else "dribble"
+        if owner >= 0:
+            state = "held" if tracker.holder is not None else "dribble"
+        else:
+            state = "dead" if dead else "loose" if loose else "flight"
         delta = 0.0 if clock["paused"] else time - clock["tick"] / HZ
         game, shot = (max(0.0, clock[k] - delta) for k in ("game", "shot"))
         remaining = {"buzzer_beater": game, "shot_clock_violation": shot}.get(meta["start"])
@@ -477,7 +687,7 @@ def _frames(replay, sampled, events):
                 "buzzer_remaining": remaining,
                 "shot_clock": shot,
                 "game_clock": game,
-                "dead": clock["paused"],
+                "dead": dead,
                 "paused": clock["paused"],
                 "cut": any(previous < c <= tick for c in cuts),
             }
@@ -560,7 +770,7 @@ def simulate(
     outcomes=None,
     weights=None,
     defense="man",
-    warmup=0.0,
+    warmup=0.6,
     teams=None,
     n_refs=3,
     progress=None,
@@ -577,6 +787,7 @@ def simulate(
     cache_dir=None,
     scenario_share=0.2,
     hand="right",
+    attack_sign=None,
     keep_baseline=False,
 ):
     """Sample a recording. Legacy fixed_clock=False still uses native 120 Hz integration."""
@@ -596,8 +807,18 @@ def simulate(
         start = preferred_start(required_event, "halfcourt")
         if required_event in OUTCOMES:
             start = "halfcourt"
-        elif required_event == "screen":
+        elif required_event in ("screen", "roll"):
             start = "pnr"
+        elif required_event in ("fast_break", "drive"):
+            start = "transition"
+        elif required_event == "camera_cut":
+            outcomes = outcomes or ["tov_bad_pass_oob"]
+        elif required_event == "recovery":
+            outcomes = outcomes or ["deflection"]
+        elif required_event == "assist":
+            outcomes = outcomes or ["alley_oop"]
+        elif required_event == "referee_signal":
+            outcomes = outcomes or ["tov_travel"]
         elif required_event == "pass:bounce":
             start = "inbound"
     if start is None and autonomous:
@@ -614,14 +835,14 @@ def simulate(
         "defense": defense,
         "pace": pace,
         "hand": hand,
+        "attack_sign": attack_sign,
         "outcomes": outcomes,
         "weights": weights,
         "max_event_attempts": max_event_attempts,
         "scenario_share": scenario_share,
         "autonomous": autonomous,
     }
-    if warmup:
-        options["warmup"] = warmup
+    options["warmup"] = warmup
     if required_event in (
         "hesitation",
         "crossover",
@@ -721,6 +942,7 @@ def sample(replay, fps, board_shape="rect", *, required_event=None):
             "number": a.get("number"),
             "height": a["height"],
             "build": a.get("build", 1.0),
+            "hand": a.get("hand", meta["hand"]),
             "left_handed": a.get("left_handed", a.get("hand", meta["hand"]) == "left"),
         }
         for a in replay.actors

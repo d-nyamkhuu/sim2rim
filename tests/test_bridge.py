@@ -73,9 +73,13 @@ class ProductionBridge(unittest.TestCase):
         with self.assertRaises(EventNotFound) as exc:
             simulate(0.2, seed=3, required_event="make_three", max_event_attempts=2)
         self.assertEqual([a["seed"] for a in exc.exception.attempts], [3, rules.trial_seed(3, 1)])
-        timeout = simulate(0.4, start="timeout")
-        self.assertTrue(all(e["attrs"]["phase"] == "timeout" for e in timeout["events"]))
-        self.assertTrue(all(f["paused"] for f in timeout["frames"]))
+        timeout = simulate(2.5, start="timeout")
+        stop = next(e for e in timeout["events"] if e["type"] == "timeout")
+        self.assertEqual(stop["attrs"]["phase"], "timeout")
+        self.assertFalse(timeout["frames"][0]["paused"])
+        self.assertTrue(timeout["frames"][stop["frame"]]["paused"])
+        self.assertNotIn("phase", timeout["events"][0]["attrs"])
+        self.assertIn("dead", [f["ball_state"] for f in timeout["frames"]])
         violation = simulate(1.8, required_event="shot_clock_violation")
         self.assertEqual(violation["selection"]["type"], "violation")
         self.assertEqual(violation["frames"][-1]["buzzer_remaining"], 0.0)
@@ -134,3 +138,43 @@ class ProductionBridge(unittest.TestCase):
         self.assertTrue(all(f["hand_contact"].shape == (10, 2) for f in r["frames"]))
         self.assertTrue(all(f["ball_holder"] < 10 for f in r["frames"]))
         self.assertTrue(all(e["player"] is None or e["player"] < 10 for e in r["events"]))
+
+    def test_paused_clock_is_independent_of_ball_state(self):
+        tip = simulate(1.7, 30, start="jump_ball")
+        self.assertEqual(sum(e["type"] == "possession_start" for e in tip["events"]), 1)
+        self.assertTrue(
+            any(f["paused"] and f["ball_state"] == "flight" and not f["dead"] for f in tip["frames"])
+        )
+        free = simulate(2.6, 30, seed=1, start="free_throw")
+        self.assertIs(next(e for e in free["events"] if e["type"] == "free_throw")["attrs"]["made"], True)
+        self.assertTrue(all(f["paused"] for f in free["frames"] if f["ball_state"] == "flight"))
+        miss = simulate(2.4, 30, seed=1, outcomes=["miss_jumper"])
+        result = next(e for e in miss["events"] if e["type"] == "missed")
+        self.assertIn("miss_type", result["attrs"])
+        self.assertTrue(any(f["ball_state"] == "loose" for f in miss["frames"]))
+
+    def test_delivery_to_shooter_and_assignment(self):
+        oop = simulate(2.0, 30, seed=1, required_event="assist")
+        assist = next(e for e in oop["events"] if e["type"] == "assist")
+        shot = next(e for e in oop["events"] if e["type"] == "shot")
+        self.assertEqual(assist["other"], shot["player"])
+        self.assertEqual(assist["player"], 0)
+        switch = simulate(1.2, HZ, seed=1, required_event="switch")
+        event = next(e for e in switch["events"] if e["type"] == "switch" and "target" in e["attrs"])
+        self.assertNotEqual(event["other"] % 2, event["attrs"]["target"] % 2)
+        self.assertEqual(
+            switch["frames"][event["tick"]]["guarding_pid"][event["player"]], event["attrs"]["target"]
+        )
+
+    def test_gestures_correspond_to_actors_in_the_scene(self):
+        record = simulate(5.0, 24, seed=1, required_event="handshake")
+        e = next(e for e in record["events"] if e["type"] == "handshake")
+        self.assertLessEqual(e["attrs"]["distance_m"], 0.045)
+        for actor in (e["player"], e["other"]):
+            self.assertGreater(sum(f["action"][actor] == "handshake" for f in record["frames"]), 3)
+
+    def test_team_direction_and_legacy_warmup(self):
+        r = simulate(0.3, 30, 1, start="halfcourt", attack_sign=-1, warmup=0.35)
+        self.assertEqual(r["replay_metadata"]["warmup_ticks"], 42)
+        self.assertEqual(r["frames"][0]["attack_side"], -1)
+        self.assertTrue(all(person["hand"] in ("right", "left") for person in r["people"]))
