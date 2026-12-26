@@ -312,6 +312,34 @@ class Game:
         self.event("inbound", target=target, sideline=bool(sideline))
         self.pass_to(target, inbound=True)
 
+    def _jump(self, actor, end, against=None):
+        """Carry takeoff velocity through landing. Stay grounded on a collision course."""
+        floor, start = self.floor, self.t
+        ticks = np.arange(start, end+1)
+        proposed = self.xy[actor]+(ticks-start)[:, None]*floor.velocity[actor]/HZ
+        if floor.locked[actor] > start:
+            if against is not None:
+                return False
+            # A directed set may reserve the shooter on a stationary spot.
+            # Preserve that route and layer on the vertical impulse.
+            floor.jump[ticks, actor] = .5*physics.GRAVITY*(ticks-start)*(end-ticks)/HZ**2
+            return True
+        if against is not None:
+            # A sprinting closeout needs a braking step before takeoff.
+            if np.linalg.norm(floor.velocity[actor]) > 2.8:
+                return False
+            through = min(floor.locked[against], end)
+            occupied = floor.xy[start:through+1, against]
+            if len(occupied) and distance(proposed[:len(occupied)], occupied).min() < .86:
+                return False
+            if np.any(abs(proposed) > floor.half-.22):
+                return False
+        floor.xy[ticks, actor] = proposed
+        floor.facing[ticks, actor] = floor.facing[start, actor]
+        floor.jump[ticks, actor] = .5*physics.GRAVITY*(ticks-start)*(end-ticks)/HZ**2
+        floor.locked[actor] = end
+        return True
+
     def shot(self, kind="jumper", make=None, restart=True):
         actor = self.handler
         start = self.t
@@ -334,19 +362,19 @@ class Game:
         hoop = self.rim()
         target = self.xy[actor].copy()
         self.event("gather")
-        if kind != "free_throw":
-            ticks = np.arange(takeoff, land+1)
-            self.floor.jump[ticks, actor] = .5*physics.GRAVITY*(ticks-takeoff)*(land-ticks)/HZ**2
-            self.event("takeoff", tick=takeoff)
-            self.event("land", tick=land)
+        self.advance(takeoff, target, "shoot", paused=paused)
+        self.carry(start, .37, .07, .74)
+        if not paused:
+            if self._jump(actor, land):
+                self.event("takeoff", tick=takeoff)
+                self.event("land", tick=land)
             opponents = sides(actor)[1]
             guard = int(opponents[distance(self.xy[opponents], target).argmin()])
             if distance(target, self.xy[guard]) < 2.25:
-                delay = int(self.floor.delay[guard//2])
-                self.floor.jump[ticks+delay, guard] = .78*self.floor.jump[ticks, actor]
-                self.event("contest", guard, takeoff+delay)
-        self.advance(takeoff, target, "shoot", paused=paused)
-        self.carry(start, .37, .07, .74)
+                challenge = min(release, takeoff+int(self.floor.delay[guard//2]))
+                self.advance(challenge, target, "shoot")
+                airborne = self._jump(guard, challenge+53, against=actor)
+                self.event("contest", guard, challenge, airborne=airborne)
         self.advance(release, target, "shoot", paused=paused)
         self.carry(takeoff, .38, .14, 1.052)
         self.hands[release-9:release+1, actor, 1-self.primary] = False

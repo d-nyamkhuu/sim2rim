@@ -74,6 +74,14 @@ def evaluate(xy, velocity, handler, hoop, clock, fatigue, stream, *,
     if clock <= (2*(15+47)+69)/HZ:
         return options
 
+    # A recovery behind the board needs a change of angle before the
+    # next attempt. Move around it toward the nearest open shoulder.
+    if np.sign(hoop[0])*(here[0]-hoop[0]) > -.45 and abs(here[1]) < 2.2:
+        for side in (-1, 1):
+            goal = hoop + np.array([-2.25*np.sign(hoop[0]), side*2.45])
+            lane = clearance(here, goal, markers)
+            same_side = .62*(side*here[1] > 0.)
+            offer("drive", handler, goal, 2.6+same_side+.35*lane, open_space, lane)
     for sign in (-1, 1):
         depth = min(4.8, max(0., span-.95))
         goal = here + depth*front + sign*right(front)*min(.45*depth, 1.6)

@@ -41,6 +41,13 @@ class StrategyTests(unittest.TestCase):
         self.xy[0] = [-6, .3]
         self.assertNotEqual(self.read()[0].action, "shoot")
 
+    def test_recovery_behind_the_board(self):
+        self.xy[0] = [13.1, .95]
+        decision = self.read()[0]
+        self.assertEqual(decision.action, "drive")
+        self.assertLess(decision.goal[0], self.hoop[0]-1.)
+        self.assertGreater(decision.goal[1], 1.)
+
     def test_reproducible_and_contextual(self):
         first = self.read()
         self.assertEqual(first, self.read())

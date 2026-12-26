@@ -121,6 +121,19 @@ class GameTests(unittest.TestCase):
             self.assertIn("rim_hit", [e["type"] for e in g.events])
             self.assertEqual(g.shot_clock, reset)
 
+    def test_airborne_contest_aborts_on_closing_path(self):
+        g = Game("live", 3, 2., 1., "right", "man", "nba")
+        g.floor.xy[0, :2] = [[5., 0], [6.5, 0]]
+        self.assertTrue(g._jump(0, 61))
+        g.floor.velocity[1] = [-3., 0]
+        self.assertFalse(g._jump(1, 54, against=0))
+        self.assertFalse(g.floor.jump[:, 1].any())
+        g.floor.velocity[1] = [.2, 0]
+        self.assertTrue(g._jump(1, 54, against=0))
+        velocity = np.diff(g.floor.xy[:55, 1], axis=0)*HZ
+        np.testing.assert_allclose(velocity[:, 0], .2)
+        np.testing.assert_allclose(np.diff(g.floor.jump[:55, 1], n=2)*HZ**2, -9.81)
+
     def test_invalid_inputs(self):
         for kw in (dict(scenario="unknown"), dict(duration=0), dict(court="fake"),
                    dict(pace=.2), dict(hand="either"), dict(defense="none")):
