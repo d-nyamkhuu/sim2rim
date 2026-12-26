@@ -14,11 +14,11 @@ def out_of_bounds(xy, court):
 
 def arc_distance(xy, court, sign=1):
     """Signed three-point clearance from the shooter to the nearer line."""
-    offset = xy - np.asarray(court.rim[:2]) * sign
-    return np.maximum(
-        np.linalg.norm(offset, axis=-1) - court.arc,
-        np.abs(offset[..., 1]) - court.corner,
-    )
+    """Signed distance to the painted centreline including the straight corners."""
+    values = np.asarray(xy)
+    flat = values.reshape(-1, 2)
+    distance = [court.three_line_distance(point, sign) + court.line_width / 2 for point in flat]
+    return np.asarray(distance).reshape(values.shape[:-1])
 
 
 def lane_expiry(xy, controlled, court, sign=1):
@@ -146,4 +146,4 @@ def shot_points(game, release, actor):
         from .rules import Infeasible
 
         raise Infeasible("Supporting sole absent at release")
-    return 3 if np.all(arc_distance(contact[:, :2], game.court, sign) > 0) else 2
+    return 3 if all(game.court.three_line_distance(p, sign) > 0 for p in contact) else 2

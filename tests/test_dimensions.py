@@ -68,3 +68,18 @@ class CourtTests(unittest.TestCase):
                 bank = next(e for e in recording.events if e["type"] == "board_hit")
                 np.testing.assert_allclose(abs(bank["position"][0]),
                                            league.backboard_x(1)-league.ball_radius)
+
+    def test_corner_and_arc_stripe_edges(self):
+        import numpy as np
+        from rim.official import arc_distance
+
+        for league in COURTS.values():
+            for side in (-1, 1):
+                # Very near a baseline the straight sideline stripe governs,
+                # even where the radius to the rim exceeds the three-point arc.
+                points = np.array([[side*(league.half_length-.08), league.corner-.01],
+                                   [side*league.basket_x(1), -league.corner-.01],
+                                   [side*(league.rim[0]-league.arc-.01), 0.]])
+                np.testing.assert_allclose(arc_distance(points, league, side), [-.01, .01, .01])
+                for point in points:
+                    self.assertLess(league.three_line_distance(point, side), 0.)

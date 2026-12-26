@@ -199,8 +199,8 @@ def build(dimensions, venue="arena"):
                 planks[int(rng.integers(len(planks)))],
             )
             x += step
-    batch.rect(0, 0, 0.05, Y * 2, 0.002, ink)
-    batch.arc(0, 0, dimensions.circle, 0.055, 0.003, ink)
+    batch.rect(0, 0, dimensions.line_width, Y * 2, 0.002, ink)
+    batch.arc(0, 0, dimensions.circle, dimensions.line_width, 0.003, ink)
     if dimensions.inner_circle_radius:
         batch.arc(0, 0, dimensions.inner_circle_radius, dimensions.line_width, 0.005, white)
     surrounds = []
@@ -208,19 +208,19 @@ def build(dimensions, venue="arena"):
         x = abs(rim[0]) * s
         h = rim[2]
         ft = (X - distance) * s
-        batch.rect(0, s * Y, X * 2, 0.055, 0.006, white)
-        batch.rect(s * X, 0, 0.055, Y * 2, 0.006, white)
+        batch.rect(0, s * Y, X * 2, dimensions.line_width, 0.006, white)
+        batch.rect(s * X, 0, dimensions.line_width, Y * 2, 0.006, white)
         batch.rect(s * (X - distance / 2), 0, distance, lane, 0.001, paint)
-        batch.rect(ft, 0, 0.055, lane, 0.003, white)
-        batch.arc(ft, 0, dimensions.circle, 0.055, 0.004, white)
+        batch.rect(ft, 0, dimensions.line_width, lane, 0.003, white)
+        batch.arc(ft, 0, dimensions.ft_circle_radius, dimensions.line_width, 0.004, white)
         a = math.asin(dimensions.corner / dimensions.arc)
         theta = pi if s == 1 else 0
-        batch.arc(x, 0, dimensions.arc, 0.055, 0.003, ink, theta - a, theta + a)
+        batch.arc(x, 0, dimensions.arc, dimensions.line_width, 0.003, ink, theta - a, theta + a)
         batch.arc(
             x,
             0,
             dimensions.restricted,
-            0.055,
+            dimensions.line_width,
             0.003,
             white,
             theta - pi / 2,
@@ -229,17 +229,19 @@ def build(dimensions, venue="arena"):
         corner = abs(x) - dimensions.arc * cos(a)
         for d in (-1, 1):
             batch.rect(
-                s * (X - distance / 2), d * lane / 2, distance, 0.055, 0.003, white
+                s * (X - distance / 2), d * lane / 2, distance, dimensions.line_width, 0.003, white
             )
             batch.rect(
                 s * (X + corner) / 2,
                 d * dimensions.corner,
                 X - corner,
-                0.055,
+                dimensions.line_width,
                 0.003,
                 ink,
             )
-            batch.rect(s * (X - dimensions.hash_from_baseline), d * (Y - 0.45), 0.055, 0.90, 0.003, ink)
+            batch.rect(s * (X - dimensions.hash_from_baseline), d * (Y - 0.45), dimensions.line_width, 0.90, 0.003, ink)
+            batch.rect((x + s * dimensions.board) / 2, d * dimensions.restricted,
+                       dimensions.setback, dimensions.line_width, .003, white)
             positions, mark = dimensions.lane_marks
             for dx in positions:
                 batch.rect(

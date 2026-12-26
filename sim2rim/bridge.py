@@ -10,8 +10,6 @@ from pathlib import Path
 import numpy as np
 
 from rim import rules
-from rim.dimensions import COURTS
-from rim.official import arc_distance
 from rim.physics import GRAVITY
 from rim.spin import launch_spin, rotation_track
 from rim.strategy import DEFENSES
@@ -46,7 +44,7 @@ def _measure_shot(replay, event, foot_tick):
         feet = replay.joints[foot_tick, p, _SOLE]
         ground = np.tile(replay.feet[foot_tick, p], 2) & (feet[:, 2] < 0.025)
         if ground.any():
-            clear = float(arc_distance(feet[ground, :2], COURTS[court.name], sign).min())
+            clear = min(court.three_line_distance(p, sign) for p in feet[ground, :2])
     delta = court.rim_center(sign)[:2] - ball[:2]
     distance = np.linalg.norm(delta)
     spin = launch_spin(event)[:2] @ [delta[1], -delta[0]] / max(distance, 1e-6)
