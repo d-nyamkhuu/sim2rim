@@ -52,8 +52,9 @@ class DriveTests(unittest.TestCase):
                 self.assertTrue(event["airborne"])
                 self.assertGreater(event["tick"], tick(game, "takeoff"))
                 self.assertGreater(game.floor.jump[release, guard], .1)
-                xy = game.floor.xy[event["tick"]:tick(game, "land")]
-                self.assertGreater(np.linalg.norm(xy[:, guard]-xy[:, 0], axis=1).min(), .8)
+                land = np.flatnonzero(game.floor.jump[:, guard] > 0.)[-1]+1
+                xy = game.floor.xy[event["tick"]:land+1]
+                self.assertGreaterEqual(np.linalg.norm(xy[:, guard]-xy[:, 0], axis=1).min(), .86)
 
     def test_late_help_has_to_turn_and_stays_grounded(self):
         game = Game("live", 1, 3., 1., "right", "man", "nba")
@@ -70,3 +71,12 @@ class DriveTests(unittest.TestCase):
         path = game.floor.xy[land:land+28, 0]
         self.assertLess(np.linalg.norm(path[-1]-path[0]), .17)
         self.assertLess(game.floor.xy[land+96, 0, 0], path[0, 0]-.65)
+
+    def test_contest_cannot_land_in_the_following_stride(self):
+        game = Game("live", 3, 2., 1., "right", "man", "nba")
+        game.floor.xy[0, :2] = [[5., 0.], [6.5, 0.]]
+        game.floor.velocity[0] = [2., 0.]
+        self.assertTrue(game._jump(0, 30))
+        # Clear through tick 30, but their paths meet after touchdown.
+        self.assertFalse(game._jump(1, 53, against=0))
+        self.assertFalse(game.floor.jump[:, 1].any())

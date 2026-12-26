@@ -19,7 +19,7 @@ from .official import out_bounce, shot_points
 from .rules import Infeasible
 from .routes import SCENARIOS, right, routes, unit
 from .strategy import DEFENSES, distance, evaluate, pass_timing, shot_ticks, sides
-from .team import Floor, lineup, opening as formation
+from .team import CONTEST_GAP, Floor, lineup, opening as formation
 from .timeline import HZ, JOINTS, Replay, rng
 
 
@@ -394,7 +394,7 @@ class Game:
             # crowds the pickup. Extend only when the passer turns to the wing.
             pocket = self.floor.xy[turn, actor]-self.ball[turn, :2]
             self.ball[turn, :2] += .32*np.sin(np.pi*np.minimum(1., u*1.67))**2*pocket
-            rear = unit(-v)
+            rear = unit(-unit(v)-np.array([0., 0., .46]))
             self.targets[turn, actor, self.primary] = self.ball[turn] + (
                 self.court.ball_radius*unit((1.-u)*[0., 0., 1.] + u*rear))
         if release[2] > .9 and self.hands[start, actor].sum() == 1:
@@ -466,9 +466,15 @@ class Game:
             # A sprinting closeout needs a braking step before takeoff.
             if np.linalg.norm(floor.velocity[actor]) > 2.8:
                 return False
-            through = min(floor.locked[against], end)
-            occupied = floor.xy[start:through+1, against]
-            if len(occupied) and distance(proposed[:len(occupied)], occupied).min() < .86:
+            # Keep a landing lane even when the shooter touches down
+            # first. Continue the last known velocity beyond their lock.
+            through = np.clip(floor.locked[against], start, end)
+            occupied = floor.xy[np.minimum(ticks, through), against]
+            if through < end:
+                v = (floor.velocity[against] if through == start else
+                     HZ*(occupied[through-start]-occupied[through-start-1]))
+                occupied += np.maximum(0, ticks-through)[:, None]*v/HZ
+            if distance(proposed, occupied).min() < CONTEST_GAP:
                 return False
             if np.any(abs(proposed) > floor.half-.22):
                 return False

@@ -5,6 +5,8 @@ from .routes import right, unit
 from .strategy import distance, sides
 from .timeline import HZ, rng
 
+CONTEST_GAP = .86
+
 
 def lineup(seed, core=(), hand="right"):
     """Create stable athletes, drawing apparel and physical traits independently."""
@@ -89,6 +91,8 @@ class Floor:
         self.switches = []
         self.boxouts = []
         self.next_switch_tick = 0
+        self.closeout = None
+        self.helper = None
 
     def hoop(self, handler):
         return np.array(self.court.rim[:2])*(1-2*(handler%2))
@@ -148,11 +152,14 @@ class Floor:
             # Match the runner's velocity at the edge of the landing
             # lane. An airborne defender can no longer sidestep.
             side = right(ahead)
-            lateral = np.copysign(.85, (now[guard]-now[handler]) @ side)
-            targets[guard] = now[handler] + .62*ahead + lateral*side + drive/3.35
+            if self.closeout is None or self.closeout[:2] != (handler, guard):
+                self.closeout = (handler, guard, np.copysign(1., (now[guard]-now[handler]) @ side))
+            lateral = self.closeout[2]*(CONTEST_GAP+.16)
+            targets[guard] = now[handler] + .82*ahead + lateral*side + drive/3.35
         else:
             # Shorten the last two steps to avoid flying past a pull-up.
-            targets[guard] -= .1*self.velocity[guard]
+            away = unit(now[guard]-now[handler])
+            targets[guard] += .34*away - .1*self.velocity[guard]
 
     def _help(self, targets, handler, defense, hoop):
         """Pull one weak-side low defender into a penetrating drive."""
@@ -162,15 +169,18 @@ class Floor:
         depth = distance(hoop, runner)
         if depth > 5.5 or self.velocity[handler] @ lane < 1.35:
             return
-        weak = defense[(now[defense, 1]*runner[1] < 0.) & (distance(now[defense], runner) > 1.8)]
-        if not len(weak):
-            return
-        guard = weak[distance(now[weak], hoop).argmin()]
+        if self.helper is None or self.helper[0] != handler:
+            weak = defense[(now[defense, 1]*runner[1] < 0.) & (distance(now[defense], runner) > 1.8)]
+            if not len(weak):
+                return
+            guard = weak[distance(now[weak], hoop).argmin()]
+            self.helper = (handler, guard, np.copysign(1.1, now[guard, 1]))
+        _, guard, lateral = self.helper
         # Stay between the corner and the block. A helper who has
         # further to come sees the drive later than the primary marker.
         seen = self.xy[max(0, self.t-self.delay[guard//2]), handler]
         step = np.clip((5.5-distance(hoop, seen))/2.8, 0., 1.)
-        block = hoop + [-np.sign(hoop[0])*.8, np.copysign(1.1, now[guard, 1])]
+        block = hoop + [-np.sign(hoop[0])*.8, lateral]
         targets[guard] += step*(block-targets[guard])
 
     def _stance(self, handler, defense, action, focus):
@@ -292,6 +302,16 @@ class Floor:
             targets[nearby] += correction
             others = nearby[nearby != chase]
             targets[others] = np.clip(targets[others], -self.half+.39, self.half-.39)
+        if action in ("rebound", "retrieve") and self.jump[t, handler] > 0.:
+            # A grounded defender can still move during the follow-through.
+            # Keep pursuit goals outside the remaining flight corridor.
+            lane = self.xy[self.locked[handler], handler]-ball
+            along = np.clip((targets[defense]-ball) @ lane / max(1e-6, lane @ lane), 0., 1.)
+            closest = ball + along[:, None]*lane
+            gap = distance(targets[defense], closest)
+            blocked = gap < CONTEST_GAP
+            offset = unit(now[defense]-closest)
+            targets[defense[blocked]] = (closest+CONTEST_GAP*offset)[blocked]
         if action in ("inbound", "throw_in"):
             targets[handler] = goal
         x, y = self.half
@@ -354,6 +374,10 @@ class Floor:
              crossing=None, shot_tick=None):
         """Commit the next route through stop, leaving earlier ticks untouched."""
         stop = int(stop)
+        if action != "shoot":
+            self.closeout = None
+        if action not in ("drive", "shoot"):
+            self.helper = None
         pair = None
         if action == "rebound" and stop-self.t >= 90 and chase >= 0:
             pair = self._seal(handler, chase, focus)
@@ -421,6 +445,11 @@ class Floor:
             gaze = unit(look-now)
             gaze[defense] = unit(.8*gaze[defense] + .2*unit(now[handler]-now[defense]))
             travel = unit(next_v)
+            if action in ("drive", "shoot"):
+                # Slide and keep the chest on the ball through a short
+                # closeout. Only turn fully into the run when beaten.
+                near = distance(now[defense], now[handler])
+                carry[defense, 0] *= np.clip((near-.9)/2., .44, 1.)
             gaze = unit((1.-.78*carry)*gaze + .78*carry*travel)
             gaze[handler] = unit((now[target] if action in ("pass", "throw_in") else self.hoop(handler))-now[handler])
             if action == "inbound":
