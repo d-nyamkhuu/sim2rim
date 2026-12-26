@@ -338,7 +338,7 @@ def simulate(
     if start in (None, "random") and required:
         start = preferred_request(required[0])[0]
     if start not in (*STARTS, "random", None, "live", "layup", "stepback", "outlet"):
-        raise ValueError(f"Unknown start {start}")
+        raise ValueError(f"Unknown start {start}. Expected one of {STARTS}")
     move = next((name for name in required if name in moves.EVENTS), None)
     if move and start in (None, "random", "live"):
         start = "halfcourt"
