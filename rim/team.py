@@ -169,7 +169,7 @@ class Floor:
             # Drive through open space and brake only on the last
             # approach. A skip-pass receiver can otherwise shoot before
             # the marker has even started to close the gap.
-            brake = np.clip((1.7-gap.min())/.35, 0., 1.)
+            brake = np.clip((1.90-gap.min())/.25, 0., 1.)
             targets[guard] += (.51*brake-.17)*away - .1*brake*self.velocity[guard]
 
     def _help(self, targets, handler, defense, hoop):
