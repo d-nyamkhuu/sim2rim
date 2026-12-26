@@ -532,7 +532,9 @@ def _dribble_phases(replay):
             phases[start:t] = np.arange(t - start) / (t - start)
             last, start = t, None
         elif e["type"] in ("gather", "pass", "turnover", "steal", "possession", "catch"):
-            start = last = None
+            # An illegal second dribble still travels from push to return.
+            if e["type"] != "turnover" or e.get("kind") != "double_dribble":
+                start = last = None
     return phases
 
 

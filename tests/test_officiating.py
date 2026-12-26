@@ -92,3 +92,45 @@ class Officiating(unittest.TestCase):
             hands = contact["joints"][call["player"], [J["l_hand"], J["r_hand"]]]
             self.assertAlmostEqual(attrs["hand_ball_distance"], np.linalg.norm(hands - contact["ball_pos"], axis=1).min())
             self.assertGreater(side * contact["ball_pos"][0], 10.0)
+
+    def test_screen_gather_lane_and_halfcourt_whistles(self):
+        for start, kind in (
+            ("moving_screen", "illegal_screen"),
+            ("double_dribble", "double_dribble"),
+            ("three_seconds", "three_seconds"),
+            ("backcourt_violation", "backcourt"),
+        ):
+            with self.subTest(start=start):
+                r = simulate(start=start, seed=15, fps=24, duration=4.0)
+                es, fs = r["events"], r["frames"]
+                call = matching_event(es, event_selector(start))
+                fi, actor = call["frame"], call["player"]
+                self.assertEqual([e["attrs"]["kind"] for e in es if e["type"] == "whistle"], [kind])
+                self.assertEqual(
+                    [e["attrs"]["kind"] for e in es if e["type"] == "turnover"], ["offensive_foul" if start == "moving_screen" else kind]
+                )
+                self.assertTrue(fs[fi]["dead"])
+                if start == "moving_screen":
+                    screen = next(e for e in es if e["type"] == "screen")
+                    self.assertLess(screen["frame"], fi)
+                    self.assertGreater(np.linalg.norm(fs[fi]["pos"][actor] - fs[screen["frame"]]["pos"][actor]), 0.15)
+                    self.assertLess(np.linalg.norm(fs[fi]["pos"][actor] - fs[fi]["pos"][call["other"]]), 0.83)
+                elif start == "double_dribble":
+                    gather = next(e["frame"] for e in es if e["type"] == "dribble_end")
+                    self.assertTrue(0.4 <= (fi - gather) / 24 <= 0.5)
+                    self.assertTrue(all(f["action"][actor] == "hold" for f in fs[gather + 1 : fi]))
+                    self.assertEqual([fs[gather - 1]["ball_state"], fs[fi]["ball_state"]], ["dribble"] * 2)
+                elif start == "three_seconds":
+                    c = r["court"]
+                    for f in fs[fi - 72 : fi + 1]:
+                        x, y = f["pos"][actor]
+                        self.assertTrue(0 < c.half_length - x * f["attack_side"] < c.ft_line_from_baseline)
+                        self.assertLess(abs(y), c.lane_width / 2)
+                        self.assertGreater(c.half_length - f["ball_pos"][0] * f["attack_side"], c.ft_line_from_baseline)
+                else:
+                    x = np.array([f["pos"][actor, 0] * f["attack_side"] for f in fs[: fi + 1]])
+                    self.assertLess(x[0], 0.0)
+                    self.assertGreater(x.max(), 1.0)
+                    self.assertLess(x[-1], 0.0)
+                    self.assertLess(fs[fi]["ball_pos"][0] * fs[fi]["attack_side"], 0.0)
+                    self.assertTrue(all(f["ball_holder"] == actor for f in fs[: fi + 1]))

@@ -37,7 +37,7 @@ def _stop_clock(game, tick):
 def _turnover(game, reason, actor, tick, **details):
     offensive = reason in ("tov_charge", "moving_screen")
     _whistle(game, reason, actor, tick, foul=offensive, **details)
-    game.event("turnover", actor, tick, kind=reason)
+    game.event("turnover", actor, tick, kind="offensive_foul" if offensive else reason)
     _stop_clock(game, tick)
     if game.t < game.end:
         game.hold(30, paused=True)
@@ -60,12 +60,14 @@ def _violation(g, reason):
         g.event("buzzer", actor=-1, kind="shot_clock")
     elif reason == "double_dribble":
         g.drive(g.xy[actor] + [1.0, 0], cycles=1)
-        g.hold(65)
+        g.hold(40)
         if not g.hands[g.t, actor].all():
             raise Infeasible("No two-hand gather")
         g.event("gather")
         g.drive(g.xy[actor] + [1.0, 0], cycles=1)
         tick = next(e["tick"] for e in reversed(g.events) if e["type"] == "dribble")
+        # Ball remains in the player's hands through the push preparation.
+        g.clocks[-1]["action"] = "hold"
     elif reason == "three_seconds":
         actor = 8
         player = np.array([g.court.rim[0] - 1.0, 1.1])
@@ -75,15 +77,25 @@ def _violation(g, reason):
         live = (g.owner[: g.t + 1] == 0) & (g.ball[: g.t + 1, 0] > 0)
         tick = official.lane_expiry(g.floor.xy[: g.t + 1, 8], live, g.court)
     elif reason == "backcourt_violation":
-        formation(g, p0=(1.6, 0.5))
-        route(g, 0, 170, [-1.5, 0.5])
-        g.drive(np.array([-1.5, 0.5]), cycles=3)
+        formation(g, p0=(-1.4, 0.5))
+        cycle = 15 + round(47.0 / np.sqrt(g.pace))
+        for dest, count in (([1.65, 0.5], 2), ([-1.6, 0.5], 3)):
+            route(g, 0, count * cycle, dest)
+            g.drive(np.array(dest), cycles=count)
         feet, toes = official.steps(g, 0)
         # Keep each shoe's last grounded coordinate through swing.
         ground = np.maximum.accumulate(np.arange(g.t + 1)[:, None] * feet, axis=0)
         tick = official.backcourt(
             toes[ground, [0, 1]], g.ball[: g.t + 1], g.owner[: g.t + 1] == 0
         )
+        if tick is not None:
+            # Let the ball follow the retreating foot over the line.
+            behind = np.flatnonzero(
+                (g.floor.xy[tick : g.t + 1, 0, 0] < 0)
+                & (g.ball[tick : g.t + 1, 0] < 0)
+                & (g.owner[tick : g.t + 1] == actor)
+            )
+            tick = tick + int(behind[0]) if len(behind) else None
     elif reason == "tov_step_out":
         edge = g.court.width / 2
         if not t:
@@ -126,6 +138,7 @@ def _contact(g, reason):
         offender = 8
         opponent = 1
         aim = np.array([6.0, 0.57])
+        g.event("screen", offender, target=actor, kind="pnr")
     else:
         offender = actor
         opponent = int(sides(actor)[1][0])
