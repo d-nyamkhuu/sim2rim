@@ -247,10 +247,10 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
     return elbow, wrist, palm, error
 
 
-def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots):
+def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side):
     reach = np.empty((len(p), 2))
     h = rig.height
-    intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, shots=shots)
+    intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side)
     for i, (prefix, outward, swing, palm) in enumerate(intent):
         shoulder = p[:, J[prefix+"shoulder"]]
         goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
@@ -337,5 +337,5 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     sway = (1-ready)*np.sin(.76*rhythm+phase)
     stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots)
     _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=shots, ball=ball)
-    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots)
+    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

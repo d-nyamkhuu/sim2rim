@@ -7,22 +7,78 @@ from .gait import blur, rate, runs
 from .timeline import HZ, J
 
 
+def _carry(hands, ball, pelvis, h):
+    """Include short gaps between pushes when carrying a dribble."""
+    control = hands.astype(float)
+    close = smooth((.61*h - norm((ball-pelvis)[:, :2]))/(.20*h))
+    for i in range(2):
+        for start, stop in runs(~hands[:, i]):
+            if start and stop < len(hands):
+                dribble = smooth((.72 - (stop-start)/HZ)/.27)
+                control[start:stop, i] = dribble * close[start:stop].min()
+    return blur(control, 64)
+
+
 def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(), ball=None):
     h = rig.height
+    pelvis = p[:, J["pelvis"]]
+    ball = focus if ball is None else ball
     speed = norm(gait.velocity)
     # Cap the transient acceleration before filtering. A reversal in the
     # path can otherwise flip the capped lean between ticks at a gather.
     accel = blur(np.clip(rate(gait.velocity), -6., 6.), 36)
-    yaw = -.108*np.sin(2*np.pi*gait.cycle)*gait.drive
-    yaw *= 1-.85*blur(hands.any(axis=1).astype(float), 32)
+    # Let the shoulders lead a cut and counter the advancing thigh. The
+    # hands quiet that rhythm on a gather without locking the upper trunk.
+    control = _carry(hands, ball, pelvis, h)
+    handling = control.max(1)
+    # A central catch changes the supporting hand without moving the
+    # shoulder girdle. Follow the side of the ball during a live dribble.
+    offset = abs(((ball-pelvis)*left).sum(1))/h
+    dribble = np.maximum(gait.drive, smooth(offset/.14))
+    carry = (control[:, 1] - control[:, 0])*dribble
+    ahead_of_hip = ((ball-pelvis)*f).sum(1)/h
+    front = smooth((ahead_of_hip+.16)/.29)
+    low = blur(handling * dribble * front * smooth((.78*h-ball[:, 2])/(.26*h)), 40)
+    stride = np.sin(2*np.pi*gait.cycle)*gait.drive
+    turn = blur(np.clip((rate(f)*left).sum(1), -4., 4.), 45)
+    yaw = -(.112 + .065*smooth((speed-1.5)/3.))*stride*(1.-.63*handling)
+    yaw += .045*turn + .13*blur(carry*(2*front-1), 32)
+    # A player's trunk folds over a braking plant before the floor
+    # reaction straightens the hips and lifts the shooting shoulder.
+    load = gait.compression
+    plant = blur(smooth((-(accel*f).sum(1)-.8)/4.5)*gait.drive, 42)
+    weight = blur(gait.feet[:, 0].astype(float)-gait.feet[:, 1], 42)
+    lean = .05 + .055*ready + defender*(.28-.19*ready)
+    lean += .022*np.minimum(speed, 6.) + .24*load + .16*low
+    # Counter inertial braking without double-counting the forward
+    # acceleration term below. Ease out deep flexion over a hard plant.
+    lean += (.17 + .02*handling)*plant
+    excess = np.maximum(0., lean-.51)
+    lean += .19*np.tanh(excess/.19)-excess
+    side = .031*sway + .033*weight - .085*carry*low
+    # Return to a slight oblique stance as the ball clears the set point.
+    # The shooting shoulder comes forward and up, then unwinds on landing.
+    ticks = np.arange(len(p))
+    aim = np.zeros(len(p))
+    for release, kind, hand in shots:
+        dt = ticks-release
+        running = kind in ("layup", "floater", "finger_roll", "reverse_layup", "dunk", "alley_oop")
+        lift = smooth((dt+39)/26)*smooth((47-dt)/40)
+        shoot = 2*hand-1
+        # Open the shoulder through extension, then let the trunk drift
+        # back as the shooting arm follows the ball. A running takeoff
+        # retains forward inclination longer as the free knee rises.
+        follow = smooth((dt+1)/21)
+        yaw += lift*((.11+.068*follow)*shoot-yaw)
+        run_in = .065*smooth((-dt-8)/16) if running else 0.
+        lean += lift*(.052 + run_in - .114*follow-lean)
+        side += lift*(.06*shoot-side)
+        aim = np.maximum(aim, lift)
     ahead = np.cos(yaw[:, None])*f + np.sin(yaw[:, None])*left
-    lean = .05 + .05*ready + defender*(.3-.2*ready)
-    lean += .018*np.minimum(speed, 6.) + .13*gait.load
-    tilt = lean[:, None]*ahead + .024*accel
-    tilt += .031*sway[:, None]*left
+    tilt = lean[:, None]*ahead + .024*accel*(1.-aim[:, None])
+    tilt += side[:, None]*left
     up = unit(UP + tilt)
     across = unit(np.cross(up, ahead))
-    pelvis = p[:, J["pelvis"]]
     spine = pelvis + .105*h*unit(UP + .8*tilt)
     chest = spine + .165*h*up
     shoulders = chest + .016*h*up
@@ -47,6 +103,9 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
     ear = np.cross(UP, gaze)
     nose = np.cos(pitch)*gaze + np.sin(pitch)*UP
     crown = np.cross(nose, ear)
+    # Transfer part of the nod into the neck, so the head itself tracks
+    # the arc in profile. Preserve neck-to-head length.
+    head = neck + .064*h*unit(UP + .2*tilt + .33*(crown-UP))
     for name, point in (("spine", spine), ("chest", chest), ("neck", neck),
                         ("head", head), ("head_top", head + .062*h*crown),
                         ("nose", head + .061*h*nose)):
@@ -57,9 +116,14 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
         p[:, J[prefix+"eye"]] = head + h*(.048*nose + .013*crown + sign*.017*ear)
 
 
-def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, shots=()):
+def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
     """Yield each free palm target before the approach and contact solve."""
     contest = np.zeros(len(p))
+    control = _carry(hands, ball, p[:, J["pelvis"]], rig.height)
+    # Fold the free forearm across the driving lane for balance. Release
+    # it as the second hand joins the gather or the player loses the ball.
+    shield = smooth((rig.height*.83-ball[:, 2])/(.24*rig.height))*gait.drive
+    shield = blur(shield, 45)
     if defender.any():
         # Smooth the perceived ball position and delay the response. Track
         # a fast bounce with the arm instead of mirroring each collision.
@@ -70,11 +134,23 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, shots=()):
         front = smooth(((relative*f).sum(1)+.15)/.6)
         threat = nearby*front
         lift = smooth((relative[:, 2]+.4)/.95)
+        # A grounded close-out can still get one hand above the
+        # shoulder. Use the ball's rise and a shorter reaction delay
+        # than the tracking motion of the whole arm.
+        high_ball = smooth((ball[:, 2]-.88*rig.height)/(.19*rig.height))
+        closeout = blur(high_ball, 90)[np.maximum(0, np.arange(len(p))-7)]
         for a, b in runs(jump > 0):
             # Anticipate the contest from the last plant, then bring both
             # arms back into the defensive stance during the landing.
             ticks = np.arange(len(p))
-            contest = np.maximum(contest, smooth((ticks-a+23)/40)*smooth((b+24-ticks)/40))
+            contest = np.maximum(contest, smooth((ticks-a+23)/32)*smooth((b+25-ticks)/33))
+        # Commit to a side at the plant. A ball passing over the midline
+        # should not switch the reaching arm halfway through a jump.
+        lead_left = np.zeros(len(p), bool)
+        attack = closeout * threat
+        for a, b in runs(np.maximum(contest, attack) > .01):
+            # Within shoulder width, prefer the dominant hand.
+            lead_left[a:b] = relative[a] @ left[a] >= .10*rig.height*side
     h = rig.height
     for i, prefix in enumerate(("l_", "r_")):
         sign = 1-2*i
@@ -84,6 +160,9 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, shots=()):
         stride = gait.drive[:, None]
         free = (.09+.054*stride+.13*swing[:, None])*f + .043*outward
         free -= (.305-.105*stride-.056*swing[:, None])*UP
+        weight = control[:, 1-i]*(1-control[:, i])*shield
+        protect = (.175+.044*swing[:, None])*f + .072*outward - .09*UP
+        free += weight[:, None]*(protect-free)
         if defender.any():
             # The ball-side hand follows the gathering dribble. Keep the
             # far hand wider to deny the passing lane. Recover both arms
@@ -96,15 +175,20 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, shots=()):
             window = HZ//10
             pressure = np.convolve(np.pad(cue, (window-1, 0), mode="edge"),
                                    np.full(window, 1./window), mode="valid")
-            lateral = .152 + .075*nearby - .098*pressure
-            stretch = .124 + .074*pressure + .04*swing
-            height = -.196 + .066*nearby + .205*pressure*lift + .03*swing
+            lateral = .115 + .088*nearby - .094*pressure
+            stretch = .119 + .085*pressure + .048*swing
+            height = -.207 + .077*nearby + .205*pressure*lift + .038*swing
             guard = stretch[:, None]*f + lateral[:, None]*outward + height[:, None]*UP
             # Reach up into the passing lane. A ball already behind the
             # defender should not rotate either arm through its socket.
-            aim = unit(ball-shoulder)
+            aim = unit(seen-shoulder)
             front = np.maximum(0., (aim*f).sum(axis=1, keepdims=True))
             high = unit(.88*UP + (.19+.58*front)*f + .25*outward + .09*aim)
-            guard += contest[:, None]*(.36*high-guard)
+            lead = lead_left if i == 0 else ~lead_left
+            rise = attack*np.where(lead, 1., .08)
+            guard += rise[:, None]*(.319*high-guard)
+            # Lead with the arm nearest the ball. Keep the other arm
+            # available for balance and to cover a pass or late gather.
+            guard += (contest*np.where(lead, 1., .17))[:, None]*(.36*high-guard)
             free += defender[:, None]*(guard-free)
         yield prefix, outward, swing, shoulder + h*free
