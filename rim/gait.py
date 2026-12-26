@@ -135,6 +135,8 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
     # Interpolate unwrapped angles. Blending vectors near a half turn
     # passes through zero and can spin the shoe almost 180° in one tick.
     yaw = np.unwrap(np.arctan2(heading[:, 1], heading[:, 0]))
+    facing = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
+    facing += 2*np.pi*round((yaw[0]-facing[0])/(2*np.pi))
     pitch = np.zeros(len(root))
     for a, b in runs(ground):
         k = (a+b-1)//2
@@ -148,19 +150,31 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
         if a > 0 and jump[a-1] > 0:
             anchor = .75*placement[a] + .25*anchor
         base[a:b] = anchor
-        yaw[a:b] = yaw[k]
+        # During a pivot, aim along the middle of the hip excursion so
+        # internal and external rotation share the turn. Leave the usual
+        # toe-out and approach angle unchanged for a straight stride.
+        lo, hi = facing[a:b].min(), facing[a:b].max()
+        twist = max(abs(yaw[k]-lo), abs(yaw[k]-hi))
+        yaw[a:b] = yaw[k] + (.5*(lo+hi)-yaw[k])*smooth((twist-.53)/.38)
         progress = np.linspace(0, 1, b-a) if b-a > 1 else np.array([.5])
         # Landing heel, full sole and toe pivot at push-off. Reverse the
         # sequence for backpedalling. Taper the roll in a lateral shuffle.
         along = np.clip(approach[k]/2., -1, 1)
         if along < 0:
             progress = 1-progress
-        pitch[a:b] = abs(along)*(.38*smooth((progress-.61)/.39)
+        # A cut or jump can interrupt a stride after only a few ticks.
+        # There is then too little time to roll through a full stride.
+        roll = smooth((b-a-1)/(.12*HZ))
+        pitch[a:b] = roll*abs(along)*(.38*smooth((progress-.61)/.39)
                                   - .105*smooth(1-progress/.27))
         if b < len(jump) and jump[b] > 0:
             pitch[a:b] += .3*smooth(np.linspace(-1, 1, b-a))
         if a > 0 and jump[a-1] > 0:
             pitch[a:b] += .3*smooth(np.linspace(1, -1, b-a))
+        # Always pass through a flat sole when changing the pivot.
+        angles = pitch[a:b]
+        for k in np.flatnonzero(angles[1:]*angles[:-1] < 0):
+            angles[k+int(abs(angles[k+1]) < abs(angles[k]))] = 0.
     for a, b in runs(~ground):
         lo, hi = max(a-1, 0), min(b, len(root)-1)
         # In an incomplete first/last step the unseen end of the stride

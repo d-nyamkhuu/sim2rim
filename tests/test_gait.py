@@ -171,3 +171,34 @@ class Footwork(unittest.TestCase):
                 pinned = np.minimum(np.linalg.norm(np.diff(toe, axis=0), axis=1),
                                     np.linalg.norm(np.diff(heel, axis=0), axis=1))
                 np.testing.assert_allclose(pinned, 0., atol=1.e-10)
+
+    def test_interrupted_backpedal_has_time_to_change_pivots(self):
+        t = np.arange(76)/HZ
+        forward, left = axes(np.tile([1., 0.], (len(t), 1)))
+        ground = np.zeros((len(t), 2), bool)
+        root = -2.1*t[:, None]*forward
+        for duration in (2, 3, 4, 12, 18):
+            ground[:] = False
+            b = 24+duration
+            ground[24:b, 0] = True
+            gait = steps(Rig(1.94), root, forward, left, 0.*t, .2, 1., False, ground, 1)
+            toe, heel = gait.toe[24:b, 0], gait.heel[24:b, 0]
+            pinned = np.minimum(np.linalg.norm(np.diff(toe, axis=0), axis=-1),
+                                np.linalg.norm(np.diff(heel, axis=0), axis=-1))
+            np.testing.assert_allclose(pinned, 0., atol=1e-10)
+            if duration <= 4:
+                self.assertLess(heel[:, 2].max(), .02)
+            elif duration >= 18:
+                self.assertGreater(heel[0, 2], .1)
+                self.assertGreater(toe[-1, 2], .02)
+
+    def test_abrupt_pivot_uses_whole_turn_to_place_stationary_shoe(self):
+        angle = np.deg2rad(84.)*np.clip((np.arange(48)-30)/17, 0, 1)
+        forward, left = axes(np.column_stack((np.cos(angle), np.sin(angle))))
+        support = np.ones((len(angle), 2), bool)
+        gait = steps(Rig(1.94), np.zeros_like(forward), forward, left,
+                     0.*angle, .2, 1., False, support, 1)
+        shoe = gait.toe-gait.heel
+        yaw = np.arctan2(shoe[..., 1], shoe[..., 0])
+        np.testing.assert_allclose(np.diff(yaw, axis=0), 0., atol=1e-10)
+        self.assertLess(np.abs(yaw-angle[:, None]).max(), np.deg2rad(45.))
