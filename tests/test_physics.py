@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from rim.physics import GRAVITY, FLOOR_RESTITUTION, RADIUS, aim, ballistic, flight
+from rim.physics import GRAVITY, FLOOR_RESTITUTION, RADIUS, aim, ballistic, bounce_aim, flight
 from rim.timeline import HZ
 
 
@@ -25,6 +25,13 @@ class BallTests(unittest.TestCase):
         self.assertEqual(flight(start, aim(start, miss, 132), 160, rim=rim).events, [])
         with self.assertRaisesRegex(ValueError, "collision"):
             flight(start, aim(start, [rim[0], .2, rim[2]], 132), 160, rim=rim)
+
+    def test_bounce_pass(self):
+        start, end = [1., 0., 1.35], [3., 4., 1.2]
+        path = flight(start, bounce_aim(start, end, 63), 63)
+        np.testing.assert_allclose(path.positions[-1], end)
+        self.assertEqual(len(path.events), 1)
+        self.assertGreater(path.positions[-1, 2], path.positions[-2, 2])
 
     def test_settled_ball(self):
         path = flight([0, 0, RADIUS], [0, 0, 0], 20).positions

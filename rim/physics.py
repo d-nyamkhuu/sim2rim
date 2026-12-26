@@ -101,3 +101,29 @@ def flight(start, velocity, intervals, *, rim=None):
         elapsed = impact
         impact += 2 * v[2] * HZ / GRAVITY
     return Flight(path, events)
+
+
+def bounce_aim(start, target, ticks):
+    """Solve a one-bounce pass, catching on the rise.
+
+    Bisect the impact time using the vertical endpoint residual. Then account
+    for the loss of horizontal speed across the floor in the range equation.
+    """
+    if ticks <= 0 or min(start[2], target[2]) <= RADIUS:
+        raise ValueError("Invalid bounce contacts")
+    total = ticks / HZ
+    lo, hi = 0., total
+    for _ in range(48):
+        before = (lo + hi) * .5
+        after = total - before
+        vz = (RADIUS - start[2]) / before + .5 * GRAVITY * before
+        rebound = FLOOR_RESTITUTION * (GRAVITY * before - vz)
+        height = RADIUS + after * (rebound - .5 * GRAVITY * after)
+        if height > target[2]:
+            lo = before
+        else:
+            hi = before
+    if rebound < GRAVITY * after or abs(height - target[2]) > 1e-6:
+        raise ValueError("No rising bounce reception")
+    horizontal = np.subtract(target[:2], start[:2]) / (before + .93 * after)
+    return np.r_[horizontal, vz]
