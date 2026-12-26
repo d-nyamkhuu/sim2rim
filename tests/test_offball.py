@@ -35,3 +35,18 @@ class OffBallTests(unittest.TestCase):
         self.assertLess(hand[-1, 2], hand[:, 2].max()-.35)
         self.assertTrue(any(ev["type"] == "catch" and ev["actor"] == e["actor"] and
                             ev["tick"] > e["end_tick"] for ev in r.events))
+
+    def test_box_out_takes_inside_track_with_wide_stance(self):
+        r, e, pose = self.action("box_out")
+        self.assertNotEqual(e["actor"] % 2, e["target"] % 2)
+        hips = pose[:, J["pelvis"], :2]
+        opponent = r.joints[e["tick"]:e["end_tick"]+1, e["target"], J["pelvis"], :2]
+        lateral = pose[:, J["l_hip"], :2]-pose[:, J["r_hip"], :2]
+        front = lateral[:, ::-1]*[1., -1.]
+        inside = ((hips-opponent)*front).sum(1) > 0.
+        close = norm(hips-opponent) < 1.38
+        wide = norm(pose[:, J["l_hand"]]-pose[:, J["r_hand"]]) > 1.30
+        self.assertGreater((inside & close & wide).sum(), 24)
+        miss = next(ev for ev in r.events if ev["type"] == "miss")
+        self.assertLess(e["tick"], miss["tick"])
+        self.assertGreater(e["end_tick"], miss["tick"])

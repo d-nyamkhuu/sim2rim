@@ -276,6 +276,7 @@ def preferred_request(name):
         "referee_signal:ref_three": "make_three",
         "turnover:offensive_foul": "tov_charge",
         "action:charge_fall": "tov_charge",
+        "action:box_out": "miss_jumper",
         "referee_signal:ref_travel": "tov_travel",
         "referee_signal:ref_charge": "tov_charge",
         "referee_signal:ref_point": "tov_step_out",
@@ -337,6 +338,8 @@ def simulate(
     move = next((name for name in required if name in moves.EVENTS), None)
     if move and start in (None, "random", "live"):
         start = "halfcourt"
+    if "action:box_out" in required and options.get("defense") in (None, "random"):
+        options["defense"] = "man"
     if "switch" in required and options.get("defense") in (None, "random"):
         options["defense"] = "switch"
     # Turn an outcome predicate into a play request, then check the recording.

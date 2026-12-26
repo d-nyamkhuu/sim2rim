@@ -5,6 +5,7 @@ import numpy as np
 
 from .anatomy import UP, Rig, norm, smooth, unit
 from .body import _articulated_arm
+from .posture import hinge
 from .timeline import HZ, J, rng
 
 
@@ -110,8 +111,41 @@ def _call(r, event):
             hand="left" if side == "l" else "right", pass_tick=send)
 
 
+def _box(r, start, end, guard, threat):
+    """Brace only if the slide really puts the defender inside the cutter."""
+    end = min(len(r)-1, end)
+    if end-start < 66 or not _available(r, guard, start, end):
+        return
+    span = slice(start, end+1)
+    pose = r.joints[span, guard].copy()
+    hips = pose[:, J["pelvis"]]
+    opponent = r.joints[span, threat, J["pelvis"]]
+    axis, front = _frame(pose)
+    lane = hips-opponent
+    basket = np.array(r.meta["rim"][:2]) * (1-2*(threat%2))
+    inside = ((basket-hips[:, :2])*lane[:, :2]).sum(axis=1)
+    gap = norm(lane[:, :2])
+    blocking = ((gap < 1.38) & (inside > 0.) & ((front*lane).sum(axis=1) > .54)
+                & r.feet[span, guard].any(axis=1))
+    if blocking.sum() < 24:
+        return
+    t = np.arange(len(pose))
+    weight = smooth(t/31.)*smooth((len(pose)-1-t)/29.)
+    # Lean into the stance and frame both sides of the rebounding lane.
+    # A lower, slightly trailing palm leaves the opponent's neck clear.
+    hinge(pose, front, .09*weight)
+    rig = Rig(r.actors[guard]["height"])
+    for side, sign in (("l", 1), ("r", -1)):
+        shoulder = pose[:, J[side+"_shoulder"]]
+        goal = shoulder + rig.height*(.27*sign*axis-.07*front-.14*UP)
+        _arm(pose, rig, side, goal, weight)
+    _commit(r, guard, start, pose, "box_out", target=threat, inside_ticks=int(blocking.sum()))
+
+
 def apply(r, boxouts=()):
     """Reserve cues in event order, keeping all existing ball contacts."""
+    for box in boxouts:
+        _box(r, *box)
     for event in tuple(r.events):
         if event["type"] == "pass":
             _call(r, event)
