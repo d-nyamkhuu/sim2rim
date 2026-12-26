@@ -65,7 +65,7 @@ def _torso(rig, p, f, left, gait, hands, focus, defender):
     h = rig.height
     speed = norm(gait.velocity)
     accel = blur(rate(gait.velocity), 24)
-    yaw = .108*np.cos(2*np.pi*gait.cycle)*gait.drive
+    yaw = -.108*np.sin(2*np.pi*gait.cycle)*gait.drive
     yaw *= 1-.85*blur(hands.any(axis=1).astype(float), 32)
     ahead = np.cos(yaw[:, None])*f + np.sin(yaw[:, None])*left
     lean = .1 + .1*defender + .018*np.minimum(speed, 6.) + .13*gait.load
@@ -131,7 +131,7 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
         sign = 1-2*i
         outward = sign*left
         shoulder = p[:, J[prefix+"shoulder"]]
-        swing = -sign*np.cos(2*np.pi*gait.cycle)*gait.drive
+        swing = sign*np.sin(2*np.pi*gait.cycle)*gait.drive
         stride = gait.drive[:, None]
         free = (.09+.054*stride+.13*swing[:, None])*f + .043*outward
         free -= (.305-.105*stride-.056*swing[:, None])*UP

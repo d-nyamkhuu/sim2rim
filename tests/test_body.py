@@ -77,3 +77,18 @@ class Body(unittest.TestCase):
             solve(1.86, *inputs(1), jump=np.array([np.nan]))
         with self.assertRaises(ValueError):
             solve(1.86, *inputs(1), defender=1.4)
+
+    def test_contralateral_coordination(self):
+        for speed in (1.4, 3., 4.8):
+            t = np.arange(5*HZ)/HZ
+            xy = np.column_stack((speed*t, 0*t))
+            f = np.tile([1., 0.], (len(t), 1))
+            body = solve(1.94, xy, f, np.zeros((len(t), 3)), np.zeros_like(xy, bool))
+            for side in ("l_", "r_"):
+                def relative(joint):
+                    return (body.joints[:, J[side+joint], 0] - xy[:, 0])[HZ:-HZ]
+
+                for name in ("shoulder", "wrist"):
+                    with self.subTest(side=side, speed=speed, name=name):
+                        corr = np.corrcoef(relative(name), relative("ankle"))[0, 1]
+                        self.assertLess(corr, -.85)
