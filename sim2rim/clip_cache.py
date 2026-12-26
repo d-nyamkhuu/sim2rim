@@ -37,7 +37,7 @@ def _assets(value):
         yield value
 
 
-def clip_keys(clip_dir, fingerprint, formats):
+def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None):
     """Keys are portable across clip moves. Missing legacy archives use the historical marker."""
     root = clip_root_dir(clip_dir)
     if not (root / WORLD_FILE).is_file():
@@ -57,6 +57,12 @@ def clip_keys(clip_dir, fingerprint, formats):
         path = Path(resolve_path(token, root, current_assets_dir()))
         if path.is_file():
             inputs[token] = _content(path)
+            if token.startswith("@assets/") and shared_assets is not None:
+                shared_assets[token] = inputs[token]
+        elif token.startswith("@assets/") and shared_assets and token in shared_assets:
+            # A finish or merge host need not have Blender's shared asset library.
+            # If an asset *is* present we still check its current content.
+            inputs[token] = shared_assets[token]
     import rim
     package = Path(rim.__file__).parent
     simulation = {str(p.relative_to(package)): _content(p) for p in package.rglob("*.py")}
@@ -79,12 +85,13 @@ def clip_keys(clip_dir, fingerprint, formats):
     return keys
 
 
-def stage_matches(clip_dir, marker, stage):
+def stage_matches(clip_dir, marker, stage, *, offline=False):
     """Treat missing or damaged inputs as misses. Legacy markers retain their previous behavior."""
     if "stage_keys" not in marker:
         return not (clip_root_dir(clip_dir) / WORLD_FILE).exists()
     try:
-        current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"])
+        shared = dict(marker.get("shared_assets", {})) if offline else None
+        current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"], shared_assets=shared)
         return current[stage] == marker["stage_keys"][stage]
     except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError):
         return False

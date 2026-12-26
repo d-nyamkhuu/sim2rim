@@ -707,14 +707,29 @@ def _marker_matches_cfg(meta: dict, cfg: ClipConfig | None) -> bool:
     return meta.get("fingerprint") == config_fingerprint(cfg)
 
 
+def _storage(cfg):
+    return {key: getattr(cfg, key) for key in ("save_blend", "keep_frames", "overlay", "prune_intermediates")}
+
+
 def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dict | None = None) -> str:
     """Atomically record phase completion metadata for resumable decoupled bulk runs."""
     payload = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps, render=cfg.render,
                    video_only=cfg.video_only, id_pass=cfg.id_pass, formats=list(cfg.formats),
                    fingerprint=config_fingerprint(cfg), finished_at=round(time.time(), 3))
-    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats):
+    shared = {}
+    if marker_name in (DONE_MARKER, RENDERED_MARKER):
+        from .core.paths import clip_root_dir
+        root = clip_root_dir(clip_dir)
+        for name in (DONE_MARKER, RENDERED_MARKER, PREPARED_MARKER):
+            upstream = _read_marker(root, name)
+            if upstream and upstream.get("fingerprint") == payload["fingerprint"]:
+                shared.update(upstream.get("shared_assets", {}))
+                break
+    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats, shared_assets=shared):
         payload["stage_keys"] = keys
+        payload["shared_assets"] = shared
         if marker_name == DONE_MARKER:
+            payload["storage"] = _storage(cfg)
             payload["product_key"] = product_key(clip_dir, "finished")
         elif cfg.render and marker_name in (CPU_READY_MARKER, RENDERED_MARKER):
             payload["product_key"] = product_key(clip_dir, "build" if marker_name == CPU_READY_MARKER else "render")
@@ -733,7 +748,9 @@ def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None) -> bool:
     meta = _read_marker(clip_dir, DONE_MARKER)
     if meta is None:
         return False
-    if not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "export"):
+    if cfg and "storage" in meta and meta["storage"] != _storage(cfg):
+        return False
+    if not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "export", offline=True):
         return False
     if not products_match(clip_dir, meta, "finished"):
         return False
@@ -767,7 +784,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
     # A finished clip has already passed the upstream phases even when
     # additional output formats were requested after the raw passes were pruned.
     if is_clip_done(clip_dir, replace(cfg, formats=[]) if cfg else None):
-        return True
+        return not cfg or not _needs_rgb(clip_dir, cfg)
     try:
         views = view_dirs(clip_dir)
     except (ValueError, KeyError, TypeError, OSError):
@@ -789,7 +806,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
             meta.get("video_only") or all(Path(v, "render_labels.json").is_file() for v in views))
     if phase == "render":
         meta = _read_marker(clip_dir, RENDERED_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render"):
+        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render", offline=True):
             return False
         if not meta.get("render", True):
             return True
@@ -828,13 +845,23 @@ def _require_prepared(clip_dir: str, phase: str, cfg: ClipConfig) -> list[str]:
     for name in (PREPARED_MARKER, CPU_READY_MARKER, RENDERED_MARKER, DONE_MARKER):
         if Path(clip_dir, name).exists():
             marker = _read_marker(clip_dir, name)
-            if not marker or not _marker_matches_cfg(marker, cfg) or not stage_matches(clip_dir, marker, "cameras"):
+            if not marker or not _marker_matches_cfg(marker, cfg) or not stage_matches(
+                    clip_dir, marker, "cameras", offline=phase == "finish"):
                 raise ValueError(f"phase={phase!r} requires matching inputs and settings. Run --phase prepare again.")
             break
     return views
 
 
-def _extend_exports(cfg: ClipConfig, out_dir, *, write: bool) -> bool:
+def _needs_rgb(clip_dir, cfg):
+    """Adding crops requires the retained RGB pass, even with a valid master."""
+    if not cfg.render or cfg.video_only or "crops" not in cfg.formats:
+        return False
+    marker = _read_marker(clip_dir, DONE_MARKER) or {}
+    return "crops" not in marker.get("formats", ()) and any(
+        not Path(v, "frames/rgb_0001.jpg").is_file() for v in view_dirs(clip_dir))
+
+
+def _extend_exports(cfg: ClipConfig, out_dir, *, phase: str) -> bool:
     """A format-only request reuses the finished master and keeps existing formats."""
     old = _read_marker(out_dir, DONE_MARKER)
     if cfg.video_only or not old or not old.get("stage_keys") or not _marker_matches_cfg(old, cfg):
@@ -843,10 +870,13 @@ def _extend_exports(cfg: ClipConfig, out_dir, *, write: bool) -> bool:
         return False
     added = sorted(set(cfg.formats) - set(old["formats"]))
     views = view_dirs(out_dir)
-    saved = json.loads(Path(views[0], "scene.json").read_text())["clip_config"]
-    if any(saved.get(k) != getattr(cfg, k) for k in ("save_blend", "keep_frames", "overlay", "prune_intermediates")):
+    if old.get("storage") != _storage(cfg):
         return False
-    if not write or not added:
+    if _needs_rgb(out_dir, cfg):
+        if phase == "finish":
+            raise FileNotFoundError("Crop export needs the RGB frames. Re-render with --phase all.")
+        return False
+    if phase not in ("all", "finish") or not added:
         return True
     from .export.formats import export_from_master
     combined = replace(cfg, formats=[*old["formats"], *added])
@@ -870,10 +900,10 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
     env = dict(env or {})
     eff_env = {**os.environ, **env}
 
-    if phase == "finish" and cfg.render and is_clip_done(out_dir, cfg):
+    if phase == "finish" and is_clip_done(out_dir, cfg):
         progress(f"[sim2rim] already finished → {out_dir}")
         return os.path.realpath(out_dir)
-    if _extend_exports(cfg, out_dir, write=phase in ("all", "finish")):
+    if _extend_exports(cfg, out_dir, phase=phase):
         progress(f"[sim2rim] reused saved master records → {out_dir}")
         return os.path.realpath(out_dir)
 
@@ -939,6 +969,10 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
                     from .export.post import postprocess_frames
                     for view in views:
                         postprocess_frames(view)
+                    if not cfg.prune_intermediates and cfg.keep_frames:
+                        # Postprocessing changes RGB bytes and writes .post.json.
+                        # Keep the retained pass resumable if an export is damaged.
+                        mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra=dict(renderer=cfg.renderer))
                 finish_clip(cfg, clip_dir)
         progress(f"[sim2rim] {phase} done in {time.time() - t_start:.1f}s → {out_dir}")
         return os.path.realpath(out_dir)

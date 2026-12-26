@@ -1,5 +1,6 @@
 """Production marker behavior with small real simulations and exports."""
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
@@ -82,7 +83,7 @@ class JobTests(unittest.TestCase):
             self.run_phase("finish", replace(self.cfg, seed=4))
         with patch("sim2rim.pipeline.finish_clip", side_effect=RuntimeError("encoder failed")):
             with self.assertRaisesRegex(RuntimeError, "encoder failed"):
-                self.run_phase("finish")
+                self.run_phase("finish", replace(self.cfg, prune_intermediates=True))
         self.assertTrue(is_clip_done(self.root, self.cfg))
         self.assertEqual(note.read_text(), "keep")
 
@@ -132,3 +133,59 @@ class JobTests(unittest.TestCase):
         self.assertFalse(is_phase_done(self.root, "render", cfg))
         with self.assertRaisesRegex(ValueError, "render passes"):
             self.run_phase("finish", cfg)
+
+    def test_offline_finish_and_resume_detects_replaced_shared_asset(self):
+        cfg = replace(self.cfg, prune_intermediates=True)
+
+        def scene(*args):
+            value = small_scene(*args)
+            value["env"]["hdri"] = "@assets/sky.hdr"
+            return value
+
+        shared = self.root.parent / "sky.hdr"
+        with patch("sim2rim.pipeline.randomize_scene", scene), patch.dict(os.environ, SIM2RIM_ASSETS_DIR=str(self.root.parent)):
+            shared.write_bytes(b"sky")
+            self.run_phase("prepare", cfg)
+            shared.unlink()
+            self.assertFalse(is_phase_done(self.root, "prepare", cfg))
+            self.run_phase("finish", cfg)
+            self.run_phase("finish", cfg)
+            self.assertTrue(is_clip_done(self.root, cfg))
+            shared.write_bytes(b"changed")
+            self.assertFalse(is_clip_done(self.root, cfg))
+
+    def test_repair_postprocessed_render_and_add_crops_after_dropping_frames(self):
+        from PIL import Image
+
+        cfg = replace(self.cfg, render=True, id_pass=False)
+
+        def rgb(cfg, folder, stage, views, **kwargs):
+            for view in views:
+                frames = Path(view, "frames")
+                frames.mkdir()
+                for i in range(3):
+                    Image.new("RGB", (320, 180)).save(frames / f"rgb_{i + 1:04d}.jpg")
+                Path(view, "render_labels.json").write_text(json.dumps({"frames": [{"objects": {}}] * 3}))
+
+        def encode(folder, fps):
+            Path(folder, "video.mp4").write_bytes(b"movie")
+
+        with patch("sim2rim.pipeline.run_blender", side_effect=rgb) as render, patch("sim2rim.pipeline.encode_video", encode):
+            self.run_phase("prepare", cfg)
+            self.run_phase("render", cfg)
+            self.run_phase("finish", cfg)
+            path = Path(view_dirs(self.root)[0], "labels/events/Labels-v2.json")
+            path.unlink()
+            self.run_phase("finish", cfg)
+            self.assertTrue(path.is_file())
+            dropped = replace(cfg, keep_frames=False)
+            self.run_phase("finish", dropped)
+            self.assertEqual(render.call_count, 1)
+            more = replace(dropped, formats=["events", "crops"])
+            self.assertFalse(is_phase_done(self.root, "prepare", more))
+            with self.assertRaisesRegex(FileNotFoundError, "Re-render"):
+                self.run_phase("finish", more)
+            self.run_phase("all", more)
+            self.assertEqual(render.call_count, 2)
+            self.assertTrue(is_clip_done(self.root, more))
+            self.assertTrue(Path(view_dirs(self.root)[0], "labels/crops/crops.jsonl").is_file())
