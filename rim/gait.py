@@ -62,26 +62,6 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
     left = abs((cycle + .5) % 1 - .5)
     feet = np.column_stack((left, .5 - left)) <= .5*duty[:, None]
     feet[freq < 1.e-7] = True
-    # A changing duty factor can briefly open a swing for just a tick or
-    # two. Borrow up to 0.1 s from neighboring double support so the shoe
-    # can actually get to its next plant. Leave the jump schedule in charge
-    # of the final push and landing.
-    minimum = HZ//10
-    for i in (0, 1):
-        for a, b in runs(~feet[:, i]):
-            if a == 0 or b == len(feet) or b-a >= minimum:
-                continue
-            while b-a < minimum:
-                before = a > 1 and feet[a-1].all() and feet[a-2, i]
-                after = b+1 < len(feet) and feet[b].all() and feet[b+1, i]
-                if not (before or after):
-                    break
-                if before:
-                    a -= 1
-                    feet[a, i] = False
-                if after and b-a < minimum:
-                    feet[b, i] = False
-                    b += 1
     feet[jump > 0] = False
     load = np.zeros_like(jump)
     t = np.arange(len(jump))
@@ -113,7 +93,26 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
             feet[plant, 1-lead] = speed_at_plant < 1.6
             # Maximum load shortly before push-off and after impact.
             load += np.where(ground, smooth(distance/13)*smooth((40-distance)/27), 0.)
-    return feet, cycle, drive, load, freq
+    # Landing can interrupt the cadence, leaving a one-tick gap between
+    # planted steps. Borrow time from neighboring plants before allowing a
+    # shoe to move. Keep double support through slow changes in direction.
+    minimum = HZ//10
+    for i in (0, 1):
+        for a, b in runs(~feet[:, i]):
+            if a == 0 or b == len(feet) or b-a >= minimum or (jump[a:b] > 0).any():
+                continue
+            while b-a < minimum:
+                before = a > 1 and feet[a-2, i] and (feet[a-1, 1-i] or speed[a-1] > 2.)
+                after = b+1 < len(feet) and feet[b+1, i] and (feet[b, 1-i] or speed[b] > 2.)
+                if not (before or after):
+                    break
+                if before:
+                    a -= 1
+                    feet[a, i] = False
+                if after and b-a < minimum:
+                    feet[b, i] = False
+                    b += 1
+    return feet, cycle, blur(drive, 36), load, freq
 
 
 def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, width):

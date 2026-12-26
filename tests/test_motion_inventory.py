@@ -37,3 +37,16 @@ class MotionInventory(unittest.TestCase):
         for key in ("speed_mps", "velocity_change_mps"):
             self.assertLessEqual(edited["overall"][key]["max"], original["overall"][key]["max"]+.01)
         self.assertTrue(np.isfinite(edited["peaks"]["speed"]["mps"]))
+
+    def test_recovery_swing_and_reversal_are_not_single_tick_snaps(self):
+        from rim.timeline import J
+        # Stepback recovery used to put the heel through a complete stride
+        # in two ticks. The reverse-layup defender abruptly changed the arm
+        # swing amplitude while turning through zero forward speed.
+        for start, who, tick, joint in (("stepback_three", 0, 232, "r_toe"),
+                                         ("reverse_layup", 3, 519, "l_hand")):
+            with self.subTest(start=start):
+                clip = simulate(start=start, seed=1, fps=HZ, duration=6.)
+                frames = clip["frames"][tick-8:tick+8]
+                track = [f["joints"][who, J[joint]] for f in frames]
+                self.assertLess(np.linalg.norm(np.diff(track, axis=0), axis=1).max()*HZ, 16.)
