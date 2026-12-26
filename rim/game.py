@@ -11,6 +11,7 @@ import numpy as np
 from . import physics
 from .body import solve
 from .dimensions import COURTS, court_for
+from .dribble import clear_dribbles
 from .gait import blur, runs
 from .play import plan, request
 from .possession import propose
@@ -80,6 +81,7 @@ class Game:
         self.shot_clock = self.reset_clock
         self.score = [0, 0]
         self.events, self.decisions, self.clocks = [], [], []
+        self.dribbles = []
         self.reads, self.aims = rng(seed, "reads"), rng(seed, "aims")
         self.moves = rng(seed, "ball_handling")
         self.meta = dict(scenario=scenario, source="game", seed=seed, court=court,
@@ -246,30 +248,39 @@ class Game:
             send = start + 15
             end = send + round(47./np.sqrt(self.pace))
             self.advance(end, goal, "drive")
-            self.tuck(start, send)
+            # Stay outside the knee on a regular dribble. Leave room
+            # ahead of both legs when the ball changes hands.
+            height = self.actors[actor]["height"]
+            ahead = (.255 if crossover else .18)*height
+            across = .205*height
+            self.tuck(start, send, ahead, across)
             if crossover:
                 self.side *= -1
                 self.primary = 1-self.primary
                 self.event("crossover", tick=send, receive=end,
                            hand="right" if self.primary else "left")
                 crossover = False
-            target = self.grip(actor, end, .36, .24, .56)
+            target = self.grip(actor, end, .18*height, .17*height, .56)
             v = physics.bounce_aim(self.ball[send], target, end-send, court=self.court)
-            self._trace(physics.flight(self.ball[send], v, end-send, court=self.court), send, end)
+            trace = physics.flight(self.ball[send], v, end-send, court=self.court)
+            self._trace(trace, send, end)
             self.owner[start:end+1] = actor
             self.hands[end, actor, self.primary] = True
             self.targets[end, actor, self.primary] = target+[0., 0., self.court.ball_radius]
-            self.event("dribble", tick=send, velocity=v.tolist())
+            bounce = self.events[-1]
+            release = self.event("dribble", tick=send, velocity=v.tolist())
+            if len(trace.events) == 1 and bounce["type"] == "bounce":
+                self.dribbles.append((start, send, end, release, bounce))
             self.event("receive", tick=end)
         self.drives += 1
 
-    def tuck(self, start, send):
+    def tuck(self, start, send, ahead, across):
         actor = self.handler
         ticks = np.arange(start+1, send+1)
         u = (ticks-start)/(send-start)
-        pocket = self.grip(actor, ticks, .34, .27, .55)
+        pocket = self.grip(actor, ticks, ahead, across, .55)
         pocket[:, 2] += .073*np.sin(np.pi*u)
-        pocket += (1.-_ease(u[:, None])) * (self.ball[start]-self.grip(actor, start, .34, .27, .55))
+        pocket += (1.-_ease(u[:, None])) * (self.ball[start]-self.grip(actor, start, ahead, across, .55))
         self.ball[ticks] = pocket
         self.hands[ticks, actor, self.primary] = True
         self.targets[ticks, actor, self.primary] = pocket + [0., 0., self.court.ball_radius]
@@ -680,6 +691,23 @@ class Game:
         feet = np.empty((n, 13, 2), bool)
         events = sorted([e for e in (*self.events, *floor.switches) if 0 <= e["tick"] < n],
                         key=lambda e: e["tick"])
+        self._pose(context, events, joints, feet)
+        candidate, changes = clear_dribbles(self, joints)
+        if changes:
+            events = [changes.get(id(event), event) for event in events]
+            candidate._pose(context, events, joints, feet)
+        score = [0, 0]
+        for event in events:
+            if event["type"] == "score":
+                score[event["actor"]%2] += event["points"]
+        meta = dict(self.meta, score=score, decisions=[d for d in self.decisions if d["tick"] < n],
+                    clocks=[c for c in self.clocks if c["tick"] < n],
+                    cuts=[i for i in self.meta.get("cuts", []) if i < n])
+        return Replay(joints, candidate.ball[:n], self.owner[:n], feet, self.hands[:n],
+                      events, self.actors, meta)
+
+    def _pose(self, context, events, joints, feet):
+        n, floor = len(joints), self.floor
         # Continue the declared approach into tick zero. Stationary starts
         # hold still. The preroll is cropped before publishing replay time.
         indices = np.maximum(np.arange(-self.preroll, context), 0)
@@ -717,15 +745,6 @@ class Game:
                            targets=targets, focus=focus)
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
-        score = [0, 0]
-        for event in events:
-            if event["type"] == "score":
-                score[event["actor"]%2] += event["points"]
-        meta = dict(self.meta, score=score, decisions=[d for d in self.decisions if d["tick"] < n],
-                    clocks=[c for c in self.clocks if c["tick"] < n],
-                    cuts=[i for i in self.meta.get("cuts", []) if i < n])
-        return Replay(joints, self.ball[:n], self.owner[:n], feet, self.hands[:n],
-                      events, self.actors, meta)
 
 
 POSE_MARGIN = HZ//2

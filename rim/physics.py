@@ -12,6 +12,7 @@ NBA = COURTS["nba"]
 RADIUS = NBA.ball_radius
 RING_RADIUS = NBA.rim_radius
 FLOOR_RESTITUTION = .78
+FLOOR_TANGENTIAL = .93
 _G = np.array([0., 0., -GRAVITY])
 
 
@@ -71,7 +72,7 @@ def bounce_aim(start, target, ticks, *, court=NBA):
             hi = before
     if rebound < GRAVITY * after or abs(height - target[2]) > 1e-6:
         raise ValueError("No rising bounce reception")
-    horizontal = np.subtract(target[:2], start[:2]) / (before + .93 * after)
+    horizontal = np.subtract(target[:2], start[:2]) / (before + FLOOR_TANGENTIAL * after)
     return np.r_[horizontal, vz]
 
 
@@ -196,7 +197,7 @@ def shot(start, velocity, intervals, rim, *, court=NBA, clean=False):
             normal = np.array([0., 0., 1.])
             grounded = True
             point[2] = court.ball_radius
-            v *= [.93, .93, -FLOOR_RESTITUTION]
+            v *= [FLOOR_TANGENTIAL, FLOOR_TANGENTIAL, -FLOOR_RESTITUTION]
             if v[2] < .1:
                 v[:] = 0.
         elif kind == "net":

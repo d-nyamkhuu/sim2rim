@@ -62,3 +62,42 @@ class MotionInventory(unittest.TestCase):
         for start in ("outlet_break", "double_dribble"):
             r = simulate(start=start, seed=1, fps=HZ, duration=6.)
             self.assertLess(measure(r)["peaks"]["speed"]["mps"], 21.)
+
+    def test_dribbles_clear_stride_and_defender_at_floor_impact(self):
+        from rim.timeline import J
+        for start, outcome, actor, tick in (("halfcourt", "steal_pass", 1, 177),
+                                            ("transition", None, 0, 285),
+                                            ("transition", None, 0, 345),
+                                            ("onehand_dunk", None, 1, 96),
+                                            ("fullcourt_press", None, 4, 561)):
+            with self.subTest(start=start, tick=tick):
+                clip = simulate(start=start, outcomes=outcome, seed=1, fps=HZ, duration=6.)
+                frames = clip["frames"][tick-10:tick+10]
+                p = np.stack([f["joints"][actor] for f in frames])
+                ball = np.stack([f["ball_pos"] for f in frames])
+                for a, b, z in (("r_ankle", "r_knee", 0.), ("r_heel", "r_toe", .05)):
+                    axis = p[:, J[b]]-p[:, J[a]]
+                    delta = ball-p[:, J[a]]-[0., 0., z]
+                    u = np.clip((axis*delta).sum(1)/(axis*axis).sum(1), 0., 1.)
+                    separation = np.linalg.norm(delta-u[:, None]*axis, axis=1)
+                    self.assertGreater(separation.min(), .19)
+
+    def test_reaimed_dribble_metadata_reproduces_flight(self):
+        from rim import physics
+        from rim.game import Game
+        game = Game("live", 1, 2., 1., "right", "man", "nba")
+        game.drive(np.array([12., -2.]), cycles=4)
+        replay = game.replay()
+        np.testing.assert_array_equal(game.replay().ball, replay.ball)
+        self.assertEqual(game.replay().events, replay.events)
+        self.assertGreater(abs(game.ball[:len(replay)]-replay.ball).max(), .01)
+        for release in (e for e in replay.events if e["type"] == "dribble"):
+            t = release["tick"]
+            n = min(47, len(replay)-t-1)
+            trace = physics.flight(replay.ball[t], release["velocity"], n)
+            np.testing.assert_allclose(trace.positions, replay.ball[t:t+n+1], atol=1e-6)
+            for event in trace.events:
+                contact = next(e for e in replay.events if e["tick"] == t+event["tick"] and e["type"] == "bounce")
+                self.assertAlmostEqual(contact["contact_tick"], event["contact_tick"]+t)
+                for field in ("position", "velocity", "spin_delta"):
+                    np.testing.assert_allclose(contact[field], event[field], atol=1e-6)
