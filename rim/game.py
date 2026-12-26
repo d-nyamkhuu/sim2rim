@@ -781,7 +781,10 @@ class Game:
             shots = []
             for e in events:
                 if e["actor"] == i and e["type"] == "release":
-                    shots.append((e["tick"]+self.preroll, e["kind"], int(not person["left_handed"])))
+                    tick, kind = e["tick"], e["kind"]
+                    if kind == "jumper" and floor.jump[tick, i] == 0:
+                        kind = "set_shot"
+                    shots.append((tick+self.preroll, kind, int(not person["left_handed"])))
                     hoop = np.array(self.court.rim) * [1-2*(i%2), 1, 1]
                     look[max(0, e["tick"]-45):e["tick"]+7] = hoop
             path = floor.xy[indices, i]

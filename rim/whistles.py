@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from . import charge, official
+from . import charge, official, shooting
 from .physics import GRAVITY, aim, ballistic, flight
 from .routes import unit
 from .rules import CALLS, OUTCOMES, Infeasible
@@ -396,10 +396,9 @@ def _swat(g):
     g.floor.jump[: touch + 61, 1] = np.maximum(
         0.0, 0.5 * GRAVITY * ((air / 2) ** 2 - elapsed**2) / HZ**2
     )
-    g.hold(launch - 26)
     g.event("gather")
     g.advance(launch, g.xy[0], "shoot")
-    g.carry(launch - 26, 0.32, 0.1, 1.01)
+    shooting.gather(g, 0, launch, "set_shot")
     v = aim(g.ball[launch], goal, touch - launch)
     g.event("release", kind="jumper", velocity=v.tolist())
     g.advance(touch, g.xy[0], "shoot")

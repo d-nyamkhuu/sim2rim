@@ -32,7 +32,7 @@ def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind):
         end = (.246, .098, 1.148)
     if kind == "dunk":
         # Match the centre and elevation reserved at the rim.
-        end = (.39/height, .28/height, 1.123)
+        end = (.39/height, .28/height, dunk_level(height, radius))
     set_tick = max(-23, int(.58*t[0]))
     width = .102 if running else .071
     knots = [(t[0], initial, [0., 0., 0.])]
@@ -45,7 +45,7 @@ def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind):
     ahead, across, z = curve(t, knots).T
     ball[:] = origin + height*(ahead[:, None]*f + across[:, None]*outside + z[:, None]*UP)
     hands[1:] = True
-    separate = 15 if running or kind in ("hook", "dunk") else 9
+    separate = 18 if running or kind in ("hook", "dunk") else 9
     hands[-separate:, 1-primary] = False
     # Roll around the sphere into the loaded hand. The guide hand pushes
     # against the side only and leaves before the wrist starts to turn.
@@ -53,9 +53,24 @@ def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind):
     support = unit(outside-.58*f-.25*UP)
     under = unit(-.38*f-UP)
     radial = unit((1-u)*support + u*under)
+    if kind == "dunk":
+        radial = dunk_grip(radial, f, outside, t)
     targets[1:, primary] = (ball + radius*radial)[1:]
     guide = unit(-outside-.32*f-.09*UP)
     targets[1:, 1-primary] = (ball + radius*guide)[1:]
+
+
+def dunk_level(height, radius):
+    """Preserve elbow room for a downward finish at a fixed hoop height."""
+    ahead = (.39-.8*radius)/height - .025
+    across = (.28+.6*radius)/height - .09
+    return .825 + np.sqrt(.361**2-ahead**2-across**2)
+
+
+def dunk_grip(radial, f, outside, t):
+    # Rise under the ball, then palm the back and side of the sphere.
+    u = smooth((t+19)/19)[:, None]
+    return unit((1-u)*radial+u*(.6*outside-.8*f))
 
 
 def gather(game, start, release, kind):
@@ -123,13 +138,14 @@ def follow(shots, hand, h, palm, shoulder, f, outward, ball, active):
         anchor = (palm[last]-shoulder[last])/h
         if strong:
             # Finish the elbow, then let the hand fold toward the rim.
-            reach = unit(anchor+.065*f[last] - (.24 if dunk else .0)*UP)
+            push = .065 if raised else -.032
+            reach = unit(anchor+push*f[last] - (.24 if dunk else .0)*UP)
             end = .37*reach
             move = 11
         else:
             # Peel outwards instead of following the launch vector.
-            end = .195*f[last]+.036*outward[last]+(.162 if raised else .023)*UP
-            move = 22
+            end = .195*f[last]+.036*outward[last]+(.162 if raised else -.068)*UP
+            move = 22 if raised else 18
         offset = anchor + smooth(dt[:, None]/move)*(end-anchor)
         # Recover in front of the chest instead of pulling the hand
         # directly down through the shoulder.
@@ -140,7 +156,8 @@ def follow(shots, hand, h, palm, shoulder, f, outward, ball, active):
         age = ticks-last
         weight = smooth((age+31)/14)
         weight[age > 0] *= w
-        flex = -34.+82.*smooth((age+8)/18) if strong else 4.
+        snap = 48. if raised or dunk else 28.
+        flex = -34.+(34.+snap)*smooth((age+8)/18) if strong else 4.
         pose[0, ticks] = flex
         pose[1, ticks] = weight
         if strong:

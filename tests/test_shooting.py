@@ -41,8 +41,13 @@ class ShotTests(unittest.TestCase):
                 self.assertLess(bend[t:t+24].max(), 26.)
                 self.assertGreater(flex[t-10], 24.)
                 self.assertLess(flex[t], 10.)
-                self.assertGreater(flex[t+12:t+24].min(), 35.)
+                snap = flex[t+12:t+24].min()
+                if result == "make_layup":
+                    self.assertGreater(snap, 20.)
+                    self.assertLess(snap, 34.)
+                else:
+                    self.assertGreater(snap, 35.)
                 hold = slice(t, t+24)
                 self.assertGreater((palm[hold, 2]-pose[hold, J["head_top"], 2]).min(), .06)
                 if result == "make_layup":
-                    self.assertGreater(palm[t, 2]-guide[t, 2], .32)
+                    self.assertGreater(palm[t, 2]-guide[t, 2], .52)

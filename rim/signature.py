@@ -234,7 +234,11 @@ def _transfer(game, outcome):
     putback = outcome == "putback"
     layup = outcome == "alley_oop_layup"
     game.advance(send, game.xy[shooter], "shoot" if putback else "pass", target=target)
-    game.carry(initial, .5, .06, .91 if putback else .81)
+    if putback:
+        game.event("gather", tick=initial)
+        shooting.gather(game, initial, send, "set_shot")
+    else:
+        game.carry(initial, .5, .06, .81)
     launch = game.ball[send]
     if putback:
         v = aim(launch, rim-np.r_[.25*f, 0.], 103)
@@ -259,7 +263,7 @@ def _transfer(game, outcome):
     receive = send+catch
     release = receive+16
     actor_height = game.actors[target]["height"]
-    reach = (rim[2]+.21-1.123*actor_height if not putback else .63)
+    reach = (rim[2]+.21-shooting.dunk_level(actor_height, game.court.ball_radius)*actor_height if not putback else .63)
     center = contact[:2]-.32*f
     speed = 1.08*f
     if not putback:
@@ -293,12 +297,16 @@ def _transfer(game, outcome):
         game.drives = game.passes = 0
         game.event("rebound", kind="offensive", offensive=True)
     game.advance(release, center, "shoot")
-    level = (rim[2]+.21-game.floor.jump[release, target])/actor_height if not putback else 1.055
-    if layup:
-        level = 1.04
-    game.carry(receive, .35 if putback else .39, 0. if putback else .28, level, one=True)
-    game.targets[receive:release+1, target, game.primary] = (
-        game.ball[receive:release+1] - game.court.ball_radius*np.r_[f*.6, .8])
+    if layup or putback:
+        game.carry(receive, .211*actor_height, .139*actor_height, 1.18, one=True)
+    else:
+        level = (rim[2]+.21-game.floor.jump[release, target])/actor_height
+        game.carry(receive, .39, .28, level, one=True)
+    ticks = np.arange(receive, release+1)
+    radial = np.tile(-np.r_[f*.6, .8], (len(ticks), 1))
+    if not (layup or putback):
+        radial = shooting.dunk_grip(radial, np.r_[f, 0.], np.r_[lateral, 0.], ticks-release)
+    game.targets[ticks, target, game.primary] = game.ball[ticks]+game.court.ball_radius*radial
     return outcome
 
 
@@ -327,7 +335,7 @@ def _finish(game, move, outcome):
         release_facing = front
     dunk = kind == "dunk"
     height = game.actors[actor]["height"]
-    lift = rim[2]+.21-1.123*height if dunk else .37
+    lift = rim[2]+.21-shooting.dunk_level(height, game.court.ball_radius)*height if dunk else .37
     rise = round(HZ*np.sqrt(2*lift/GRAVITY)) if dunk else 24
     speed = f*(1.41 if kind not in ("three", "hook", "jumper") else -.16)
     if kind == "layup":
