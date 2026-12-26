@@ -92,6 +92,19 @@ class MatchingTests(unittest.TestCase):
                 self.assertLess(after["hand_gap_m"], .001)
                 self.assertLess(after["grounded_slide_mps"], .025)
 
+    def test_euro_step_defender_lifts_the_swing_foot_without_knee_snap(self):
+        options = dict(self.options, start="euro_step", duration=6.)
+        result = simulate(**options, solve_contacts=True, fps=120)
+        pose = field(result, "joints")[95:113, 1]
+        self.assertFalse(field(result, "foot_contact")[99:107, 1, 1].any())
+        velocity = np.diff(pose[:, J["r_knee"]], axis=0)*120
+        self.assertLess(np.linalg.norm(velocity, axis=-1).max(), 16.)
+        self.assertLess(np.linalg.norm(np.diff(velocity, axis=0), axis=-1).max(), 8.)
+        self.assertGreater(pose[9, J["r_toe"], 2], .04)
+        for a, b in (("r_hip", "r_knee"), ("r_knee", "r_ankle")):
+            length = np.linalg.norm(pose[:, J[a]]-pose[:, J[b]], axis=-1)
+            self.assertLess(np.ptp(length), 3e-6)
+
     def test_dunk_recovery_takes_one_side_of_the_ball(self):
         from sim2rim.sim.constraints import _pads
         result = simulate(**dict(self.options, start="onehand_dunk", duration=6.),

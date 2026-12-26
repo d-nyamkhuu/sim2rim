@@ -240,6 +240,24 @@ def _clearance(pose, heights, planted, owner, fps, ball, radius):
     return root, feet
 
 
+def _swing_target(hip, ankle, stride_length, reach, mobile):
+    """Lift a diverted swing foot to retain its knee bend.
+
+    Horizontal clearance can pull the foot outside its reach sphere.
+    Reconstructing the knee at full extension locks it, then snaps it
+    forward when the foot comes back in range. Keep the horizontal
+    detour and recover the original flexion by stepping higher.
+    """
+    delta = hip - ankle
+    # A flexed leg has room to open during a sidestep. Only request
+    # extra height when the detour threatens to straighten the knee.
+    radius = np.maximum(stride_length, .91 * reach)
+    fall = np.sqrt(np.maximum(0., radius**2 - np.sum(delta[..., :2]**2, axis=-1)))
+    target = ankle.copy()
+    target[..., 2] += mobile * np.maximum(0., delta[..., 2] - fall)
+    return target
+
+
 def _window(joints, ball, radius, owner, planted, heights, fps, contacts):
     # Catalog and native performers have different proportions. Preserve the
     # recorded lengths, including on clips with only a single tick between cuts.
@@ -256,6 +274,14 @@ def _window(joints, ball, radius, owner, planted, heights, fps, contacts):
     leg_reach = np.clip(_length(joints[:, :, ANKLE]-joints[:, :, HIP]) + .002, .985*length, .9995*length)
     _settle_shoes(joints, fps)
     ankle = _plant_targets(joints, planted, fps)
+    # Interpolate in knee angle space. Equal distances near full extension
+    # produce much larger angle changes than they do in a flexed swing.
+    leg_span = length
+    extension = _length(ankle - joints[:, :, HIP]) / length
+    bend = np.arccos(np.minimum(extension, 1.))
+    stride_length = length * np.cos(_smooth(bend, max(.5, .02*fps)))
+    mobile = _contact_weight(planted, max(2, round(.035*fps)))
+    planned = ankle.copy()
     gap, pad_normal = _pads(joints, ball, radius)
     arm_extension = .993 if contacts is None else .9995
     grasp = contacts
@@ -320,7 +346,11 @@ def _window(joints, ball, radius, owner, planted, heights, fps, contacts):
             over = path - _limit(path, leg_reach[:, :, s])
             shift += _ease(over, planted[:, :, s], width)
         pose = joints + shift[:, :, None]
-        _chain(pose, HIP, KNEE, ANKLE, ankle, knee, legs)
+        # Restrict the lift to a genuine shoe detour. Leave an ordinary
+        # swing and its contact transitions on the authored path.
+        blend = np.minimum(1., _length(ankle - planned) / .035)
+        swing = _swing_target(pose[:, :, HIP], ankle, stride_length, leg_span, mobile * blend)
+        _chain(pose, HIP, KNEE, ANKLE, swing, knee, legs)
         for part in (HEEL, TOE):
             pose[:, :, part] = pose[:, :, ANKLE] + (joints[:, :, part]-joints[:, :, ANKLE])
         _chain(pose, SHOULDER, ELBOW, WRIST, wrist, elbow, arms, arm_extension)

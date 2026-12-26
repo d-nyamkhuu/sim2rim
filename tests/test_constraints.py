@@ -79,6 +79,14 @@ class CoupledReach(unittest.TestCase):
         self.assertLess(max(shift[1], shift[-2]), .005)
         self.assertEqual(shift[0]+shift[-1], 0.)
 
+    def test_flexed_trailing_leg_can_open_without_lifting_to_hip_height(self):
+        from sim2rim.sim.constraints import _swing_target
+        hip = np.array([0., 0., .90])
+        ankle = np.array([.53, 0., .682])
+        np.testing.assert_array_equal(_swing_target(hip, ankle, .50, .90, 1.), ankle)
+        # A fixed pivot stays put, even when a different reach is requested.
+        np.testing.assert_array_equal(_swing_target(hip, ankle, .50, .55, 0.), ankle)
+
     def test_raised_heel_cannot_hide_sliding_toe(self):
         frames = [self.frame(False) for _ in range(3)]
         for i, frame in enumerate(frames):
