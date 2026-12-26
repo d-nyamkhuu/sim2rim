@@ -190,3 +190,28 @@ class ProductionBridge(unittest.TestCase):
         attempt = next(e for e in free["events"] if e["type"] == "free_throw")
         self.assertIs(attempt["attrs"]["made"], False)
         self.assertEqual(free["frames"][free["selection"]["frame"]]["score"], (0, 0))
+
+    def test_independent_cut_and_completed_pass_survive_later_strip(self):
+        from sim2rim.bridge import sample
+
+        source = rules.simulate("inbound", 1, duration=1.0)
+        source.meta["cuts"] = [11]
+        source.events = [
+            {"type": "pass", "tick": 15, "actor": 0, "target": 2, "kind": "chest"},
+            {"type": "catch", "tick": 38, "actor": 2},
+            {"type": "steal", "tick": 45, "actor": 1, "from_actor": 2, "kind": "dribble"},
+        ]
+        result = sample(source, 25)
+        cut, delivery, *_ = result["events"]
+        self.assertEqual((cut["type"], cut["tick"], cut["frame"]), ("camera_cut", 11, 3))
+        self.assertTrue(result["frames"][3]["cut"])
+        self.assertEqual(delivery["attrs"]["intended_outcome"], "complete")
+
+    def test_retreat_dribble_does_not_suppress_a_real_drive(self):
+        from sim2rim.bridge import sample
+
+        source = rules.simulate("transition", 1, duration=1.25, attack_sign=1)
+        source.events = [{"type": "dribble", "actor": 0, "tick": k} for k in (0, 60)]
+        source.joints[:, 0, 0, 0] = np.interp(np.arange(len(source)), [0, 60, 120], [1.0, 0.0, 2.0])
+        result = sample(source, 24)
+        self.assertEqual([e["tick"] for e in result["events"] if e["type"] == "drive"], [60])

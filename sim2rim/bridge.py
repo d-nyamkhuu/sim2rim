@@ -123,13 +123,11 @@ def _annotate(replay, rows):
     result = []
     delivery = attempt = setup = possession = last_drive = free_throw = None
     tip = deflected = False
-    cuts = set(replay.meta.get("cuts", []))
     start = replay.meta["start"]
     for row in rows:
         kind, p, t, attrs = row["type"], row["player"], row["tick"], row["attrs"]
-        if t in cuts:
-            result.append(dict(row, type="camera_cut", player=None, team=None, other=None, attrs={}))
-            cuts.remove(t)
+        if kind == "camera_cut":
+            delivery = attempt = last_drive = None
         if kind in ("possession_start", "possession_change"):
             possession = row
             attrs.setdefault("pnr_coverage", None)
@@ -172,12 +170,14 @@ def _annotate(replay, rows):
                 row["other"] = delivery["player"]
                 attrs["kind"] = delivery["attrs"].get("kind")
         elif kind in ("steal", "deflection", "out_of_bounds"):
-            if delivery:
+            if delivery and delivery["attrs"].get("intended_outcome") != "complete":
                 delivery["attrs"]["intended_outcome"] = kind
             deflected = kind == "deflection"
             delivery = None
         elif kind == "dribble_start":
-            if start != "pump_fake_drive" and (last_drive is None or t - last_drive > HZ * 0.75):
+            if start != "pump_fake_drive" and (
+                last_drive is None or p != last_drive[0] or t - last_drive[1] > HZ * 0.75
+            ):
                 # Verify progress toward the attacking hoop, excluding retreat bounces.
                 end = min(len(replay), t + HZ // 2)
                 path = replay.joints[t:end, p, J["pelvis"], :2]
@@ -190,7 +190,7 @@ def _annotate(replay, rows):
                         e["type"] == "fast_break" for e in result
                     ):
                         result.append(dict(row, type="fast_break", attrs={}))
-            last_drive = t
+                    last_drive = (p, t)
             delivery = None
         elif kind == "shot":
             attempt = row
@@ -225,8 +225,19 @@ def _annotate(replay, rows):
     return result
 
 
-def _events(replay, native):
+def _events(replay, native, times=None):
     result = []
+    if replay.meta.get("cuts"):
+        # A cut need not be accompanied by a whistle or a restart event.
+        cuts = []
+        existing = {e["tick"] for e in native if e["type"] == "camera_cut"}
+        for t in replay.meta["cuts"]:
+            if t not in existing:
+                frame = (
+                    t if times is None else min(len(times) - 1, int(np.searchsorted(times, t / HZ - 1e-9)))
+                )
+                cuts.append({"type": "camera_cut", "actor": -1, "tick": t, "frame": frame})
+        native = sorted([*cuts, *native], key=lambda e: e["tick"])
     aliases = {
         "release": "shot",
         "score": "made",
@@ -957,7 +968,7 @@ def sample(replay, fps, board_shape="rect", *, required_event=None):
         meta["start"], meta["defense"]
     )
     sampled = replay.sample(fps)
-    events = _events(replay, sampled["events"])
+    events = _events(replay, sampled["events"], sampled["time"])
     for e in events:
         e["observed"] = bool(e["t"] <= sampled["time"][e["frame"]] + 1e-9)
     frames = _frames(replay, sampled, events)
