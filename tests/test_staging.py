@@ -136,6 +136,7 @@ class Openings(unittest.TestCase):
 
     def test_huddle_at_benches_after_court_rotation(self):
         from rim.rules import simulate
+        from sim2rim.render.context import bench_colors
 
         for sign in (-1, 1):
             r = simulate("timeout", seed=15, duration=11.0, attack_sign=sign)
@@ -143,9 +144,16 @@ class Openings(unittest.TestCase):
             until = next(e["tick"] for e in r.events if e["type"] == "timeout_end")
             bench = r.joints[t:until, :10, 0, :2]
             self.assertGreater(np.min(bench[-1, :, 1]), 6.6)
+            self.assertGreater((r.joints[90, 0, 0, 0] - r.joints[0, 0, 0, 0]) * sign, 0.)
+            people = [{"team": t, "jersey_color": [t, 0., 0.]} for t in (0, 1)]
+            colors = bench_colors(dict(people=people, replay_metadata=r.meta))
+            for actor in range(10):
+                side = int(bench[-1, actor, 0] > 0)
+                self.assertEqual(colors[side][0], actor % 2)
             self.assertLess(np.linalg.norm(np.diff(bench, axis=0), axis=2).max() * 120.0, 3.3)
             inbound = next(e["tick"] for e in r.events if e["type"] == "inbound")
             lineup = r.joints[inbound, :10, 0, :2]
+            self.assertGreater(sign * lineup[1::2, 0].mean(), sign * lineup[::2, 0].mean())
             for team in (0, 1):
                 centered = lineup[team::2] - lineup[team::2].mean(axis=0)
                 self.assertGreater(np.linalg.svd(centered, compute_uv=False)[1], 1.0)

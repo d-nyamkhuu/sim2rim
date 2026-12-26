@@ -17,6 +17,18 @@ from sim2rim.world import read_world_view
 STAGES = ("all", "rgb", "id", "labels", "cpu", "rgb_id", "rgb_labels", "build", "build_labels")
 
 
+def bench_colors(cfg: dict) -> list[tuple]:
+    """Assign negative-X and positive-X bench seats once for the entire venue."""
+    sign = (cfg.get("replay_metadata") or {}).get("attack_sign", 1)
+    order = (1, 0) if sign < 0 else (0, 1)
+    jerseys = {}
+    for person in cfg["people"]:
+        team = person.get("team")
+        if team in order:
+            jerseys.setdefault(team, tuple(person["jersey_color"]))
+    return [jerseys[team] for team in order if team in jerseys]
+
+
 def validate_stage(stage: str) -> str:
     if stage not in STAGES:
         raise ValueError(f"unknown render stage {stage!r}; expected one of {', '.join(STAGES)}")

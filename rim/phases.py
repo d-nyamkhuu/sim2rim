@@ -33,8 +33,8 @@ def _walk(g, actor, stop, goal, look, wait=0):
 
 
 def _bench_frame(g, xy):
-    """Bench geometry is fixed in the venue while the attack can reverse."""
-    return np.asarray(xy) * g.meta.get("attack_sign", 1)
+    """Keep X in attacking coordinates and benches on the venue's +Y sideline."""
+    return np.asarray(xy) * [1, g.meta.get("attack_sign", 1)]
 
 
 def _bench(g):

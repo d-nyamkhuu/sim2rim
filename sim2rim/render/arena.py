@@ -14,6 +14,7 @@ from sim2rim.render.bl_dsl import (
     ShaderGraph, add_box, animate, box, boxes_mesh, fill_mesh,
     material, mesh_object, no_emit_sampling, quad, set_ray_visibility, tag_far_bg,
 )
+from sim2rim.render.context import bench_colors
 
 _Z = np.array([0.0, 0.0, 1.0])
 _PROTO_DATA_CACHE: dict[str, list[dict]] = {}
@@ -28,10 +29,6 @@ def stand_frame(nm: str, L: float, W: float):
 
 def _yaw_of(vec) -> float:
     return math.atan2(float(vec[1]), float(vec[0]))
-
-
-def _team_colors(cfg: dict) -> list[tuple]:
-    return [tuple(ks[0]) for t in (0, 1) if (ks := [p["jersey_color"] for p in cfg["people"] if p.get("team") == t])]
 
 
 def _subtract_intervals(lo: float, hi: float, holes: list[tuple[float, float]], *, min_len: float = 0.25) -> list[tuple[float, float]]:
@@ -436,8 +433,8 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
     standing = [me for me in protos["stand"] if me["crowd_pose"] == "stand"] if kind == "coach" else protos["stand"]
     if (kind == "coach" and not standing) or (tag == "sp_table" and not seated):
         return 0
-    mat_ov = (ctrl.team_mats[0] if tag == "sp_bench-1" and ctrl.team_mats else
-              ctrl.team_mats[-1] if tag == "sp_bench1" and ctrl.team_mats else
+    mat_ov = (ctrl.team_mats[0] if tag in ("sp_bench-1", "sp_bench2-1") and ctrl.team_mats else
+              ctrl.team_mats[-1] if tag in ("sp_bench1", "sp_bench21") and ctrl.team_mats else
               ctrl.coach_mat if tag.startswith("sp_staff") else None)
     if far and not lively and mat_ov is None and not tag.startswith(("sp_bench", "sp_staff")):
         if (gn_n := _spawn_gn_instances(col, protos, pos, yaw, rng, kind=kind, stand_frac=stand_frac,
@@ -584,7 +581,7 @@ def build_arena(ctx, col) -> None:
     m_step = material("concrete", color=(0.035, 0.035, 0.04), rough=0.9)
     seat_cols = [(0.02, 0.03, 0.10), (0.10, 0.012, 0.012), (0.03, 0.03, 0.035), (0.012, 0.06, 0.03), (0.05, 0.05, 0.06)]
     m_seat = material("seats", color=seat_cols[int(rng.integers(len(seat_cols)))], rough=0.55)
-    team_cols = _team_colors(cfg)
+    team_cols = bench_colors(cfg)
     protos = load_protos(ctx.root, crowd_material(team_cols, team_share=float(rng.choice([0.05, 0.12, 0.2, 0.35]))))
     fill = float(np.clip(env.get("crowd_fill", rng.uniform(0.55, 0.97)), 0, 1))
 
@@ -710,7 +707,7 @@ def build_gym(ctx, col) -> None:
             tag_far_bg(quad(f"banner_{k}", [(x - 0.6, y, z0b), (x + 0.6, y, z0b), (x + 0.6, y, z0b + 1.8), (x - 0.6, y, z0b + 1.8)],
                             m_ban, col, uv=((k / nb, 0), ((k + 1) / nb, 0), ((k + 1) / nb, 1), (k / nb, 1))))
 
-    skip, team_cols = compute_skip_stands(env, cp, L, W, side_margin=2.0, max_side_z=4.6), _team_colors(cfg)
+    skip, team_cols = compute_skip_stands(env, cp, L, W, side_margin=2.0, max_side_z=4.6), bench_colors(cfg)
     protos = load_protos(ctx.root, crowd_material(team_cols))
     m_wood = material("bleacher", color=tuple(np.array((0.42, 0.27, 0.13)) * rng.uniform(0.6, 1.2)), rough=0.5)
     m_bfront = material("bleacher_front", color=(0.07, 0.07, 0.08), rough=0.6)
