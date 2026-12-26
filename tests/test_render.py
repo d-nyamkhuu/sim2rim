@@ -87,3 +87,87 @@ class SkinTests(unittest.TestCase):
         np.testing.assert_array_equal(matrices[0], matrices[1])
         self.assertLess(matrices[2, 0, 2], 0.0)
         np.testing.assert_array_equal(matrices[3], np.eye(3))
+
+    def test_render_parser_accepts_fractional_rate_and_decoupled_venue(self):
+        import argparse
+        from rim.render import configure_parser
+
+        parser = argparse.ArgumentParser()
+        configure_parser(parser)
+        args = parser.parse_args(
+            ["game.npz", "scene.blend", "--venue", "outdoor", "--fps", "29.97"]
+        )
+        self.assertEqual(args.venue, "outdoor")
+        self.assertEqual(args.fps, 29.97)
+        self.assertEqual(args.output.suffix, ".blend")
+
+    def test_baked_frames_roundtrip_in_blender(self):
+        """Check native animation on a fresh open when bpy is installed."""
+        import importlib.util
+        from pathlib import Path
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+        from rim.timeline import Replay
+
+        if importlib.util.find_spec("bpy") is None:
+            self.skipTest("optional Blender Python package is absent")
+        with TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "game.npz"
+            scene = Path(tmp) / "game.blend"
+            n = 15
+            delta = np.stack(
+                [np.linspace(0.0, 1.0, n), np.zeros(n), np.zeros(n)], axis=1
+            )
+            replay = Replay(
+                self.pose[None, None] + delta[:, None, None, :],
+                delta + [0.5, 0.0, 2.0],
+                np.full(n, -1),
+                np.zeros((n, 1, 2), bool),
+                np.zeros((n, 1, 2), bool),
+                [],
+                [dict(self.actor, role="handler")],
+                dict(scenario="layup", seed=1),
+            )
+            replay.save(clip)
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "rim.render",
+                    str(clip),
+                    str(scene),
+                    "--preset",
+                    "quick",
+                    "--venue",
+                    "practice",
+                ],
+                check=True,
+            )
+            check = """
+import sys
+import bpy
+import numpy as np
+from rim.timeline import Replay
+from rim.skin import skin
+from rim.camera import camera_track
+replay=Replay.load(sys.argv[1])
+samples=replay.sample(24)
+bpy.ops.wm.open_mainfile(filepath=sys.argv[2])
+scene=bpy.context.scene
+assert scene.frame_end==3
+for i,camera in enumerate(camera_track(replay,24,"side",640,360)):
+    scene.frame_set(i+1)
+    ball=samples["ball"][i]
+    np.testing.assert_allclose(scene.objects["Ball"].location[:],ball,atol=2e-6)
+    np.testing.assert_allclose(np.array(scene.camera.matrix_world),camera.blender_matrix,atol=2e-6)
+    obj=scene.objects["Player 0"]
+    mesh=obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    actual=np.empty(len(mesh.vertices)*3,dtype="f")
+    mesh.vertices.foreach_get("co",actual)
+    expected=skin(samples["joints"][i,0],replay.actors[0],False,ball=ball).vertices()
+    np.testing.assert_allclose(actual,expected.ravel(),atol=2e-5)
+"""
+            subprocess.run(
+                [sys.executable, "-c", check, str(clip), str(scene)], check=True
+            )

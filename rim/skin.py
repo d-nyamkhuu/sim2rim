@@ -200,7 +200,8 @@ def skin(joints, actor, build=True, *, ball=None):
         "abcdefg",
         "abfgcd",
     )
-    number = f"{(12 + actor['id'] * 19) % 100:02}"
+    jersey = actor.get("number", (12 + actor["id"] * 19) % 100)
+    number = f"{int(jersey) % 100:02}" if actor.get("team") != -1 else ""
     for side in (-1, 1):
         for i, digit in enumerate(number):
             for segment in digits[int(digit)]:

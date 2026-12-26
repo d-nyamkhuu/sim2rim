@@ -10,12 +10,12 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import numpy as np
-from .timeline import Replay
+from .timeline import HZ, Replay
 from .dimensions import COURTS
 from .skin import skin
 from .camera import camera_track, VIEWS, ZERO
-from .timeline import HZ
 
+VENUES = ("arena", "practice", "outdoor", "showcase")
 PRESETS = {
     "quick": (640, 360, 3),
     "preview": (960, 540, 6),
@@ -140,6 +140,11 @@ def render(args):
     )
     rotations = ball_rotations(replay)
     still = args.output.suffix.lower() == ".png"
+    bake = args.output.suffix.lower() == ".blend"
+    if bake and any(args.distortion):
+        raise ValueError(
+            "Lens distortion is an image operation. Use PNG or MP4 output."
+        )
     count = (
         1
         if still
@@ -147,8 +152,8 @@ def render(args):
     )
     if count < 1 or args.start < 0 or args.start + count > len(target):
         raise ValueError(f"Requested frames outside replay of {len(target)} frames")
-    if args.output.suffix.lower() not in (".png", ".mp4"):
-        raise ValueError("Output must end in .png or .mp4")
+    if args.output.suffix.lower() not in (".png", ".mp4", ".blend"):
+        raise ValueError("Output must end in .png, .mp4 or .blend")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     import bpy
     from mathutils import Matrix
@@ -157,10 +162,17 @@ def render(args):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     configure(scene, args.preset, args.device)
-    surrounds = court.build(COURTS[replay.meta.get("court", "nba")])
+    scene.render.fps = max(1, round(args.fps))
+    scene.render.fps_base = scene.render.fps / args.fps
+    scene.frame_start = 1
+    scene.frame_end = count
+    scene["rim_venue"] = args.venue
+    scene["rim_view"] = args.view
+    scene["rim_first_frame"] = args.start
+    surrounds = court.build(COURTS[replay.meta.get("court", "nba")], args.venue)
     ball = court.ball()
-    meshes = [
-        player(a, j).data for a, j in zip(replay.actors, samples["joints"][args.start])
+    players = [
+        player(a, j) for a, j in zip(replay.actors, samples["joints"][args.start])
     ]
     camera = court.link("Camera", bpy.data.cameras.new("Game"))
     scene.camera = camera
@@ -180,10 +192,34 @@ def render(args):
             ball.location = samples["ball"][frame]
             tick = min(len(replay) - 1, int(frame * HZ / args.fps))
             ball.rotation_quaternion = Matrix(rotations[tick].tolist()).to_quaternion()
-            for a, mesh, j in zip(replay.actors, meshes, samples["joints"][frame]):
+            for a, obj, j in zip(replay.actors, players, samples["joints"][frame]):
                 vertices = skin(j, a, False, ball=samples["ball"][frame]).vertices()
-                mesh.vertices.foreach_set("co", vertices.ravel())
-                mesh.update()
+                if bake:
+                    # Absolute keys interpolate the baked mesh without external
+                    # files, drivers or code execution when reopened in Blender.
+                    key = obj.shape_key_add(name=f"Frame {k + 1}", from_mix=False)
+                    keys = obj.data.shape_keys
+                    keys.use_relative = False
+                    key.interpolation = "KEY_LINEAR"
+                    key.data.foreach_set("co", vertices.ravel())
+                    keys.eval_time = key.frame
+                    keys.keyframe_insert(data_path="eval_time", frame=k + 1)
+                else:
+                    obj.data.vertices.foreach_set("co", vertices.ravel())
+                    obj.data.update()
+            if bake:
+                for item in (camera, ball):
+                    item.keyframe_insert(data_path="location", frame=k + 1)
+                    item.keyframe_insert(
+                        data_path="rotation_quaternion"
+                        if item == ball
+                        else "rotation_euler",
+                        frame=k + 1,
+                    )
+                camera.data.keyframe_insert(data_path="lens", frame=k + 1)
+                for item, _ in surrounds:
+                    item.keyframe_insert(data_path="visible_camera", frame=k + 1)
+                continue
             scene.render.filepath = str((tmp / f"{k:05d}.png").resolve())
             bpy.ops.render.render(write_still=True)
             if any(calibration.distortion):
@@ -192,7 +228,15 @@ def render(args):
                 with Image.open(scene.render.filepath) as image:
                     distorted = calibration.distort_image(np.asarray(image))
                 Image.fromarray(distorted).save(scene.render.filepath)
-        if still:
+        if bake:
+            scene.render.filepath = "//frames/frame_####"
+            scene.frame_set(1)
+            path = tmp / "scene.blend"
+            bpy.ops.wm.save_as_mainfile(
+                filepath=str(path.resolve()), compress=True, check_existing=False
+            )
+            os.replace(path, args.output)
+        elif still:
             os.replace(tmp / "00000.png", args.output)
         else:
             subprocess.run(
@@ -235,7 +279,8 @@ def configure_parser(parser):
     parser.add_argument("--view", choices=VIEWS, default="side")
     parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu")
     parser.add_argument("--preset", choices=PRESETS, default="preview")
-    parser.add_argument("--fps", type=int, default=24)
+    parser.add_argument("--venue", choices=VENUES, default="arena")
+    parser.add_argument("--fps", type=float, default=24)
     parser.add_argument(
         "--start", type=int, default=0, help="First output frame (zero based)"
     )

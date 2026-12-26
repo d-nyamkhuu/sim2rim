@@ -110,7 +110,7 @@ def tube(name, paths, r, mat):
 
 def ball():
     leather = material("Leather", "f35915", 0.56)
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=32, radius=0.119)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=32, radius=0.12)
     obj = bpy.context.object
     obj.name = "Ball"
     obj.data.materials.append(leather)
@@ -130,21 +130,28 @@ def ball():
                 (0.118 * cos(a) * cos(t), 0.118 * sin(a), 0.118 * cos(a) * sin(t))
             )
         paths.append(path)
-    tube("Channels", paths, 0.004, seams).parent = obj
+    tube("Channels", paths, 0.0035, seams).parent = obj
     return obj
 
 
-def build(dimensions):
+def build(dimensions, venue="arena"):
+    palette = {
+        "arena": ("10253f", "27657b", "17283b", "193756"),
+        "practice": ("255648", "448572", "20363c", "14493e"),
+        "outdoor": ("355369", "d66743", "fbedd2", "264259"),
+        "showcase": ("1b1430", "623887", "f2be63", "4c3469"),
+    }
+    base, lane_color, line, pad = palette[venue]
     rim = dimensions.rim
     lane = dimensions.lane_width
     distance = dimensions.free_throw
     batch = Batch()
-    floor = material("Deep blue", "10253f", 0.31)
-    paint = material("Lane", "27657b", 0.37)
-    ink = material("Court lines", "17283b", 0.45)
+    floor = material("Surround", base, 0.31)
+    paint = material("Lane", lane_color, 0.37)
+    ink = material("Court lines", line, 0.45)
     white = material("Ivory", "fff6de")
     copper = material("Copper", "fc8b4a")
-    blue = material("Padding", "193756")
+    blue = material("Padding", pad)
     metal = material("Frame", "acbeca", 0.24)
     net = material("Cord", "fff9ee", 0.62)
     red = material("Hoop", "f6470c", 0.32)
@@ -167,7 +174,14 @@ def build(dimensions):
     X, Y = dimensions.length / 2, dimensions.width / 2
     batch.rect(0, 0, 40, 26, -0.01, floor)
     batch.rect(0, 0, 2 * X, 2 * Y, -0.002, planks[0])
-    for y in np.linspace(-Y, Y, 101)[:-1]:
+    if venue == "outdoor":
+        batch.rect(0, 0, 2 * X, 2 * Y, 0, material("Acrylic surfacing", "45868a", 0.80))
+    if venue == "showcase":
+        planks = [
+            material("Smoked oak", h, 0.28)
+            for h in ("3b2840", "412f4a", "39273f", "36283f")
+        ]
+    for y in np.linspace(-Y, Y, 101)[:-1] if venue != "outdoor" else []:
         x = -X
         while x < X:
             step = min(
@@ -291,47 +305,127 @@ def build(dimensions):
                 )
         tube("Net", paths, 0.0038, net)
         stands = Batch()
-        # Dark, tiered seating outside a strip of luminous floor-level panels.
-        stands.box(0, s * 10.6, 0.52, 38, 0.36, 1.05, dark)
-        stands.box(0, s * 10.4, 0.965, 38, 0.03, 0.037, strip)
-        stands.box(0, s * 10.4, 0.22, 38, 0.03, 0.022, copper)
-        for j in range(-9, 10):
-            stands.box(
-                j * 2, s * 10.396, 0.6, 1.94, 0.024, 0.60, blue if j % 4 else paint
-            )
-            for k in (-1, 0, 1):
-                stands.box(
-                    j * 2 + 0.18 * k,
-                    s * 10.37,
-                    0.61,
-                    0.09,
-                    0.02,
-                    0.18 if k else 0.34,
-                    white,
+        if venue == "practice":
+            plaster = material("Limestone", "e7dfcb")
+            windows = material("Clerestory", "e2f6ff", glow=1.8)
+            stands.box(0, s * 11, 4, 38, 0.3, 8, plaster)
+            for i in range(-16, 17):
+                stands.box(i, s * 10.77, 0.98, 0.98, 0.2, 1.96, blue)
+                stands.box(i, s * 10.80, 4.0, 0.92, 0.15, 2.55, windows)
+                stands.box(i, s * 10.71, 4.0, 1.0, 0.04, 0.055, blue)
+            for i in (-11, -4, 4, 11):
+                stands.box(i, s * 10.0, 0.43, 4, 0.40, 0.09, planks[0])
+                for side in (-1, 1):
+                    stands.box(i + 1.75 * side, s * 10.0, 0.21, 0.09, 0.32, 0.42, metal)
+        elif venue == "outdoor":
+            post = material("Iron", "1d383c")
+            hedge = material("Hedge", "305e45")
+            stands.box(0, s * 13.0, 0.72, 55, 1.3, 1.45, hedge)
+            for i in range(-16, 17):
+                stands.box(i * 1.45, s * 11.0, 1.42, 0.061, 0.061, 2.86, post)
+            for z in (0.07, 1.42, 2.82):
+                stands.box(0, s * 11.0, z, 48, 0.05, 0.05, post)
+            for i in range(-140, 141):
+                stands.box(i * 0.17, s * 11.0, 1.42, 0.009, 0.01, 2.81, post)
+            # Warm, distant apartment blocks, set back beyond the perimeter.
+            for i in range(-10, 11):
+                h = rng.uniform(4.0, 14.0)
+                x = 4.7 * i
+                facade = material(
+                    "Brick", rng.choice(["be8561", "bc9985", "daa877", "b68979"])
                 )
-        for row in range(12):
-            y = s * (11.3 + 0.76 * row)
-            z = 0.6 + 0.46 * row
-            stands.box(0, y, z / 2, 40, 0.78, z, dark)
-            for j in range(-30, 31):
-                if j % 10:
+                stands.box(x, s * 33.0, h / 2, 4.67, 7, h, facade)
+                for a in range(-1, 2):
+                    for row in range(int(h // 1.7)):
+                        stands.box(
+                            x + a * 1.37,
+                            s * 29.45,
+                            1.1 + row * 1.7,
+                            0.75,
+                            0.1,
+                            0.84,
+                            blue,
+                        )
+        elif venue == "showcase":
+            violet = material("Stage wash", "a375ff", glow=2.0)
+            stands.box(0, s * 11.0, 4, 40, 0.3, 8, dark)
+            for i in range(-30, 31):
+                stands.box(
+                    i * 0.64, s * 10.76, 2.5, 0.48, 0.13, 5, blue if i % 4 else paint
+                )
+                stands.box(
+                    i * 0.64,
+                    s * 10.66,
+                    1.3 + 0.4 * cos(i * 0.52),
+                    0.056,
+                    0.07,
+                    1.7 + 0.8 * cos(i * 0.52),
+                    violet if i % 4 else strip,
+                )
+            for z in (0.22, 4.2):
+                stands.box(0, s * 10.7, z, 40, 0.18, 0.025, strip)
+        else:
+            # Dark, tiered seating outside a strip of luminous floor-level panels.
+            stands.box(0, s * 10.6, 0.52, 38, 0.36, 1.05, dark)
+            stands.box(0, s * 10.4, 0.965, 38, 0.03, 0.037, strip)
+            stands.box(0, s * 10.4, 0.22, 38, 0.03, 0.022, copper)
+            for j in range(-9, 10):
+                stands.box(
+                    j * 2, s * 10.396, 0.6, 1.94, 0.024, 0.60, blue if j % 4 else paint
+                )
+                for k in (-1, 0, 1):
                     stands.box(
-                        0.625 * j,
-                        y,
-                        z + 0.38,
-                        0.52,
-                        0.16,
-                        0.66,
-                        blue if (j + row) % 6 else paint,
+                        j * 2 + 0.18 * k,
+                        s * 10.37,
+                        0.61,
+                        0.09,
+                        0.02,
+                        0.18 if k else 0.34,
+                        white,
                     )
-                    stands.box(
-                        0.625 * j, y - s * 0.20, z + 0.18, 0.52, 0.39, 0.12, floor
-                    )
+            for row in range(12):
+                y = s * (11.3 + 0.76 * row)
+                z = 0.6 + 0.46 * row
+                stands.box(0, y, z / 2, 40, 0.78, z, dark)
+                for j in range(-30, 31):
+                    if j % 10:
+                        stands.box(
+                            0.625 * j,
+                            y,
+                            z + 0.38,
+                            0.52,
+                            0.16,
+                            0.66,
+                            blue if (j + row) % 6 else paint,
+                        )
+                        stands.box(
+                            0.625 * j, y - s * 0.20, z + 0.18, 0.52, 0.39, 0.12, floor
+                        )
         surrounds.append((stands.finish(), np.array((0.0, s, 0.0))))
         wall = Batch()
-        wall.box(s * 23, 0, 4, 0.2, 23, 8, dark)
+        if venue == "outdoor":
+            wall.box(s * 24, 0, 0.6, 0.8, 65, 1.2, hedge)
+        else:
+            wall.box(s * 23, 0, 4, 0.2, 23, 8, plaster if venue == "practice" else dark)
         surrounds.append((wall.finish(), np.array((s, 0.0, 0.0))))
     batch.finish()
+    if venue == "outdoor":
+        scene = bpy.context.scene
+        scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (
+            0.50,
+            0.72,
+            1.0,
+            1.0,
+        )
+        data = bpy.data.lights.new("Afternoon", "SUN")
+        data.energy = 3.4
+        data.angle = 0.072
+        data.color = (1.0, 0.81, 0.66)
+        sun = link("Afternoon", data)
+        sun.rotation_euler = (
+            Vector((0.82, 0.53, -1.0)).to_track_quat("-Z", "Y").to_euler()
+        )
+        return surrounds
     for x, y, z, power, w in [
         (-8, -4, 10, 1500, 7),
         (8, -4, 10, 1850, 7),
@@ -340,6 +434,8 @@ def build(dimensions):
         (11, 5, 8, 1200, 5),
     ]:
         data = bpy.data.lights.new("Arena softbox", "AREA")
+        if venue == "showcase" and y > 0:
+            data.color = (0.56, 0.46, 1.0)
         data.energy = power
         data.shape = "DISK"
         data.size = w
