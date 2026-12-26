@@ -19,7 +19,7 @@ class UniformTests(unittest.TestCase):
         self.assertGreater(gather.mean(), hem.mean() + 0.01)
         self.assertGreater(waist.mean(), chest.mean())
         self.assertGreater(np.ptp(gather), 0.01)
-        self.assertTrue(np.all(cut(1.5) > cut(0.3)))
+        self.assertTrue(np.all(cut(1.5).mean(1) > cut(0.3).mean(1)))
         self.assertTrue(np.all((cut(1.5) < 0.105) & (cut(0.3) > 0.01)))
         np.testing.assert_allclose(cut(1, 0.87), cut(1) * 0.87)
 

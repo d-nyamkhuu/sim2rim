@@ -206,10 +206,10 @@ def _jersey_offset(verts, hip_z, chest_z, scale, fit):
     phase = 4.5 * fit + 1.8 * np.sin(2 * angle + z * 8)
     pleats = np.cos(8 * angle + phase + z * 6) + 0.5 * np.sin(5 * angle - phase)
     crease = z - 0.064 + 0.019 * np.sin(3 * angle + fit) + 0.04 * x
-    gather = np.exp(-(crease / 0.074) ** 2) * (0.008 + 0.009 * np.cos(68 * crease))
+    gather = np.exp(-(crease / 0.074) ** 2) * (0.002 + 0.010 * np.cos(68 * crease))
     release = np.clip(z / 0.065, 0, 1)
-    slack = 0.014 + 0.018 * depth + gather + (0.003 + 0.005 * depth) * pleats
-    return scale * (0.011 + 0.009 * depth + (0.5 + 0.5 * fit) * slack * (0.5 + 0.5 * release))
+    slack = 0.013 + 0.014 * depth + gather + (0.003 + 0.006 * depth) * pleats
+    return scale * (0.011 + 0.008 * depth + (0.5 + 0.5 * fit) * slack * (0.5 + 0.5 * release))
 
 
 def _cloth_lag(points, fps, cuts):

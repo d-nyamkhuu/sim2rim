@@ -259,9 +259,14 @@ def _garment_shading(p, shells, s, micro_bump=True):
             sg.bsdf.inputs["Sheen Roughness"].default_value = 0.45
         if micro_bump:
             folds = sg.node("ShaderNodeTexNoise")
-            folds.inputs["Scale"].default_value, folds.inputs["Detail"].default_value = 22.0 / s, 3.0
-            sg.link(att.outputs["Vector"], folds.inputs["Vector"])
-            fold_nrm = sg.bump(folds.outputs["Fac"], distance=0.0014, strength=0.22)
+            # Warp broad ridges along the grain. The height field is
+            # attached to the moving panels, including the animated hem.
+            warp = sg.node("ShaderNodeVectorMath", operation="MULTIPLY")
+            sg.link(att.outputs["Vector"], warp.inputs[0])
+            warp.inputs[1].default_value = (1.2, 1.2, 0.42)
+            folds.inputs["Scale"].default_value, folds.inputs["Detail"].default_value = 17.0 / s, 1.5
+            sg.link(warp.outputs[0], folds.inputs["Vector"])
+            fold_nrm = sg.bump(folds.outputs["Fac"], distance=0.0085, strength=0.82)
             weave = sg.node("ShaderNodeTexNoise")
             weave.inputs["Scale"].default_value, weave.inputs["Detail"].default_value = 680 / s, 1.0
             sg.link(att.outputs["Vector"], weave.inputs["Vector"])
@@ -299,6 +304,9 @@ def _garment_shading(p, shells, s, micro_bump=True):
                 fac = (sg.math("GREATER_THAN", zz, 1e6) if style == "plain" else sg.math("LESS_THAN", zz, z0 + 0.035 * s) if style == "hem"
                        else sg.math("GREATER_THAN", zz, z1 - 0.05 * s) if style == "waist" else sg.math("GREATER_THAN", ax, side_x))
         dye = sg.mix_rgba(fac, base, accent)
+        if micro_bump:
+            nap = sg.math("MULTIPLY_ADD", folds.outputs["Fac"], 0.38, 0.81)
+            dye = sg.mix_rgba(1.0, dye, nap, blend_type="MULTIPLY")
         edge = sg.math("LESS_THAN", binding, 0.017 * s)
         stitch = sg.math("LESS_THAN", sg.math("ABSOLUTE", sg.math("SUBTRACT", binding, 0.013 * s)), 0.0014 * s)
         shade = sg.math("SUBTRACT", sg.math("MULTIPLY_ADD", edge, -0.21, 1), sg.math("MULTIPLY", stitch, 0.26))

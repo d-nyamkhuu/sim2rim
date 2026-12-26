@@ -538,35 +538,34 @@ def skin_material(name, tex_path, tint, fallback, scalp_color=None, *, quality: 
         return node.outputs["Fac"]
 
     color = (*fallback[:3], 1.0)
-    pores = bump = rough = None
+    pores = None
     if tex_path and os.path.isfile(tex_path):
         tn = sg.node("ShaderNodeVectorMath", operation="MULTIPLY")
         tn.inputs[1].default_value = tint[:3]
         sg.link(sg.image(tex_path).outputs["Color"], tn.inputs[0])
         color = tn.outputs[0]
-    if quality != "preview":
-        # Retain centimetre-scale tone and oil variation at draft resolution
-        # and for asset packs without a skin texture or specular map.
-        zones = tissue_noise(15.0, 2.5)
-        grain = tissue_noise(98.0, 2.0)
-        warmth = sg.node("ShaderNodeAttribute", attribute_name="skin_warmth").outputs["Fac"]
-        pigment = sg.mix_rgba(warmth, (1, 1, 1, 1), (0.96, 0.81, 0.77, 1))
-        tone = sg.math("MULTIPLY_ADD", zones, 0.32, sg.math("MULTIPLY_ADD", grain, 0.16, 0.76))
-        color = sg.mix_rgba(1.0, sg.mix_rgba(1.0, color, pigment, blend_type="MULTIPLY"), tone, blend_type="MULTIPLY")
-        rough = sg.node("ShaderNodeMapRange", clamp=True)
-        rough.inputs["From Min"].default_value, rough.inputs["From Max"].default_value = 0.26, 0.74
-        rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.64, 0.42
-        sg.link(zones, rough.inputs["Value"])
-        sg.link(rough.outputs[0], b.inputs["Roughness"])
-        if "Coat Weight" in b.inputs:
-            sg.link(sg.math("MULTIPLY", sg.math("POWER", zones, 3), 0.43), b.inputs["Coat Weight"])
-            b.inputs["Coat Roughness"].default_value = 0.29
-            if "Coat IOR" in b.inputs:
-                b.inputs["Coat IOR"].default_value = 1.38
-        bump = sg.node("ShaderNodeBump")
-        bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.36, 0.00068
-        sg.link(grain, bump.inputs["Height"])
-        sg.link(bump.outputs["Normal"], b.inputs["Normal"])
+    # Retain centimetre-scale tone and oil variation at draft resolution
+    # and for asset packs without a skin texture or specular map.
+    zones = tissue_noise(15.0, 2.5)
+    grain = tissue_noise(98.0, 2.0)
+    warmth = sg.node("ShaderNodeAttribute", attribute_name="skin_warmth").outputs["Fac"]
+    pigment = sg.mix_rgba(warmth, (1, 1, 1, 1), (0.96, 0.81, 0.77, 1))
+    tone = sg.math("MULTIPLY_ADD", zones, 0.32, sg.math("MULTIPLY_ADD", grain, 0.16, 0.76))
+    color = sg.mix_rgba(1.0, sg.mix_rgba(1.0, color, pigment, blend_type="MULTIPLY"), tone, blend_type="MULTIPLY")
+    rough = sg.node("ShaderNodeMapRange", clamp=True)
+    rough.inputs["From Min"].default_value, rough.inputs["From Max"].default_value = 0.26, 0.74
+    rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.64, 0.42
+    sg.link(zones, rough.inputs["Value"])
+    sg.link(rough.outputs[0], b.inputs["Roughness"])
+    if "Coat Weight" in b.inputs:
+        sg.link(sg.math("MULTIPLY", sg.math("POWER", zones, 3), 0.43), b.inputs["Coat Weight"])
+        b.inputs["Coat Roughness"].default_value = 0.29
+        if "Coat IOR" in b.inputs:
+            b.inputs["Coat IOR"].default_value = 1.38
+    bump = sg.node("ShaderNodeBump")
+    bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.36, 0.00068
+    sg.link(grain, bump.inputs["Height"])
+    sg.link(bump.outputs["Normal"], b.inputs["Normal"])
     if detailed or scalp_color is not None:
         pores = tissue_noise(870.0, 1.5)
     if detailed:
@@ -581,11 +580,8 @@ def skin_material(name, tex_path, tint, fallback, scalp_color=None, *, quality: 
                 normal = sg.node("ShaderNodeNormalMap")
                 normal.inputs["Strength"].default_value = 0.45
                 sg.link(detail.outputs["Color"], normal.inputs["Color"])
-                sg.link(normal.outputs["Normal"], bump.inputs["Normal"] if bump is not None else b.inputs["Normal"])
+                sg.link(normal.outputs["Normal"], bump.inputs["Normal"])
             else:
-                if rough is None:
-                    rough = sg.node("ShaderNodeMapRange")
-                    sg.link(rough.outputs[0], b.inputs["Roughness"])
                 rough.inputs["From Min"].default_value, rough.inputs["From Max"].default_value = 0.0, 1.0
                 rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.64, 0.38
                 sg.link(detail.outputs["Color"], rough.inputs["Value"])
@@ -678,7 +674,7 @@ def build_people(ctx: RenderContext, col_root) -> list[dict]:
             possession=holders == p["pid"] if holders is not None else None, court=ctx.court,
             releases=[e for e in ctx.cfg.get("events", []) if e.get("player") == p["pid"]
                       and e["type"] in HAND_EVENTS],
-            micro_bump=(q != "preview"),
+            micro_bump=True,
         )
         for ob in objs:
             set_ray_visibility(ob, motion_steps=1)
