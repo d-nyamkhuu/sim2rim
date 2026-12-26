@@ -5,7 +5,7 @@ import numpy as np
 
 from .anatomy import norm, smooth, unit
 from .timeline import HZ
-from .impulse import flight_leg, flights, phases
+from .impulse import flight_leg, flights, phases, plant_throw
 
 
 def runs(mask):
@@ -131,7 +131,7 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
     return feet, cycle, blur(drive, 36), load, freq
 
 
-def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width):
+def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws):
     h = rig.height
     sign = 1 - 2*i
     # A modest toe-out and yaw towards travel for cutting and shuffling.
@@ -158,6 +158,12 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
             anchor = .75*placement[b-1] + .25*anchor
         if a > 0 and jump[a-1] > 0:
             anchor = .75*placement[a] + .25*anchor
+        for release, hand in throws:
+            if a <= release < b:
+                # Keep the hips over the planted feet through extension.
+                # A small split favours the shooting side.
+                stagger = .018 if hand == i else -.018
+                anchor = placement[release]+stagger*h*forward[release]
         if b in launches:
             anchor -= .042*h*forward[b-1]
         if a in landings:
@@ -500,10 +506,13 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     travel = across / np.maximum(freq, .5)
     opening = np.minimum(.167, .042+.25*travel/rig.height)
     width += shuffle*np.maximum(0., opening-width)
+    throws = [(tick, hand) for tick, kind, hand in shots if kind in ("free_throw", "set_shot")]
     if feet is None:
         feet = scheduled
+        for tick, hand in throws:
+            plant_throw(feet, root, jump, rig.height, tick, hand)
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
-                   velocity, drive, arcs, width) for i in (0, 1)]
+                   velocity, drive, arcs, width, throws) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
     _separate(tracks, feet, left, rig.height, ball, root)
     return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots))

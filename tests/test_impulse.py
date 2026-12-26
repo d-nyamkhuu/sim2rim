@@ -91,3 +91,15 @@ class ImpulseTests(unittest.TestCase):
                 self.assertGreater(toes[123, lead, 0]-toes[123, 1-lead, 0], .35)
                 self.assertGreater(toes[160, 1-lead, 2], .015)
                 self.assertLess(shot.stretch.max(), .001)
+
+    def test_next_stride_does_not_pull_the_throwing_stance_back(self):
+        for hand in (0, 1):
+            with self.subTest(hand=hand):
+                self.root[:, 0] = -.5*7.*(np.maximum(0, self.t-165)/HZ)**2
+                shot = self.pose("free_throw", np.zeros_like(self.jump), hand=hand)
+                self.assertAlmostEqual(shot.joints[123, J["pelvis"], 2], self.rig.hip, delta=.015)
+                self.assertTrue(shot.feet[96:165].all())
+                self.assertTrue(shot.feet[165:208].any(1).all())
+                ankle = shot.joints[123, [J["l_ankle"], J["r_ankle"]], 0]
+                self.assertGreater(ankle[hand], ankle[1-hand])
+                self.assertLess(shot.stretch[:220].max(), .001)

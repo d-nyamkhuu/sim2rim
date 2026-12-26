@@ -138,3 +138,44 @@ def flight_leg(rig, arc, i, ticks, lo, hi, root, forward, left):
     target = root[ticks]+rig.height*(along[:, None]*forward[ticks]+sign*width*left[ticks])
     target[:, 2] = rig.height*rise
     return target, toe_down, blend
+
+
+def plant_throw(feet, root, jump, height, release, hand):
+    """Separate the stationary shooting stance from the first recovery step.
+
+    A long interval of double support can include not only an entire set
+    shot but the retreat that follows. A shoe under the hip at release
+    cannot support a distant future step. Transfer weight and step sooner,
+    using the opposite foot to carry the load through that short swing.
+    """
+    if not 0 <= release < len(feet) or not feet[release].all():
+        return
+    for direction in (1, -1):
+        ticks = np.arange(release, len(feet) if direction == 1 else -1, direction)
+        delta = root[ticks]-root[release]
+        distance = np.linalg.norm(delta, axis=1)
+        if direction == 1:
+            # Velocity smoothing anticipates departure a few ticks before
+            # the actual move. Retain the set until the first weight shift.
+            still = np.logical_and.accumulate((distance < .001) & (jump[ticks] == 0))
+            feet[ticks[still]] = True
+        distant = np.flatnonzero(distance > .19*height)
+        if not len(distant):
+            continue
+        stop = distant[0]
+        if stop < 24 or (jump[ticks[:stop+1]] > 0).any():
+            continue
+        # Keep the original cadence when both shoes already had a chance
+        # to leave the floor. Otherwise start the first swing in time for
+        # the second foot to release before it pulls the pelvis down.
+        pinned = feet[ticks[:stop+1]].all(0)
+        if not pinned.any():
+            continue
+        late = 1-hand if pinned.all() else int(pinned[1])
+        transfer = ticks[stop-16:stop]
+        feet[transfer, 1-late] = False
+        feet[transfer, late] = True
+        depart = ticks[stop:stop+15]
+        depart = depart[np.logical_and.accumulate(jump[depart] == 0)]
+        feet[depart, 1-late] = True
+        feet[depart, late] = False
