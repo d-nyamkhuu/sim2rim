@@ -41,6 +41,15 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(audit(r)["flight_delta_mps"]["over_005_mps_ticks"], [4, 5, 6])
         self.assertAlmostEqual(audit(r)["joint_velocity_jump_mps"]["max"], 24)
 
+    def test_net_impulse_and_free_flight_afterward(self):
+        r = track()
+        r.ball[5:] = ballistic(r.ball[5], [.45, 0., -1.8], np.arange(len(r)-5))
+        self.assertEqual(audit(r)["flight_delta_mps"]["over_005_mps_ticks"], [5])
+        r.events = [dict(type="net", actor=0, tick=5, contact_tick=5.)]
+        self.assertEqual(audit(r)["flight_delta_mps"]["over_005_mps_ticks"], [])
+        r.ball[8, 0] += .1
+        self.assertEqual(audit(r)["flight_delta_mps"]["over_005_mps_ticks"], [7, 8, 9])
+
     def test_ownership_and_uncensored_touch_gap(self):
         r = track()
         r.owner[8:] = 0

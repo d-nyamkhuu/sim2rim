@@ -86,7 +86,7 @@ def flight_residual(r, continuous):
         free[start:end] = True
     valid = free[2:] & free[1:-1] & free[:-2] & continuous
     for e in r.events:
-        if e["type"] in ("bounce", "rim_hit", "board_hit", "tip"):
+        if e["type"] in ("bounce", "rim_hit", "board_hit", "tip", "net"):
             valid[max(0, e["tick"]-2):e["tick"]] = False
     error = np.diff(r.ball.astype(float), n=2, axis=0)*HZ
     error[:, 2] += GRAVITY/HZ
