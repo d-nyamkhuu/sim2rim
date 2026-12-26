@@ -70,11 +70,56 @@ OUTCOMES = (
 )
 
 
+# Relative frequencies for the public director. Overrides are sparse patches.
+DEFAULT_WEIGHTS = {
+    "make_jumper": 0.10,
+    "miss_jumper": 0.12,
+    "make_three": 0.08,
+    "miss_three": 0.12,
+    "make_layup": 0.08,
+    "miss_layup": 0.05,
+    "make_floater": 0.025,
+    "miss_floater": 0.02,
+    "make_hook": 0.015,
+    "dunk": 0.05,
+    "alley_oop": 0.01,
+    "putback": 0.015,
+    "block": 0.06,
+    "steal_pass": 0.05,
+    "steal_dribble": 0.04,
+    "deflection": 0.02,
+    "tov_bad_pass_oob": 0.03,
+    "tov_travel": 0.02,
+    "tov_charge": 0.02,
+    "tov_step_out": 0.015,
+    "foul_shooting": 0.04,
+    "foul_reach": 0.02,
+    "and_one": 0.015,
+}
+
+
+def _random_start(seed, share):
+    phases = rng(seed, "game_phase")
+    if phases.random() < share:
+        return str(phases.choice(PHASES))
+    return str(rng(seed, "start").choice((*CORE, "halfcourt")))
+
+
+def _defense(seed, defense):
+    if defense in (None, "random"):
+        return str(
+            rng(seed, "coverage").choice(
+                ("man", "zone_23", "zone_32", "press"), p=(0.55, 0.20, 0.12, 0.13)
+            )
+        )
+    return defense
+
+
 def sample_outcome(seed: int, weights: Mapping[str, float], possession=0) -> str:
     """Reproducible weighted sample, independent of user dictionary order."""
-    if not weights or set(weights).difference(OUTCOMES):
-        raise ValueError("Supply a nonempty mapping of outcome names to weights")
-    p = np.array([weights.get(name, 0.0) for name in OUTCOMES], float)
+    if not isinstance(weights, Mapping) or set(weights).difference(OUTCOMES):
+        raise ValueError("Supply a mapping of outcome names to weights")
+    p = np.array([weights.get(name, DEFAULT_WEIGHTS[name]) for name in OUTCOMES], float)
     if p.ndim != 1 or not np.isfinite(p).all() or min(p) < 0 or max(p) <= 0:
         raise ValueError("Expected finite nonnegative weights with positive total")
     p /= max(p)
@@ -161,28 +206,27 @@ def _direct(game, start, outcome):
     """Run only the requested portion. Autonomous reads take over afterwards."""
     from . import staging
 
-    if start in MOVES or outcome in (
-        "dunk",
-        "alley_oop",
-        "putback",
-        "block",
-        "make_floater",
-        "miss_floater",
-        "make_hook",
-    ):
+    if start in MOVES:
         from . import signature
 
-        if start not in (*MOVES, "halfcourt"):
-            raise ValueError(
-                f"{outcome} requires a halfcourt or compatible signature start"
-            )
         return signature.opening(game, start, outcome)
-    if start in CALLS or outcome in OUTCOMES[13:]:
+    if start in CALLS:
         from . import whistles
 
-        if start not in (*CALLS, "halfcourt"):
-            raise ValueError(f"{outcome} requires a halfcourt or compatible call start")
         return whistles.opening(game, start, outcome)
+    if outcome in OUTCOMES[6:] and start in (*SETS, *CORE[:-1], "tipoff"):
+        # Run the requested opening before aiming the finish from the resulting
+        # possession. The handlers and rim are read from the current game state.
+        staging.opening(game, start, None)
+        if game.t >= game.end:
+            return
+        if outcome in OUTCOMES[6:13]:
+            from . import signature
+
+            return signature.opening(game, "halfcourt", outcome)
+        from . import whistles
+
+        return whistles.opening(game, "halfcourt", outcome)
     return staging.opening(game, start, outcome)
 
 
@@ -211,28 +255,26 @@ def simulate(
     unknown = set(ordered).difference(OUTCOMES)
     if unknown:
         raise ValueError(f"Unknown outcomes {sorted(unknown)}")
-    if weights is not None and ordered:
-        raise ValueError("Choose weights or explicit outcomes")
+    if weights is not None:
+        sample_outcome(seed, weights)
     if start not in (*STARTS, "random", None, "live", "layup", "stepback", "outlet"):
         raise ValueError(f"Unknown start {start}")
     required = _names(require_event)
     # Turn an outcome predicate into a play request, then check the recording.
-    if not ordered and weights is None and start in (None, "random", "halfcourt"):
+    if (
+        not ordered
+        and weights is None
+        and start in (None, "random", *SETS, *CORE[:-1], "tipoff")
+    ):
         ordered = tuple(name for name in required if name in OUTCOMES)
 
     def run(trial):
         actual = start
         if start in (None, "random"):
-            choices = rng(trial, "start")
-            pool = (
-                PHASES + CALLS
-                if choices.random() < scenario_share
-                else CORE + SETS + MOVES
-            )
             actual = (
                 "halfcourt"
-                if ordered or weights is not None
-                else str(choices.choice(pool))
+                if ordered or weights is not None or autonomous
+                else _random_start(trial, scenario_share)
             )
         played = []
 
@@ -240,7 +282,11 @@ def simulate(
             idx = state.possession
             name = actual if not idx else "halfcourt"
             result = ordered[idx] if idx < len(ordered) else None
-            if weights is not None:
+            if (
+                result is None
+                and weights is not None
+                and name in (*CORE[:-1], *SETS, "tipoff")
+            ):
                 result = sample_outcome(trial, weights, idx)
             if name == "halfcourt" and result is None:
                 return
@@ -261,7 +307,7 @@ def simulate(
             actual if special else "live",
             trial,
             opening=None if special else opener,
-            **options,
+            **{**options, "defense": _defense(trial, options.get("defense"))},
         )
         candidate.meta.update(
             start=actual,
