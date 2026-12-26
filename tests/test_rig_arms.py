@@ -126,6 +126,19 @@ class ArmMotion(unittest.TestCase):
             self.assertLess(np.degrees(np.abs(roll[bend >= np.radians(25)])).max(), 95.)
             frames = np.flatnonzero(replay.hands[::4, 0, i])
             self.assertTrue(len(frames))
+            # Contact alone could be made with the back of the hand.
+            normal = unit(np.cross(forward, across))
+            if normal @ (bones["thumb_01_"+side].head_local - rest["hand_"+side][1]) < 0:
+                normal = -normal
+            toward = unit(ball-wrist-.07*(D @ unit(forward)))
+            facing = np.sum((D @ normal)*toward, axis=1)
+            self.assertGreater(facing[frames].min(), np.cos(np.radians(57)))
+            # Measure wrist travel relative to the moving forearm. Rotation
+            # matrices remove the quaternion sign ambiguity between keys.
+            forearm = sol["lowerarm_"+side][0]
+            local = forearm.transpose(0, 2, 1) @ R
+            cosine = .5*(np.sum(local[1:]*local[:-1], axis=(1, 2))-1.)
+            self.assertGreater(cosine.min(), np.cos(np.radians(45)))
             tf = rp._hand_transforms(R, rest, side, bones, curves, frames)
             skin = rp._skin(mesh, tf) + wrist[frames, None]
             gap = norm(skin - ball[frames, None]).min(axis=1) - court.ball_radius

@@ -110,8 +110,12 @@ class MotionInventory(unittest.TestCase):
                 sh, el, wr, palm = (arm[:, J[hand[0]+"_"+part]]
                                     for part in ("shoulder", "elbow", "wrist", "hand"))
                 self.assertTrue(r.hands[:stop, 0, int(hand == "right")].all())
-                gap = np.linalg.norm(palm-r.ball[:stop], axis=1)
+                radial = palm-r.ball[:stop]
+                gap = np.linalg.norm(radial, axis=1)
                 np.testing.assert_allclose(gap, r.meta["ball_radius"], atol=1e-6)
+                # Check the opening tick too, when the grip turns from
+                # the top of the ball towards the behind-the-back push.
+                self.assertLess(np.linalg.norm(np.diff(radial, axis=0), axis=1).max(), .015)
                 for point in (el, wr, palm):
                     speed = np.linalg.norm(np.diff(point-sh, axis=0), axis=1)*HZ
                     self.assertLess(speed.max(), 9.)
