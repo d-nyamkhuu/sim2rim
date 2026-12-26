@@ -5,6 +5,7 @@ import numpy as np
 
 from .anatomy import UP, Rig, norm, smooth, unit
 from .body import _articulated_arm
+from .gait import blur
 from .posture import hinge
 from .timeline import HZ, J, rng
 
@@ -14,7 +15,7 @@ def _frame(p):
     return axis, np.cross(axis, UP)
 
 
-def _arm(p, rig, side, destination, amount):
+def _arm(p, rig, side, destination, amount, *, returning=False):
     """Sweep past the front of the shoulder when moving from low to high."""
     s, e, w, h = (J[f"{side}_{name}"] for name in ("shoulder", "elbow", "wrist", "hand"))
     shoulder = p[:, s]
@@ -30,6 +31,14 @@ def _arm(p, rig, side, destination, amount):
     direction = unit(radial, front)
     reach = (1-u)*norm(old)[:, None]+u*norm(new)[:, None]-.22*u*(1-u)
     target = shoulder + reach*direction
+    if returning:
+        # On the retreat, the upward gesture can end against a fast
+        # backswing. Ease the palm through that turn before solving
+        # the elbow, preserving the exact run cycle at both ends.
+        t = np.arange(len(p))
+        blend = smooth(t/10)*smooth((len(p)-1-t)/10)
+        target += blend[:, None]*(blur(target, 36)-target)
+        direction = unit(target-shoulder, front)
     # Carry the source elbow plane through the transitions too. Palm
     # positions alone leave a whole circle of possible elbow positions.
     source = p[:, e]-shoulder
@@ -224,7 +233,7 @@ def _react(r, score):
             lift = .31-.225*smooth((u-.41)/.19)
         goal = pose[:, J[side+"_shoulder"]] + rig.height*(
             .088*front+width[:, None]*sign*axis+lift[:, None]*UP)
-        _arm(pose, rig, side, goal, weight)
+        _arm(pose, rig, side, goal, weight, returning=both)
     _commit(r, scorer, start, pose, "celebrate" if both else "fist_pump", score_tick=tick)
 
 
