@@ -17,63 +17,10 @@ from sim2rim.render.bl_dsl import (
     tag_far_bg,
 )
 from sim2rim.render.context import bench_colors
+from sim2rim.render.seating import Sightlines, Tier, occupancy
 from sim2rim.render.spectators import CrowdController, crowd_material, load_protos, spawn
 
 _Z = np.array([0.0, 0.0, 1.0])
-
-
-def stand_frame(nm: str, L: float, W: float):
-    """Origin on court edge, `u` along the stand, `v` away from the court."""
-    o, u, v = {"far": ((0, W, 0), (1, 0, 0), (0, 1, 0)), "near": ((0, -W, 0), (-1, 0, 0), (0, -1, 0)),
-               "left": ((-L, 0, 0), (0, 1, 0), (-1, 0, 0))}.get(nm, ((L, 0, 0), (0, -1, 0), (1, 0, 0)))
-    return np.array(o, float), np.array(u, float), np.array(v, float)
-
-
-def _yaw_of(vec) -> float:
-    return math.atan2(float(vec[1]), float(vec[0]))
-
-
-def _subtract_intervals(lo: float, hi: float, holes: list[tuple[float, float]], *, min_len: float = 0.25) -> list[tuple[float, float]]:
-    """Subtract forbidden `(a, b)` intervals from `[lo, hi]`, returning surviving spans of length >= `min_len`."""
-    if not holes:
-        return [(lo, hi)] if hi - lo >= min_len else []
-    merged: list[tuple[float, float]] = []
-    for a, b in sorted(holes):
-        a, b = max(lo, float(a)), min(hi, float(b))
-        if b <= a:
-            continue
-        if merged and a <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
-        else:
-            merged.append((a, b))
-    segs, cur = [], lo
-    for a, b in merged:
-        if a - cur >= min_len:
-            segs.append((cur, a))
-        cur = max(cur, b)
-    if hi - cur >= min_len:
-        segs.append((cur, hi))
-    return segs
-
-
-def stand_camera_holes(nm: str, cp: np.ndarray, L: float, W: float, d: float, z_top: float, *,
-                       side_margin: float = 2.5, fov_tan: float = 1.15) -> list[tuple[float, float]]:
-    """Horizontal stand-local `s` intervals to clear at depth `d` and height `z_top` so cameras on side `nm` have an unobstructed view."""
-    if cp is None or len(cp) == 0:
-        return []
-    o, u, v = stand_frame(nm, L, W)
-    pts = np.unique(np.round(np.asarray(cp, float).reshape(-1, 3), 2), axis=0)
-    rel = pts - o
-    cam_s, cam_d, cam_z = rel @ u, rel @ v, pts[:, 2]
-    holes: list[tuple[float, float]] = []
-    for cs, cd, cz in zip(cam_s, cam_d, cam_z):
-        if cd <= side_margin or d > cd + 1.5:
-            continue
-        z_clear = cz * max(0.0, (d + 2.0) / (cd + 2.0)) - 0.35
-        if z_top >= z_clear:
-            half_w = 2.2 + fov_tan * max(0.0, cd - d)
-            holes.append((float(cs - half_w), float(cs + half_w)))
-    return holes
 
 
 def outdoor_fence_sides(cp: np.ndarray, W: float, *, margin: float = 3.5) -> list[str]:
@@ -87,27 +34,6 @@ def outdoor_fence_sides(cp: np.ndarray, W: float, *, margin: float = 3.5) -> lis
     elif not cam_near:
         sides.insert(0, "near")
     return sides
-
-
-def compute_skip_stands(env: dict, cp: np.ndarray, L: float, W: float, *, side_margin: float,
-                        base_margin: float | None = None, max_side_z: float | None = None,
-                        keep_both_sides: bool = False) -> set[str]:
-    skip = set(env.get("skip_stands", []))
-    low = np.ones(len(cp), bool) if max_side_z is None else (cp[:, 2] < max_side_z)
-    near_hit = bool(np.any((cp[:, 1] < -W - side_margin) & low))
-    far_hit = bool(np.any((cp[:, 1] > W + side_margin) & low))
-    if not (keep_both_sides and near_hit and far_hit):
-        if near_hit:
-            skip.add("near")
-        if far_hit:
-            skip.add("far")
-    if base_margin is not None:
-        if np.any(cp[:, 0] < -L - base_margin):
-            skip.add("left")
-        if np.any(cp[:, 0] > L + base_margin):
-            skip.add("right")
-    env["skip_stands"] = sorted(skip)
-    return skip
 
 
 def _row_boxes(name, xs, ys, zs, size, mat, col, *, far: bool = True):
@@ -125,108 +51,63 @@ def build_hall_shell(col, Lw: float, Ww: float, Hw: float, m_wall, m_ceil, *, wa
     tag_far_bg(add_box("ceiling", (2 * Lw, 2 * Ww, 0.3), (0, 0, Hw), m_ceil, col))
 
 
-class Stand:
-    """Stepped tier: rows of treads, optional individual seats, and crowd seat spots."""
+def _chairs(name, pos, yaw, fabric, frame, col, *, tier=False):
+    """Padded seats and raked backs on pedestals or courtside folding frames."""
+    if not len(pos):
+        return
+    forward = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+    left = np.cross(_Z, forward)
 
-    def __init__(self, nm, L, W, length, d0, z0, rows, depth, riser, seats=True, pitch=0.60,
-                 aisle_every=8.5, aisle_w=1.1, center_gap=0.0, front_apron=0.0):
-        self.nm, self.L, self.W = nm, L, W
-        self.length, self.d0, self.z0, self.front_apron = length, d0 + front_apron, z0, front_apron
-        self.rows, self.depth, self.riser, self.seats, self.pitch = rows, depth, riser, seats, pitch
-        self.o, self.u, self.v = stand_frame(nm, L, W)
-        self.yaw_u = _yaw_of(self.u)
-        s = np.arange(-length / 2 + 0.5, length / 2 - 0.5, pitch)
-        keep = np.abs(((s + aisle_every / 2) % aisle_every) - aisle_every / 2) > aisle_w / 2
-        if center_gap > 0:
-            keep &= np.abs(s) > center_gap / 2
-        self.s = s[keep]
+    def parts(suffix, spec, mat):
+        centers = np.concatenate([pos + x * forward + y * left + z * _Z for x, y, z, *_ in spec])
+        sizes = np.repeat([size for *_, size in spec], len(pos), axis=0)
+        obj = boxes_mesh(f"{name}{suffix}", centers, sizes, mat, col, yaw=yaw)
+        if tier:
+            tag_far_bg(obj)
+            set_ray_visibility(obj, shadow=False, diffuse=False, motion_blur=False, camera_cull=True)
 
-    def P(self, s, d, z):
-        s, d, z = np.broadcast_arrays(np.asarray(s, float), np.asarray(d, float), np.asarray(z, float))
-        return self.o + s[..., None] * self.u + d[..., None] * self.v + z[..., None] * _Z
-
-    def tread_z(self, i):
-        return self.z0 + i * self.riser
-
-    def top(self):
-        return self.d0 + self.rows * self.depth, self.z0 + self.rows * self.riser
-
-    def _seat_mask(self, S, I, cam_pos, *, head_margin: float) -> np.ndarray:
-        if cam_pos is None:
-            return np.ones(len(S), bool)
-        keep = np.ones(len(S), bool)
-        for ri in range(self.rows):
-            d_row = self.d0 + (ri + 0.5) * self.depth
-            holes = stand_camera_holes(self.nm, cam_pos, self.L, self.W, d_row, self.tread_z(ri) + head_margin)
-            if not holes:
-                continue
-            rmask = I == ri
-            for a, b in holes:
-                keep &= ~(rmask & (S >= a) & (S <= b))
-        return keep
-
-    def build(self, col, m_step, m_seat, m_front=None, *, cam_pos=None):
-        i = np.arange(self.rows)
-        h = self.tread_z(i)
-        if cam_pos is None:
-            cen = self.P(0.0, self.d0 + (i + 0.5) * self.depth, h / 2)
-            cen[0] -= 0.5 * self.front_apron * self.v
-            size_l = np.stack([np.full(self.rows, self.length), np.full(self.rows, self.depth), h], -1)
-            size_l[0, 1] += self.front_apron
-            tag_far_bg(boxes_mesh(f"tier_{self.nm}_{id(self) % 9973}", cen, size_l, m_step, col, yaw=self.yaw_u))
-        else:
-            tier_cen, tier_siz = [], []
-            for ri in range(self.rows):
-                d_front = self.d0 - (self.front_apron if ri == 0 else 0.0) + ri * self.depth
-                d_mid = self.d0 + (ri + 0.5) * self.depth - (0.5 * self.front_apron if ri == 0 else 0.0)
-                dep = self.depth + (self.front_apron if ri == 0 else 0.0)
-                hr = float(h[ri])
-                holes = stand_camera_holes(self.nm, cam_pos, self.L, self.W, d_front, hr + 0.35)
-                for a, b in _subtract_intervals(-self.length / 2, self.length / 2, holes):
-                    tier_cen.append(self.P(0.5 * (a + b), d_mid, hr / 2))
-                    tier_siz.append([b - a, dep, hr])
-            if tier_cen:
-                tag_far_bg(boxes_mesh(f"tier_{self.nm}_{id(self) % 9973}", np.asarray(tier_cen), np.asarray(tier_siz), m_step, col, yaw=self.yaw_u))
-        if m_front is not None and self.z0 > 0.2:
-            fr = self.d0 - self.front_apron - 0.01
-            f_holes = stand_camera_holes(self.nm, cam_pos, self.L, self.W, fr, self.z0 + 0.25) if cam_pos is not None else []
-            for seg_i, (a, b) in enumerate(_subtract_intervals(-self.length / 2, self.length / 2, f_holes)):
-                pts = [self.P(a, fr, 0.0), self.P(b, fr, 0.0), self.P(b, fr, self.z0 + 0.25), self.P(a, fr, self.z0 + 0.25)]
-                u0, u1 = (a + self.length / 2) / 12.0, (b + self.length / 2) / 12.0
-                sfx = "" if seg_i == 0 and not f_holes else f"_{seg_i}"
-                tag_far_bg(quad(f"front_{self.nm}{sfx}", pts, m_front, col, uv=((u0, 0), (u1, 0), (u1, 1), (u0, 1))))
-        if self.seats:
-            S, I = (a.ravel() for a in np.meshgrid(self.s, i))
-            if cam_pos is not None:
-                m = self._seat_mask(S, I, cam_pos, head_margin=1.0)
-                S, I = S[m], I[m]
-            if len(S):
-                z, dback, n = self.tread_z(I), self.d0 + (I + 1) * self.depth - 0.08, len(S)
-                cen = np.concatenate([self.P(S, dback - 0.24, z + 0.42), self.P(S, dback, z + 0.66)])
-                siz = np.concatenate([np.tile([self.pitch - 0.07, 0.42, 0.06], (n, 1)),
-                                      np.tile([self.pitch - 0.07, 0.05, 0.46], (n, 1))])
-                seats_ob = tag_far_bg(boxes_mesh(f"seats_{self.nm}_{id(self) % 9973}", cen, siz, m_seat, col, yaw=self.yaw_u))
-                set_ray_visibility(seats_ob, shadow=False, diffuse=False, motion_blur=False, camera_cull=True)
-
-    def spots(self, *, cam_pos=None):
-        S, I = (a.ravel() for a in np.meshgrid(self.s, np.arange(self.rows)))
-        z = self.tread_z(I)
-        d = self.d0 + (I + 1) * self.depth + (-0.36 if self.seats else 0.06)
-        m = np.ones(len(S), bool)
-        if not self.seats:
-            m &= I < self.rows - 1
-        if cam_pos is not None:
-            m &= self._seat_mask(S, I, cam_pos, head_margin=1.55)
-        S, I, z, d = S[m], I[m], z[m], d[m]
-        return self.P(S, d, z), np.full(len(S), _yaw_of(-self.v)), I, S
+    parts("", [(0, 0, 0.41, (0.43, 0.48, 0.07)),
+               (-0.226, 0, 0.62, (0.055, 0.49, 0.37)),
+               (-0.244, 0, 0.84, (0.06, 0.45, 0.08))], fabric)
+    if tier:
+        parts("_pedestal", [(-0.07, 0, 0.19, (0.16, 0.21, 0.38))], frame)
+    else:
+        legs = [(x, y, 0.19, (0.027, 0.027, 0.38)) for x in (-0.17, 0.17) for y in (-0.20, 0.20)]
+        parts("_frame", legs + [(-0.215, y, 0.57, (0.026, 0.024, 0.39)) for y in (-0.22, 0.22)], frame)
 
 
-def occupancy(S, I, fill: float, rng, scale: float = 6.0):
-    ph = rng.uniform(0, 6.28, 6)
-    f = (np.sin(S / scale + ph[0]) + np.sin(S / (scale * 0.37) + ph[1]) * 0.6
-         + np.sin(I * 0.9 + ph[2]) * 0.5 + np.sin(S / (scale * 2.3) + I * 0.35 + ph[3]) * 0.8)
-    f = (f - f.min()) / max(f.max() - f.min(), 1e-6)
-    return rng.random(len(S)) < np.clip(fill + (f - 0.5) * 0.7 * (1 - abs(2 * fill - 1)) * 2, 0, 1)
+def build_tier(st, col, m_step, m_trim, m_seat=None, m_front=None):
+    """Build the treads, two-step aisle stairs, safety strips and seat hardware."""
+    P = st.sight.P
+    steps, trim = [], []
+    yaw = st.yaw + math.pi / 2
+    for i in range(st.rows):
+        front = st.d0 + i * st.depth
+        z = st.z0 + i * st.riser
+        extra = st.apron if i == 0 else 0
+        for a, b in st.sight.spans(st.half_span(i), front - extra, z):
+            center = P((a + b) / 2, front + (st.depth - extra) / 2, z / 2)
+            steps.append((center, [b - a, st.depth + extra, z]))
+            for s in st.aisles:
+                if s - 0.55 < a or s + 0.55 > b or i == st.rows - 1:
+                    continue
+                d = front + st.depth * 0.5
+                if st.sight.clear([s], d, z + st.riser / 2, margin=0.58)[0]:
+                    steps.append((P(s, d + st.depth / 4, z + st.riser / 4), [1.10, st.depth / 2, st.riser / 2]))
+                    trim.append((P(s, d + 0.03, z + st.riser / 2 + 0.002), [1.10, 0.06, 0.004]))
+                    trim.append((P(s, front + 0.03, z + 0.002), [1.10, 0.06, 0.004]))
+    for tag, parts, mat in (("tier", steps, m_step), ("stair_edges", trim, m_trim)):
+        if parts:
+            centers, sizes = zip(*parts)
+            tag_far_bg(boxes_mesh(f"{tag}_{st.nm}", centers, sizes, mat, col, yaw=yaw))
+    if m_front is not None:
+        front = st.d0 - st.apron - 0.01
+        for a, b in st.sight.spans(st.half_span(0), front, st.z0 + 0.14):
+            tag_far_bg(add_box(f"front_{st.nm}", np.abs(st.sight.u) * (b - a) + np.abs(st.sight.v) * 0.02 + _Z * (st.z0 + 0.14),
+                               P((a + b) / 2, front, (st.z0 + 0.14) / 2), m_front, col))
+    if st.seats:
+        pos, _, _, _ = st.positions(head=0.90)
+        _chairs(f"seats_{st.nm}", pos, st.yaw, m_seat, m_step, col, tier=True)
 
 
 def _scorers_table(col, width, depth, height, y, mat):
@@ -235,11 +116,9 @@ def _scorers_table(col, width, depth, height, y, mat):
 
 
 def _chairs_people(col, pos, yaw, m_chair, protos, rng, fill, tag, crowd: CrowdController | None = None):
-    fw, k = np.array([math.cos(yaw), math.sin(yaw), 0.0]), len(pos)
-    boxes_mesh(f"chairs_{tag}", np.concatenate([pos + [0, 0, 0.42], pos - fw * 0.24 + [0, 0, 0.68]]),
-               np.concatenate([np.tile([0.46, 0.46, 0.07], (k, 1)), np.tile([0.05, 0.46, 0.5], (k, 1))]), m_chair, col, yaw=yaw)
-    occ = rng.random(k) < fill
-    return spawn(col, protos, pos[occ] + fw * 0.02, np.full(int(occ.sum()), yaw), rng, stand_frac=0.0, tag=f"sp_{tag}", lively=True, crowd=crowd)
+    _chairs(f"chairs_{tag}", pos, yaw, m_chair, m_chair, col)
+    occ = rng.random(len(pos)) < fill
+    return spawn(col, protos, pos[occ], np.full(int(occ.sum()), yaw), rng, stand_frac=0.0, tag=f"sp_{tag}", lively=True, crowd=crowd)
 
 
 def bench_staff(col, protos, rng, c, y_front, x_sides=(-1, 1), x0=5.0, x1=11.5, sgn=1, crowd=None):
@@ -261,7 +140,7 @@ def courtside(col, env, c, protos, rng, cp, team_cols, crowd: CrowdController):
                                           emit_strength=env.get("board_emit", 1.2), uv_scale=(1, 1)))
                 if env.get("board_texture") else m_table)
     for nm, sgn in (("far", 1), ("near", -1)):
-        if np.any((cp[:, 1] * sgn > W) & (cp[:, 2] < 4.0)):
+        if nm == "far" and np.any((cp[:, 1] > W) & (cp[:, 2] < 4.0)):
             continue
         y_t, yaw_face = sgn * (W + 1.9), -sgn * math.pi / 2
         if nm == "far":
@@ -280,16 +159,20 @@ def courtside(col, env, c, protos, rng, cp, team_cols, crowd: CrowdController):
                 n += _chairs_people(col, pos + [0, sgn * 0.95, 0], yaw_face, m_chair, protos, rng, 0.9, f"bench2{side}", crowd)
             n += bench_staff(col, protos, rng, c, y_t - sgn * 0.45, sgn=sgn, crowd=crowd)
         else:
-            xs = np.arange(-L + 1.0, L - 0.9, 0.6)
-            for r in range(2):
-                n += _chairs_people(col, np.stack([xs, np.full(len(xs), sgn * (W + 2.3 + r * 0.95)), np.zeros(len(xs))], -1),
-                                    yaw_face, m_chair, protos, rng, 0.92, f"cs{r}", crowd)
+            # A handheld lens can share the floor with the front row. Trim its
+            # local corridor only. Keep floor spectators as labelled occluders.
+            sight = Sightlines(nm, L, W, cp[cp[:, 2] < 4.0])
+            xs = np.arange(-L + 0.9, L - 0.8, 0.60)
+            for r, d in enumerate((2.65, 3.60)):
+                keep = sight.clear(-xs, d - 0.66, 1.45)
+                n += _chairs_people(col, sight.P(-xs[keep], d, 0), yaw_face, m_chair, protos, rng, 0.92, f"cs{r}", crowd)
     for sgn in (1, -1):
-        if np.any((cp[:, 0] * sgn > L) & (cp[:, 2] < 4.0)):
-            continue
+        sight = Sightlines("right" if sgn > 0 else "left", L, W, cp)
         ys = np.concatenate([np.arange(-W + 0.8, -2.6, 0.6), np.arange(2.6, W - 0.7, 0.6)])
-        n += _chairs_people(col, np.stack([np.full(len(ys), sgn * (L + 3.85)), ys, np.zeros(len(ys))], -1),
-                            math.pi if sgn > 0 else 0.0, m_chair, protos, rng, 0.9, f"bl{sgn}", crowd)
+        seats = -sgn * ys
+        keep = sight.clear(seats, 3.85 - 0.66, 1.45)
+        n += _chairs_people(col, sight.P(seats[keep], 3.85, 0), math.pi if sgn > 0 else 0.0,
+                            m_chair, protos, rng, 0.9, f"bl{sgn}", crowd)
     return n
 
 
@@ -326,9 +209,9 @@ def build_arena(ctx, col) -> None:
     protos = load_protos(ctx.root, crowd_material(team_cols, team_share=float(rng.choice([0.05, 0.12, 0.2, 0.35]))))
     fill = float(np.clip(env.get("crowd_fill", rng.uniform(0.55, 0.97)), 0, 1))
 
-    d_side, d_base, z0, front_apron, gap = 4.2, 5.0, 0.95, 0.58, 1.6
-    lo_rows, lo_depth, lo_rise = int(rng.integers(13, 18)), 0.85, 0.40
-    up_rows, up_depth, up_rise = int(rng.integers(9, 14)), 0.80, 0.55
+    d_side, d_base, z0, front_apron, gap = 4.2, 5.0, 0.46, 0.58, 1.6
+    lo_rows, lo_depth, lo_rise = int(rng.integers(13, 18)), 0.90, 0.34
+    up_rows, up_depth, up_rise = int(rng.integers(9, 14)), 0.90, 0.48
     lo_d = lo_rows * lo_depth + front_apron
     Lw = max(L + d_base + lo_d + gap + up_rows * up_depth + 1.0, float(np.abs(cp[:, 0]).max()) + 4.0)
     Ww = max(W + d_side + lo_d + gap + up_rows * up_depth + 1.0, float(np.abs(cp[:, 1]).max()) + 4.0)
@@ -336,8 +219,8 @@ def build_arena(ctx, col) -> None:
     Hw = max(env.get("ceiling", 24), z_up0 + up_rows * up_rise + 6, float(cp[:, 2].max()) + 4)
     env["_Hw"] = float(Hw)
 
-    skip = compute_skip_stands(env, cp, L, W, side_margin=2.5, base_margin=1.5, keep_both_sides=True)
-    both_sides = bool(np.any(cp[:, 1] < -W - 2.5) and np.any(cp[:, 1] > W + 2.5))
+    skip = set(env.get("skip_stands", ()))
+    m_trim = material("stair_nosing", color=(0.42, 0.38, 0.26), rough=0.77)
     build_hall_shell(col, Lw, Ww, Hw, m_wall, material("ceiling", color=env.get("ceiling_color", (0.012, 0.012, 0.014)), rough=0.95))
     m_truss = material("truss", color=(0.05, 0.05, 0.055), rough=0.6, metal=0.6)
     set_ray_visibility(_row_boxes("truss_x", np.linspace(-Lw + 4, Lw - 4, 9), 0.0, Hw - 1.2, (0.35, 2 * Ww, 0.9), m_truss, col),
@@ -356,37 +239,36 @@ def build_arena(ctx, col) -> None:
         if nm in skip:
             continue
         side = nm in ("far", "near")
-        stand_cp = cp if (both_sides and side) else None
-        length, d0 = (2 * Lw - 1.0 if side else 2 * (W + d_side) - 0.4), (d_side if side else d_base)
-        lo = Stand(nm, L, W, length, d0, z0, lo_rows, lo_depth, lo_rise, front_apron=front_apron)
-        lo.build(col, m_step, m_seat, m_front=m_wall, cam_pos=stand_cp)
+        sight = Sightlines(nm, L, W, cp)
+        half, d0 = (L + d_base, d_side) if side else (W + d_side, d_base)
+        lo = Tier(nm, sight, half, d0, z0, lo_rows, lo_depth, lo_rise, apron=front_apron)
+        build_tier(lo, col, m_step, m_trim, m_seat, m_wall)
         d1, z1 = lo.top()
-        up = Stand(nm, L, W, length, d1 + gap, z_up0, up_rows, up_depth, up_rise, aisle_every=7.0)
-        up.build(col, m_step, m_seat, cam_pos=stand_cp)
-        c_holes = stand_camera_holes(nm, stand_cp, L, W, d1 + gap / 2, z1 + 0.2) if stand_cp is not None else []
-        c_segs = _subtract_intervals(-length / 2, length / 2, c_holes)
+        upper_half = half + lo_d + gap
+        up = Tier(nm, sight, upper_half, d1 + gap, z_up0, up_rows, up_depth, up_rise, aisle_every=7.2)
+        build_tier(up, col, m_step, m_trim, m_seat)
+        c_segs = list(sight.spans(upper_half if side else upper_half - gap, d1, z1))
         if c_segs:
             tag_far_bg(boxes_mesh(
                 f"concourse_{nm}",
-                [lo.P(0.5 * (a + b), d1 + gap / 2, z1 - 0.15) for a, b in c_segs],
-                [[b - a, gap, 0.3] for a, b in c_segs], m_step, col, yaw=lo.yaw_u,
+                [sight.P((a + b) / 2, d1 + gap / 2, z1 - 0.15) for a, b in c_segs],
+                [[b - a, gap, 0.3] for a, b in c_segs], m_step, col, yaw=lo.yaw + math.pi / 2,
             ))
-        rep = max(1, round(length / 30))
-        f_holes = stand_camera_holes(nm, stand_cp, L, W, d1 + gap - 0.02, z_up0 + 0.9) if stand_cp is not None else []
-        for seg_i, (a, b) in enumerate(_subtract_intervals(-length / 2, length / 2, f_holes)):
-            u0, u1 = rep * (a + length / 2) / length, rep * (b + length / 2) / length
-            sfx = "" if seg_i == 0 and not f_holes else f"_{seg_i}"
-            tag_far_bg(quad(f"fascia_{nm}{sfx}", [lo.P(a, d1 + gap - 0.02, z1 + 0.1), lo.P(b, d1 + gap - 0.02, z1 + 0.1),
-                                                  lo.P(b, d1 + gap - 0.02, z_up0 + 0.9), lo.P(a, d1 + gap - 0.02, z_up0 + 0.9)],
+        fr = d1 + gap - 0.02
+        for a, b in sight.spans(upper_half, fr, z_up0 + 0.35):
+            u0, u1 = (a + upper_half) / 25, (b + upper_half) / 25
+            tag_far_bg(quad(f"fascia_{nm}", [sight.P(a, fr, z1), sight.P(b, fr, z1),
+                                              sight.P(b, fr, z_up0 + 0.35), sight.P(a, fr, z_up0 + 0.35)],
                             m_led or m_wall, col, uv=((u0, 0), (u1, 0), (u1, 1), (u0, 1))))
         for st, f_mul, tag in ((lo, 1.0, "lo"), (up, 0.85, "up")):
-            pos, yaw, I, S = st.spots(cam_pos=stand_cp)
-            occ = occupancy(S, I, min(fill * f_mul, 0.99), rng)
+            pos, yaw, I, S = st.positions()
+            occ = occupancy(S, I, min(fill * f_mul, 1), rng)
             near = occ & (I < 2) & (tag == "lo")
-            n_crowd += spawn(col, protos, pos[near], yaw[near], rng, tag=f"sp_{nm}_{tag}n", lively=True, far=True,
-                             cast_shadow=False, glossy=(tag == "lo"), crowd=crowd)
-            n_crowd += spawn(col, protos, pos[occ & ~near], yaw[occ & ~near], rng, tag=f"sp_{nm}_{tag}", far=True,
-                             cast_shadow=False, glossy=(tag == "lo"), crowd=crowd)
+            # Keep spectators seated in front of cameras. Both tiers are shared by every view.
+            stand_frac = 0.0 if np.any(sight.cameras[:, 1] >= st.d0 - 0.2) else 0.04
+            for mask, suffix, lively in ((near, "n", True), (occ & ~near, "", False)):
+                n_crowd += spawn(col, protos, pos[mask], yaw[mask], rng, tag=f"sp_{nm}_{tag}{suffix}", lively=lively,
+                                 far=True, cast_shadow=False, glossy=(tag == "lo"), stand_frac=stand_frac, crowd=crowd)
 
     if m_led is not None:
         hb = 0.9
@@ -448,7 +330,7 @@ def build_gym(ctx, col) -> None:
             tag_far_bg(quad(f"banner_{k}", [(x - 0.6, y, z0b), (x + 0.6, y, z0b), (x + 0.6, y, z0b + 1.8), (x - 0.6, y, z0b + 1.8)],
                             m_ban, col, uv=((k / nb, 0), ((k + 1) / nb, 0), ((k + 1) / nb, 1), (k / nb, 1))))
 
-    skip, team_cols = compute_skip_stands(env, cp, L, W, side_margin=2.0, max_side_z=4.6), bench_colors(cfg)
+    skip, team_cols = set(env.get("skip_stands", ())), bench_colors(cfg)
     protos = load_protos(ctx.root, crowd_material(team_cols))
     m_wood = material("bleacher", color=tuple(np.array((0.42, 0.27, 0.13)) * rng.uniform(0.6, 1.2)), rough=0.5)
     m_bfront = material("bleacher_front", color=(0.07, 0.07, 0.08), rough=0.6)
@@ -463,11 +345,11 @@ def build_gym(ctx, col) -> None:
         if nm in skip:
             continue
         d0 = float(rng.uniform(3.45, 3.75) if nm == "far" else rng.uniform(2.2, 3.2))
-        st = Stand(nm, L, W, 2 * Lw - 6.0, d0, 0.36, int(np.clip((Ww - W - d0 - 0.4) / 0.78, 3, 9)),
-                   0.78, 0.34, seats=False, pitch=0.60, aisle_every=9.0, aisle_w=1.2)
-        st.build(col, m_wood, None, m_front=m_bfront)
-        pos, yaw, I, S = st.spots()
-        occ = occupancy(S, I, fill, rng, scale=4.0)
+        st = Tier(nm, Sightlines(nm, L, W, cp), Lw - 3.0, d0, 0.22, int(np.clip((Ww - W - d0 - 0.4) / 0.78, 3, 9)),
+                  0.78, 0.445, seats=False, aisle_every=9.0)
+        build_tier(st, col, m_wood, m_bfront, m_front=m_bfront)
+        pos, yaw, I, S = st.positions()
+        occ = occupancy(S, I, fill, rng)
         n_crowd += spawn(col, protos, pos[occ], yaw[occ], rng, stand_frac=0.0, tag=f"sp_{nm}", lively=True, far=True, crowd=crowd)
     m_chair = material("chairs", color=env.get("chair_color", (0.3, 0.04, 0.04)), rough=0.6)
     if not np.any((cp[:, 1] > W) & (cp[:, 2] < 3.0)):
