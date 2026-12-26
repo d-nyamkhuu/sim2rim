@@ -304,3 +304,36 @@ class ProductionBridge(unittest.TestCase):
         result = simulate(6, 24, 1, required_event="referee_signal:timeout")
         event = next(e for e in result["events"] if e["type"] == "referee_signal" and e["attrs"]["kind"] == "timeout")
         self.assertEqual(result["frames"][event["frame"]]["action"][event["player"]], "ref_timeout")
+
+    def test_game_snapshot_uses_final_visible_state(self):
+        from sim2rim.sim.game import Game
+        from sim2rim.sim.runner import simulate as run
+
+        result = run(.1, warmup=0., defense="zone", start="halfcourt", outcomes=["dunk"], weights={"dunk": 2.})
+        game = result["game"]
+        self.assertIsInstance(game, Game)
+        self.assertEqual(game.defense_scheme, "zone_23")
+        for opening in ("shot_clock_violation", "pnr", "stepback_three", "tipoff"):
+            self.assertEqual(len(run(.1, warmup=0., start=opening)["frames"]), 3)
+        result = run(.7, 24, 15, start="dho", environment="gym", attack_sign=-1, n_refs=2)
+        game, frame = result["game"], result["frames"][-1]
+        self.assertIs(game.holder(), game.people[frame["ball_holder"]])
+        self.assertEqual(len(game.players), 10)
+        self.assertEqual(len(game.refs), 2)
+        self.assertEqual(len(game.team(0)), 5)
+        self.assertEqual(game.phys.wall_x, game.c.half_length + 2.25)
+        np.testing.assert_allclose(game.to_court(0, game.c.basket_from_baseline, 0), game.basket_xy(0))
+        self.assertEqual(game.side(1), 1)
+        self.assertIs(game.nearest(game.players[4].pos, game.team(0))[0], game.players[4])
+        for person in game.people:
+            self.assertEqual(person.body.height, result["people"][person.pid]["height"])
+            self.assertEqual(person.act.name, frame["action"][person.pid])
+            np.testing.assert_array_equal(person.joints, frame["joints"][person.pid])
+        np.testing.assert_array_equal(game.ball.st.spin, frame["ball_spin"])
+        snapshot = game.snapshot()
+        self.assertEqual(snapshot.keys(), frame.keys())
+        self.assertEqual(snapshot["score"], tuple(game.score))
+        self.assertTrue(all(e.t <= game.t for e in game.events))
+        snapshot["ball_pos"][:] = 0
+        np.testing.assert_array_equal(game.snapshot()["ball_pos"], frame["ball_pos"])
+        self.assertTrue(frame["ball_pos"].any())

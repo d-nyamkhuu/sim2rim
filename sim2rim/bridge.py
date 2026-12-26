@@ -395,7 +395,7 @@ def _ball(replay):
         k = e["tick"]
         vel[k] = e["velocity"]
         vel[k, 2] -= GRAVITY * (k - e.get("contact_tick", k)) / HZ
-    return vel, rotation_track(replay)[0]
+    return vel, *rotation_track(replay)
 
 
 def _actions(frames, events):
@@ -573,7 +573,7 @@ def _frames(replay, sampled, events):
         ["airborne", "stand", "backpedal", "shuffle", "walk", "jog", "run"],
         "sprint",
     )
-    bv, bq = _ball(replay)
+    bv, bq, spin = _ball(replay)
     dribble = _dribble_phases(replay)
     frames = []
     possession, score = -1, [0, 0]
@@ -686,6 +686,7 @@ def _frames(replay, sampled, events):
                 "ball_pos": sampled["ball"][i],
                 "ball_vel": bv[tick],
                 "ball_quat": bq[tick],
+                "ball_spin": spin[tick],
                 "ball_state": state,
                 "dribble_phase": float(dribble[tick])
                 if state == "dribble" and np.isfinite(dribble[tick])
@@ -917,6 +918,10 @@ def simulate(
     def publish(recording):
         result = sample(recording, fps, board_shape, required_event=required_event)
         _roster(result, teams, n_refs)
+        if cache_dir is None and not os.environ.get("SIM2RIM_CACHE_DIR"):
+            from .sim.game import Game
+
+            result["game"] = Game(result)
         return result
 
     baseline = None
