@@ -62,10 +62,59 @@ def phases(jump, arcs, shots):
     return compression, push, landing, running, (jump > 0).astype(float)
 
 
+def retreat_load(velocity, forward, arcs):
+    """A hard reverse before a pull-up needs a wider, lower first plant.
+
+    The ball handler's speed vanishes at the reversal. Use the approach
+    and exit either side of that instant to keep the load through the
+    push, then transfer it to the foot receiving the back step.
+    """
+    t = np.arange(len(velocity))
+    retreat = np.zeros(len(t))
+    along = (velocity*forward).sum(1)
+    for arc in arcs:
+        if arc.kind not in ("jumper", "three"):
+            continue
+        # Detect a forward-to-backward crossing and require substantial
+        # travel on both sides. Ignore stationary pivots and small drifts.
+        candidates = np.flatnonzero((along[:-1] >= 0) & (along[1:] < 0)) + 1
+        for k in candidates:
+            if not 0 < arc.first-k < 1.35*HZ:
+                continue
+            approach = along[max(0, k-30):k].max()
+            exit_speed = -along[k:min(k+34, arc.first)].min()
+            force = smooth((approach-.45)/.84)*smooth((exit_speed-1.25)/1.86)
+            push = smooth((t-k+31)/27)*smooth((k+41-t)/33)
+            retreat = np.maximum(retreat, force*push)
+    return retreat
+
+
+def braking_load(velocity):
+    """Anticipate the loss of forward momentum over one weight transfer.
+
+    Compare the arrival velocity with how much of it remains along that
+    axis a fraction of a stride later. A lateral cut also has to arrest
+    the original motion. Pure acceleration along a straight lane does not.
+    """
+    t = np.arange(len(velocity))
+    incoming = velocity[np.maximum(t-7, 0)]
+    outgoing = velocity[np.minimum(t+15, len(t)-1)]
+    speed = np.linalg.norm(incoming, axis=1)
+    retained = (incoming*outgoing).sum(1)/np.maximum(speed, .1)
+    loss = smooth((speed-retained-.22)/1.22)*smooth((speed-.36)/1.24)
+    # Distribute the load over the entire support rather than allowing
+    # individual changes of direction to jerk the hip up and down.
+    window = np.hanning(33)
+    return np.convolve(np.pad(loss, 16, mode="edge"), window/window.sum(), mode="valid")
+
+
 def elevation(rig, jump, depth, gait, shots):
     """Hip height for the ground reaction and the authored free flight."""
     h = rig.height
-    base = depth*h
+    # Flex the hip and knee before a braking plant. The explicit launch
+    # and landing profiles take over for the jump itself.
+    brake = np.maximum(.024*braking_load(gait.velocity), .057*gait.retreat)
+    base = (depth+brake)*h
     lowered = base.copy()
     nearest = np.full(len(base), 50)
     t = np.arange(len(base))

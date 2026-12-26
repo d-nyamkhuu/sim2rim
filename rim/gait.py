@@ -5,7 +5,7 @@ import numpy as np
 
 from .anatomy import norm, smooth, unit
 from .timeline import HZ
-from .impulse import flight_leg, flights, phases, plant_throw
+from .impulse import flight_leg, flights, phases, plant_throw, retreat_load
 
 
 def runs(mask):
@@ -43,6 +43,7 @@ class Steps:
     landing: np.ndarray
     running_jump: np.ndarray
     in_flight: np.ndarray
+    retreat: np.ndarray
 
 
 def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
@@ -518,6 +519,8 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     travel = across / np.maximum(freq, .5)
     opening = np.minimum(.167, .042+.25*travel/rig.height)
     width += shuffle*np.maximum(0., opening-width)
+    retreat = retreat_load(velocity, forward, arcs)
+    width += .048*retreat
     throws = [(tick, hand) for tick, kind, hand in shots if kind in ("free_throw", "set_shot")]
     if feet is None:
         feet = scheduled
@@ -527,4 +530,4 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
                    velocity, drive, arcs, width, throws) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
     _separate(tracks, feet, left, rig.height, ball, root)
-    return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots))
+    return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots), retreat)

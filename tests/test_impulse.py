@@ -116,3 +116,37 @@ class ImpulseTests(unittest.TestCase):
         self.assertTrue((~shot.feet[170:190, 1]).any())
         toe = shot.joints[160:192, J["r_toe"]]
         self.assertLess(np.linalg.norm(np.diff(toe, axis=0), axis=-1).max()*HZ, 10.)
+
+    def test_braking_in_a_cut_lowers_the_hips_before_the_change_of_lane(self):
+        self.root[:, 0] = 2.4*np.minimum(self.t, 120)/HZ
+        self.root[:, 1] = 2.4*np.maximum(0, self.t-120)/HZ
+        straight = self.root.copy()
+        straight[:, 0] = 2.4*self.t/HZ
+        straight[:, 1] = 0.
+        from rim.impulse import braking_load
+        from rim.gait import rate
+
+        self.assertLess(braking_load(rate(straight)).max(), 1.e-6)
+        load = braking_load(rate(self.root))
+        self.assertGreater(load[114], .8)
+        self.assertLess(load.argmax(), 120)
+        self.assertLess(load[150], .01)
+        self.assertLess(np.abs(np.diff(load)).max(), .08)
+
+    def test_stepback_pushes_out_of_a_low_stable_plant(self):
+        from sim2rim.bridge import simulate
+
+        shot = simulate(start="stepback_three", seed=1, duration=6., fps=HZ)
+        pivot = next(e["tick"] for e in shot["events"] if e["type"] == "stepback")
+        frames = shot["frames"][pivot-4:pivot+18]
+        h = shot["people"][0]["height"]
+        p = np.stack([f["joints"][0] for f in frames])
+        feet = np.stack([f["foot_contact"][0] for f in frames])
+        self.assertTrue(feet.any(1).all())
+        self.assertLess(p[:8, J["pelvis"], 2].max(), .46*h)
+        delta = p[4, J["l_ankle"]]-p[4, J["r_ankle"]]
+        self.assertGreater(np.linalg.norm(delta), .16*h)
+        # A bent knee carries the load until the back foot catches up.
+        for prefix in ("l_", "r_"):
+            span = p[:, J[prefix+"ankle"]]-p[:, J[prefix+"hip"]]
+            self.assertLess(np.linalg.norm(span, axis=-1).max(), .475*h)
