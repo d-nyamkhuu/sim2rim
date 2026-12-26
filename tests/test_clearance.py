@@ -62,3 +62,13 @@ class ClearanceTests(unittest.TestCase):
                 catch = max(e["tick"] for e in r.events if e["type"] == "catch")
                 self.check_window(r, 0, catch)
                 self.assertLess(abs(palm_distance(r)[r.hands]).max(), .04)
+
+    def test_collect_a_loose_ball_in_traffic(self):
+        for name, seed in (("inbound", 5), ("post_iso", 5), ("miss_three", 6),
+                           ("pregame_warmup", 8), ("outlet_break", 8)):
+            with self.subTest(name=name, seed=seed):
+                r = clip(name, seed)
+                catches = [e["tick"] for e in r.events if e["type"] == "catch"]
+                if name == "pregame_warmup":
+                    self.assertGreaterEqual(len(catches), 2)
+                self.check_window(r, 0, catches[-1])

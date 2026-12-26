@@ -134,7 +134,7 @@ class Floor:
             goals[pair] = ball + .72*unit(hoop-ball) + [[0., .76], [0., -.76]]
         targets[defense] = goals
 
-    def _goals(self, handler, goal, action, target, focus, chase):
+    def _goals(self, handler, goal, action, target, focus, chase, crossing=None):
         t = self.t
         attack, defense = sides(handler)
         now = self.xy[t]
@@ -190,6 +190,15 @@ class Floor:
             # of the descending ball before the hands close at chest height.
             reach = .56 if action == "retrieve" and np.all(np.abs(focus) < self.half) else .38
             targets[chase] = focus - reach*unit(focus-now[chase])
+        if action == "rebound" and crossing is not None:
+            # Come alongside the falling ball instead of running under its
+            # path. Keep the ball within the rebounder's forward reach.
+            nearby = np.flatnonzero(distance(now[:10], focus) < 1.6)
+            lean = .14*unit(focus-now[nearby])
+            gap = targets[nearby] + lean - crossing
+            radius = np.linalg.norm(gap, axis=1)
+            correction = unit(gap)*np.maximum(0., .36-radius)[:, None]
+            targets[nearby] = np.clip(targets[nearby]+correction, -self.half+.39, self.half-.39)
         if action in ("inbound", "throw_in"):
             targets[handler] = goal
         x, y = self.half
@@ -221,7 +230,7 @@ class Floor:
         push = apart * (weight*(2.8+1.8*fixed))[:, :, None]
         return desired + push.sum(axis=1)
 
-    def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1):
+    def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1, crossing=None):
         """Commit the next route through stop, leaving earlier ticks untouched."""
         stop = int(stop)
         while self.t < stop:
@@ -232,7 +241,7 @@ class Floor:
                 step = min(step, int(self.locked[fixed].min()-t))
             end, dt = t+step, step/HZ
             now, v = self.xy[t], self.velocity
-            targets, defense = self._goals(handler, goal, action, target, focus, chase)
+            targets, defense = self._goals(handler, goal, action, target, focus, chase, crossing)
             if fixed.any():
                 v[fixed] = (self.xy[end, fixed]-now[fixed])/dt
             speed = self.speeds*(1.-.23*self.fatigue)*min(1.17, self.pace)

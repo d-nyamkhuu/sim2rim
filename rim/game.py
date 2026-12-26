@@ -568,7 +568,14 @@ class Game:
             p = self.xy[eligible]
             reach = distance(path[available, None, :2], p)
             time = (release + available[:, None] - self.t)/HZ
-            cost = np.maximum(0., reach - 3.5*np.maximum(0., time-.29) - .38)
+            # A chaser already running at the loose ball needs less time to
+            # accelerate. Look for a rising catch before it clears the hands.
+            delay = .29
+            if self.t > release:
+                direction = unit(path[available, None, :2]-p)
+                closing = np.sum(direction*self.floor.velocity[eligible], axis=2)
+                delay -= .055*np.clip(closing, 0., 4.5)
+            cost = np.maximum(0., reach - 3.5*np.maximum(0., time-delay) - .38)
             cost += .42*abs(path[available, None, 2]-1.36)+.95*time+.17*reach
             k, r = np.unravel_index(cost.argmin(), cost.shape)
             who = int(eligible[r])
@@ -576,7 +583,9 @@ class Game:
             focus = path[horizon, :2]
             until = release+horizon
             action = "retrieve" if score or dead or not restart else "rebound"
+            crossing = path[max(0, horizon-8)]
             self.advance(until, self.xy[shooter], action, focus=focus, chase=who,
+                         crossing=crossing[:2] if crossing[2] > 1.5 else None,
                          paused=dead or kind == "free_throw")
             pos = path[horizon]
             offsets = pos[:2]-self.xy[eligible]

@@ -298,7 +298,7 @@ def _finish(game, move, outcome):
         contest = _plan_block(game, launch, v, release, f)
     game.event("gather", actor, begin)
     game.advance(takeoff, plant, "shoot")
-    game.carry(begin, .39, .08, .73)
+    game.carry(begin, .39, .08, .71)
     game.advance(release, goal, "shoot")
     level = {"hook": 1.09, "floater": 1.083, "dunk": 1.123}.get(kind, 1.04)
     reach = .52 if move in ("finger_roll", "reverse_layup") else .35
