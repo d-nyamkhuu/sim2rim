@@ -47,6 +47,9 @@ class Steps:
     reversal: np.ndarray
     free: np.ndarray
     slide: np.ndarray
+    settle: np.ndarray
+    delay: int
+    split: np.ndarray
 
 
 def relocate(root, forward, left, hands, jump, defender, ball):
@@ -237,14 +240,14 @@ def _stepback(feet, root, forward, jump, hand, height, pivot, anchors):
     return True
 
 
-def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws, anchors, slide):
+def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws, anchors, slide, split):
     h = rig.height
     sign = 1 - 2*i
     # A modest toe-out and yaw towards travel for cutting and shuffling.
     travel = unit(velocity, forward)
     approach = (velocity*forward).sum(axis=-1)
     heading = unit(forward + sign*.105*left + .34*drive[:, None]*travel)
-    placement = root + sign*h*width[:, None]*left
+    placement = root + sign*h*(width[:, None]*left + .037*split[:, None]*forward)
     base = placement.copy()
     # Interpolate unwrapped angles. Blending vectors near a half turn
     # passes through zero and can spin the shoe almost 180° in one tick.
@@ -638,7 +641,20 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     arcs = tuple(flights(runs(jump > 0), speed, shots, side))
     scheduled, cycle, drive, load, freq = _schedule(speed, turn_rate, sliding(cadence_across), jump, phase,
                                                    cadence, rig.height, arcs, slide)
+    # Delay perception by a player-specific fraction of a step. A
+    # high pass or shot takes the player out of a deep ready position.
+    delay = round((.065+.108*(phase%1.))*HZ)
+    settle = np.zeros(len(root))
+    if free.any() and ball is not None:
+        seen = ball[np.maximum(0, np.arange(len(root))-delay)]
+        height = smooth((seen[:, 2]-.78*rig.height)/(.60*rig.height))
+        settle = blur(1.-height, 72)
+    # Plant a staggered base while waiting on the wing. The player's
+    # natural leading leg comes from their stride phase. Widen the
+    # stance at footfall, never by dragging a planted foot.
+    split = free*(1.-defender)*(1.-slide)*np.cos(2*np.pi*phase)*blur(smooth((1.7-speed)/1.3), 40)
     width = .087 + .078*defender - (.023+.04*defender)*drive
+    width += .038*abs(split)
     # Step length is speed divided by twice the cycle frequency. Leave
     # space between the ankles even when the nearer foot leads the stride.
     travel = across / np.maximum(freq, .5)
@@ -661,8 +677,8 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
         for tick, hand in throws:
             plant_throw(feet, root, jump, rig.height, tick, hand)
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
-                   velocity, drive, arcs, width, throws, anchors[i], slide) for i in (0, 1)]
+                   velocity, drive, arcs, width, throws, anchors[i], slide, split) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
     _separate(tracks, feet, left, rig.height, ball, root)
     return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots),
-                 retreat, reversal, free, slide)
+                 retreat, reversal, free, slide, settle, delay, split)

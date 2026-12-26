@@ -65,9 +65,32 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
     # Counter inertial braking without double-counting the forward
     # acceleration term below. Ease out deep flexion over a hard plant.
     lean += (.17 + .02*handling)*plant + .315*gait.reversal
+    side = .031*sway + .033*weight - .085*carry*low
+    if gait.free.any():
+        # See play over the shoulder while the hips open toward travel.
+        # Let the player load one side in a hold and fold forward into
+        # a cut. A defender already has a more pronounced base hinge.
+        seen = focus[np.maximum(0, np.arange(len(p))-gait.delay)]
+        ray = seen-pelvis
+        lateral = (ray*left).sum(1)
+        look = lateral/np.maximum(1., norm(ray[:, :2]))
+        facing = smooth(((unit(ray)*f).sum(1)+.95)/.8)
+        glance = blur(look*facing, 60)
+        rest = (1.-gait.drive)*(1.-defender)
+        yaw += gait.free*(.34*glance + .14*rest*sway)
+        lean += gait.free*((.089+.102*gait.settle)*(1.-.8*defender)
+                           + .06*rest*sway + .055*weight**2)
+        side += gait.free*(.066*rest*sway+.039*weight)
+        # The loaded hip leads the shoulder as a wing settles on the
+        # outside leg to see both the passer and the basket.
+        side += .056*gait.split
+        yaw += .18*gait.split
+        lean += .057*abs(gait.split)
+        # Keep a running player's line of sight nearer the next step.
+        # Players who are set can follow more of the arc with their head.
+        focus = focus+gait.free[:, None]*(seen-focus)
     excess = np.maximum(0., lean-.51)
     lean += .19*np.tanh(excess/.19)-excess
-    side = .031*sway + .033*weight - .085*carry*low
     # Return to a slight oblique stance as the ball clears the set point.
     # The shooting shoulder comes forward and up, then unwinds on landing.
     ticks = np.arange(len(p))
@@ -121,6 +144,11 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
     angle = np.arctan2(lateral, along)
     yaw = np.clip(angle, -1.1, 1.1)*smooth((np.pi-abs(angle))/.9)
     pitch = np.clip(np.arctan2(view[:, 2], np.hypot(lateral, along)), -.62, .54)
+    # Follow a high ball partly with the eyes. Vary the head response
+    # with stance and travel instead of locking the whole team at the limit.
+    run = smooth((speed-.8)/2.9)
+    pitch *= 1.-gait.free*(.22+.35*run+.13*(1.-defender))
+    yaw *= 1.-gait.free*.32*run
     # Filter angles, not distances. One distant rim sample must not pull
     # attention faster than a nearby ball. The window bounds a complete
     # 2.2 radian neck turn to <450 degrees per second at 120 Hz.
@@ -177,11 +205,28 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
         # Commit to a side at the plant. A ball passing over the midline
         # should not switch the reaching arm halfway through a jump.
         lead_left = np.zeros(len(p), bool)
-        attack = closeout * threat
+        # A turning defender should not start a second closeout when
+        # an already released shot crosses the midline far overhead.
+        reachable = smooth((1.12-relative[:, 2]/rig.height)/.5)
+        attack = closeout * threat * reachable
         for a, b in runs(np.maximum(contest, attack) > .01):
             # Near the midline, prefer the dominant hand.
             lead_left[a:b] = relative[a] @ left[a] >= .045*rig.height*side
     h = rig.height
+    if gait.free.any():
+        # Match the pendulum to travel, preserving one shoulder for the
+        # ball during a slide. In a hold, let the wrists hang close to the
+        # thighs until a pass approaches from that side.
+        along = blur((gait.velocity*f).sum(1), 45)
+        across = blur((gait.velocity*left).sum(1), 45)
+        run = smooth((abs(along)-.65)/2.)
+        shoulders = unit(p[:, J["l_shoulder"]]-p[:, J["r_shoulder"]])
+        chest = np.cross(shoulders, UP)
+        observed = ball[np.maximum(0, np.arange(len(p))-gait.delay)]
+        ray = observed-p[:, J["chest"]]
+        passing = smooth((5.-norm(ray[:, :2]))/3.)*smooth(((ray*f).sum(1)-.7)/1.4)
+        passing = blur(passing, 68)*gait.settle
+        side_ball = blur(np.clip((ray*left).sum(1)/1.4, -1., 1.), 60)
     for i, prefix in enumerate(("l_", "r_")):
         sign = 1-2*i
         outward = sign*left
@@ -193,6 +238,7 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
         weight = control[:, 1-i]*(1-control[:, i])*shield
         protect = (.175+.044*swing[:, None])*f + .072*outward - .09*UP
         free += weight[:, None]*(protect-free)
+        mix = gait.free
         if defender.any():
             # The ball-side hand follows the gathering dribble. Keep the
             # far hand wider to deny the passing lane. Recover both arms
@@ -236,4 +282,19 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
                 free += hold[:, None]*(.34*high-free)
                 arc = 4.*recovery*(1.-recovery)
                 free += arc[:, None]*(.155*f+.042*outward)
+                # A grounded closeout takes priority over the running arms.
+                mix = gait.free*(1.-recovery)
+        if gait.free.any():
+            # Open the near palm toward the passing lane. Carry the
+            # trailing hand lower, then drive it forward on the next step.
+            lead = .5+.5*sign*np.tanh(across)
+            show = (.58+.42*sign*side_ball)*passing
+            idle_lift = .09*show + .045*defender + gait.slide*(.035+.07*lead)
+            width = .028 + .04*defender + gait.slide*(.026+.073*lead)
+            stride = swing*np.tanh(along)
+            reach = .058 + .082*show + .03*gait.settle + .045*stride
+            idle = reach[:, None]*chest + width[:, None]*outward - (.342-idle_lift[:, None])*UP
+            pump = (.112+.144*stride[:, None])*f + .03*outward - (.196-.088*stride[:, None])*UP
+            target = idle + run[:, None]*(pump-idle)
+            free += mix[:, None]*(target-free)
         yield prefix, outward, swing, shoulder + h*free

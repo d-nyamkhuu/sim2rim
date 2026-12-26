@@ -16,6 +16,57 @@ def inputs(speed=0.):
 
 
 class UpperBody(unittest.TestCase):
+    def test_stationary_wing_opens_to_play_and_relaxes_as_the_shot_rises(self):
+        xy, f, ball, hands = inputs()
+        t = np.arange(len(xy))
+        ball[:] = [2.6, 1.55, 1.4]
+        ball[:, 2] += 3.1*np.clip((t-84)/36, 0., 1.)
+        views = []
+        for phase in (.04, .94):
+            body = solve(1.94, xy, f, ball, hands, phase=phase, off_ball=True)
+            p = body.joints
+            self.assertTrue(body.feet.all())
+            np.testing.assert_allclose(np.ptp(p[:, J["l_toe"]], axis=0), 0., atol=1.e-12)
+            palms = p[:, [J["l_hand"], J["r_hand"]]]-p[:, [J["l_shoulder"], J["r_shoulder"]]]
+            self.assertGreater(palms[50, 0, 2]-palms[50, 1, 2], .075)
+            self.assertLess(palms[176, 0, 2], palms[50, 0, 2]-.07)
+            self.assertGreater(p[176, J["pelvis"], 2], p[50, J["pelvis"], 2]+.015)
+            self.assertLess(norm(np.diff(palms, axis=0)).max()*HZ, 3.)
+            view = p[:, J["nose"]]-p[:, J["head"]]
+            self.assertGreater(view[160, 2], .025)
+            self.assertLess(view[160, 2], .05)
+            views.append(view)
+        self.assertGreater(views[0][112, 2], views[1][112, 2]+.004)
+
+    def test_hips_open_into_a_cut_while_shoulders_and_head_track_the_pass(self):
+        xy, f, ball, hands = inputs()
+        xy[:, 1] = 3.*np.arange(len(xy))/HZ
+        ball[:, :2] = xy+[5., 0.]
+        p = solve(1.94, xy, f, ball, hands, off_ball=True).joints
+        hip = p[:, J["r_hip"]]-p[:, J["l_hip"]]
+        shoulders = p[:, J["r_shoulder"]]-p[:, J["l_shoulder"]]
+        nose = p[:, J["nose"]]-p[:, J["head"]]
+        def heading(v):
+            return np.arctan2(v[:, 0], -v[:, 1])
+        self.assertGreater((heading(hip)-heading(shoulders)).mean(), .18)
+        self.assertGreater((heading(shoulders)-np.arctan2(nose[:, 1], nose[:, 0])).mean(), .24)
+        hand = p[:, J["r_hand"]]-p[:, J["r_shoulder"]]
+        self.assertGreater(np.ptp(hand[:, 1]), .48)
+
+    def test_free_frames_do_not_change_either_closeout_arm(self):
+        xy, f, ball, hands = inputs()
+        t = np.arange(len(ball))
+        ball[:, 0] = 1.14 + 4.*np.clip((t-150)/45, 0., 1.)
+        ball[:, 2] += 1.38*np.clip((t-36)/48, 0., 1.)
+        for sign in (-1., 1.):
+            ball[:, 1] = sign*.52
+            args = (1.94, xy, f, ball, hands)
+            close = solve(*args, defender=True).joints
+            free = solve(*args, defender=True, off_ball=True).joints
+            palms = [J["l_hand"], J["r_hand"]]
+            np.testing.assert_allclose(free[20:119, palms], close[20:119, palms], atol=1.e-8)
+            self.assertGreater(norm(free[-1, palms]-close[-1, palms]).max(), .08)
+
     def test_loading_and_extension_mirror_with_shooting_side(self):
         h = 1.94
         xy, f, ball, hands = inputs()

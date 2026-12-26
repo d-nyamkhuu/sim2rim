@@ -58,6 +58,10 @@ def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots=())
     # Absorb the slide over a bent support leg. A small lateral step
     # should not pop the hips upward as the feet draw together.
     depth += gait.slide*(.036-.014*defender-.008*bob)
+    # A stationary wing can sit into a catch or stand taller to watch a
+    # shot. Keep the existing press stance for a defender on the ball.
+    depth += gait.free*(1.-defender)*(.011+.012*gait.settle)*(1.-.7*ready)
+    depth += .023*abs(gait.split)
     pelvis = root.copy()
     pelvis[:, 2] = elevation(rig, jump, depth, gait, shots)
     offset = .053*h*left[:, None]*np.array([1., -1.])[None, :, None]
