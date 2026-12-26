@@ -52,7 +52,7 @@ class ClearanceTests(unittest.TestCase):
                 self.assertEqual(r.owner[stop], launch["target"])
                 expected = ballistic(r.ball[start], launch["velocity"], np.arange(stop-start+1))
                 np.testing.assert_allclose(r.ball[start:stop+1], expected, atol=1e-6)
-                self.check_window(r, start, stop)
+                self.check_window(r, start-19, stop)
 
     def test_tips_and_dead_ball_returns(self):
         for name, seed in (("jump_ball", 1), ("tipoff", 2), ("goaltending", 2),

@@ -356,6 +356,14 @@ class Game:
         probe.move(end, actor, origin, "pass", target=target)
         release, v, trace, steal = self._pass_path(target, send, end, bounce, skip, contested)
         self.carry(start, *release)
+        if release[2] > .9 and self.hands[start, actor].sum() == 1:
+            # Draw the ball toward the chest during the lift from a
+            # wide dribble, then extend again into the overhead throw.
+            lift = min(19, send-start)
+            ticks = np.arange(start+1, start+lift)
+            toward = self.floor.xy[ticks, actor] - self.ball[ticks, :2]
+            weight = np.sin(np.pi*(ticks-start)/lift)**2
+            self.ball[ticks, :2] += .12*weight[:, None]*toward
         if steal:
             end = steal[1]
         self.advance(end, origin, "pass", paused=inbound, target=target)
