@@ -149,8 +149,8 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
         lead_left = np.zeros(len(p), bool)
         attack = closeout * threat
         for a, b in runs(np.maximum(contest, attack) > .01):
-            # Within shoulder width, prefer the dominant hand.
-            lead_left[a:b] = relative[a] @ left[a] >= .10*rig.height*side
+            # Near the midline, prefer the dominant hand.
+            lead_left[a:b] = relative[a] @ left[a] >= .045*rig.height*side
     h = rig.height
     for i, prefix in enumerate(("l_", "r_")):
         sign = 1-2*i
@@ -183,7 +183,7 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
             # defender should not rotate either arm through its socket.
             aim = unit(seen-shoulder)
             front = np.maximum(0., (aim*f).sum(axis=1, keepdims=True))
-            high = unit(.88*UP + (.19+.58*front)*f + .25*outward + .09*aim)
+            high = unit(.88*UP + (.19+.38*front)*f + .105*outward + .29*aim)
             lead = lead_left if i == 0 else ~lead_left
             rise = attack*np.where(lead, 1., .08)
             guard += rise[:, None]*(.319*high-guard)
