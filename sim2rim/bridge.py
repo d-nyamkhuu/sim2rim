@@ -275,6 +275,8 @@ def _events(replay, native, times=None):
         detail = attrs.get("kind")
         if detail in kinds:
             attrs.update(kind=kinds[detail], native_kind=detail)
+        if raw == "whistle" and detail == "tov_charge":
+            attrs["kind"] = "offensive_foul"
         if raw == "whistle" and detail in ("timeout", "period_end", "game_end"):
             phase = detail
         if raw in ("timeout", "break", "period_end", "game_end"):
@@ -377,6 +379,24 @@ def _events(replay, native, times=None):
             result.append(dict(row, type="drive", attrs={"kind": "pump_fake"}))
         result.append(row)
     return _annotate(replay, result)
+
+
+def _sampled_events(replay, sampled, *, keep_trailing):
+    """Annotate through the last visible tick, preserving unseen events separately."""
+    times = sampled["time"]
+    stop = int(np.floor(times[-1] * HZ + 1e-9)) + 1
+    if stop >= len(replay):
+        return _events(replay, sampled["events"], times)
+    visible = replace(
+        replay,
+        **{key: getattr(replay, key)[:stop] for key in ("joints", "ball", "owner", "feet", "hands")},
+        events=[e for e in replay.events if e["tick"] < stop],
+        meta=dict(replay.meta, cuts=[c for c in replay.meta["cuts"] if c < stop]),
+    )
+    events = _events(visible, [e for e in sampled["events"] if e["tick"] < stop], times)
+    if keep_trailing and (len(visible.events) < len(replay.events) or visible.meta["cuts"] != replay.meta["cuts"]):
+        events.extend(e for e in _events(replay, sampled["events"], times) if e["tick"] >= stop)
+    return events
 
 
 def _velocity(points, cuts):
@@ -682,6 +702,7 @@ def _frames(replay, sampled, events):
                 "hand_contact": sampled["hands"][i],
                 "pass_target": target,
                 "held_footwork": (tracker.start, tracker.pivot, tracker.steps),
+                "held_two_foot": bool(tracker.two_foot),
                 "contest_targets": [None] * n,
                 "guarding_pid": guard,
                 "ball_pos": sampled["ball"][i],
@@ -760,9 +781,8 @@ def _record(options, required, cache_dir, fps):
                 continue
             record = {"seed": trial}
             attempts.append(record)
-            events = _events(replay, replay.events)
-            last_visible = replay.sample(fps)["time"][-1]
-            if matching_event((e for e in events if e["t"] <= last_visible + 1e-9), selector):
+            events = _sampled_events(replay, replay.sample(fps), keep_trailing=False)
+            if matching_event(events, selector):
                 break
             record["rejected"] = f"Missing {required}"
         else:
@@ -930,10 +950,9 @@ def simulate(
     def publish(recording):
         result = sample(recording, fps, board_shape, required_event=required_event)
         _roster(result, teams, n_refs)
-        if cache_dir is None and not os.environ.get("SIM2RIM_CACHE_DIR"):
-            from .sim.game import Game
+        from .sim.game import Game
 
-            result["game"] = Game(result)
+        result["game"] = Game(result)
         return result
 
     baseline = None
@@ -984,7 +1003,7 @@ def _roster(result, teams, n_refs):
         ):
             frame[key] = frame[key][:count]
         if frame["ball_holder"] >= count:
-            frame.update(ball_holder=-1, ball_state="dead", held_footwork=(-1, -1, 0))
+            frame.update(ball_holder=-1, ball_state="dead", held_footwork=(-1, -1, 0), held_two_foot=False)
     for event in result["events"]:
         for key in ("player", "other"):
             if event[key] is not None and event[key] >= count:
@@ -1005,7 +1024,7 @@ def sample(replay, fps, board_shape=None, *, required_event=None):
         meta["start"], meta["defense"]
     )
     sampled = replay.sample(fps)
-    events = _events(replay, sampled["events"], sampled["time"])
+    events = _sampled_events(replay, sampled, keep_trailing=True)
     for e in events:
         e["observed"] = bool(e["t"] <= sampled["time"][e["frame"]] + 1e-9)
     frames = _frames(replay, sampled, events)

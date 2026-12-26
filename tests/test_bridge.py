@@ -350,3 +350,15 @@ class ProductionBridge(unittest.TestCase):
             if selector.startswith("shot_start"):
                 catch = next(e for e in result["events"] if e["type"] == "catch")
                 self.assertEqual(result["selection"]["tick"], catch["tick"])
+
+    def test_cached_inspection_keeps_provisional_pivot_and_hides_future_catch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(2):
+                game = simulate(.5, 24, 1, start="dho", cache_dir=tmp)["game"]
+                self.assertEqual(game.footwork.contact, (True, True))
+                self.assertTrue(game.footwork.two_foot)
+            result = simulate(.8, 60, 1, start="dho", cache_dir=tmp)
+        self.assertFalse(next(e for e in result["events"] if e["type"] == "catch")["observed"])
+        self.assertNotIn("catch", [e.type for e in result["game"].events])
+        delivery = next(e for e in result["game"].events if e.type == "pass")
+        self.assertNotIn("intended_outcome", delivery.attrs)

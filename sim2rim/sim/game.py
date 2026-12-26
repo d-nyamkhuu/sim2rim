@@ -90,6 +90,9 @@ class Game:
         self.phys = SimpleNamespace(c=self.c, r=self.c.ball_radius, wall_x=wall_x, wall_y=wall_y)
         self.ball = Ball(frame, self.phys)
         self.footwork = GatherTracker(self.ball.holder if self.ball.state == Ball.HELD else None, *frame["held_footwork"])
+        if self.footwork.holder is not None:
+            self.footwork.contact = tuple(frame["foot_contact"][self.footwork.holder])
+            self.footwork.two_foot = frame["held_two_foot"]
         self.events = [
             Event(
                 e["t"],
