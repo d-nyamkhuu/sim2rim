@@ -90,12 +90,8 @@ class SeatingTests(unittest.TestCase):
                 self.assertTrue(all(np.mean(taken[rows == i]) > 0.2 for i in np.unique(rows)))
         self.assertEqual(len(occupancy(s[:0], rows[:0], 0.8, np.random.default_rng(13))), 0)
 
-    @unittest.skipUnless(find_spec("bpy"), "requires Blender")
-    def test_tier_mesh_and_courtside_chairs(self):
+    def _collection(self):
         import bpy
-
-        from sim2rim.render.arena import _chairs, build_tier
-        from sim2rim.render.bl_dsl import get_verts, is_occluder_excluded
 
         col = bpy.data.collections.new("stand_test")
         self.addCleanup(bpy.data.collections.remove, col)
@@ -107,6 +103,33 @@ class SeatingTests(unittest.TestCase):
                 bpy.data.meshes.remove(mesh)
 
         self.addCleanup(clean)
+        return col
+
+    @unittest.skipUnless(find_spec("bpy"), "requires Blender")
+    def test_camera_gate_opens_mesh_posts_rails_and_curb(self):
+        from sim2rim.render.arena import _outdoor_fence
+        from sim2rim.render.bl_dsl import get_verts
+
+        col = self._collection()
+        _outdoor_fence(col, L, W, RIG, None, None)
+        for name in ("fence_right", "fence_rails", "fence_posts", "fence_curb"):
+            mesh = col.objects[name].data
+            verts = get_verts(mesh)
+            faces = np.array([p.vertices[:] for p in mesh.polygons])
+            end = verts[faces]
+            end = end[end[:, :, 0].min(axis=1) > L + 3.9]
+            self.assertGreater(len(end), 0)
+            # The low camera is just beyond the fence. No face may bridge
+            # the opening, even with both ends outside the gateway.
+            self.assertFalse(np.any((end[:, :, 1].min(axis=1) <= RIG[1, 1]) & (end[:, :, 1].max(axis=1) >= RIG[1, 1])))
+        self.assertGreater(len(col.objects["fence_left"].data.polygons), 100)
+
+    @unittest.skipUnless(find_spec("bpy"), "requires Blender")
+    def test_tier_mesh_and_courtside_chairs(self):
+        from sim2rim.render.arena import _chairs, build_tier
+        from sim2rim.render.bl_dsl import get_verts, is_occluder_excluded
+
+        col = self._collection()
         build_tier(lower("near"), col, None, None)
         self.assertTrue(all(is_occluder_excluded(ob) for ob in col.objects))
         self.assertTrue(any(ob.name.startswith("stair_edges") for ob in col.objects))

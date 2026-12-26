@@ -394,50 +394,48 @@ def build_gym(ctx, col) -> None:
     ctx.log("gym: spectators", n_crowd, "fill", round(fill, 2))
 
 
+def _outdoor_fence(col, L, W, cp, m_fence, m_curb):
+    Lw, Ww = L + 4, W + 4
+    # Trim every part of the spectator backdrop at the same physical gate.
+    # In particular a baseline camera can sit just beyond the chain link.
+    posts, rails, curbs = [], [], []
+    for name in outdoor_fence_sides(cp, W):
+        sight = Sightlines(name, L, W, cp)
+        half = Lw if name in ("far", "near") else Ww
+        verts, faces = [], []
+        for a, b in sight.spans(half, 3.91, 3.71):
+            length = b - a
+            if length < 0.45:
+                continue
+            for slope in (-1, 1):
+                for intercept in np.arange(a - 3.6, b + 3.6, 0.11):
+                    z0, z1 = sorted(((a - intercept) / slope, (b - intercept) / slope))
+                    bot, top = max(0.0, z0), min(3.6, z1)
+                    if bot < top:
+                        first = len(verts)
+                        for z, off in ((bot, -0.002), (bot, 0.002), (top, 0.002), (top, -0.002)):
+                            verts.append(sight.P(intercept + slope * z + off, 4.0, z))
+                        faces.append(tuple(range(first, first + 4)))
+            anchors = np.linspace(a, b, math.ceil(length / 3.0) + 1)
+            posts.extend(sight.P(anchors, 4.0, 1.84))
+            for z in (0.04, 1.82, 3.62):
+                rails.append((sight.P((a + b) / 2, 4.0, z), abs(sight.u) * length + abs(sight.v) * 0.05 + _Z * 0.05))
+            curbs.append((sight.P((a + b) / 2, 4.0, 0.03), abs(sight.u) * length + abs(sight.v) * 0.18 + _Z * 0.08))
+        if verts:
+            mesh_object(f"fence_{name}", verts, faces, None, m_fence, col, smooth=False)
+    if posts:
+        posts = np.unique(posts, axis=0)
+        boxes_mesh("fence_posts", posts, np.tile([0.07, 0.07, 3.74], (len(posts), 1)), m_fence, col)
+        boxes_mesh("fence_rails", *zip(*rails), m_fence, col)
+        boxes_mesh("fence_curb", *zip(*curbs), m_curb, col)
+
+
 def build_outdoor(ctx, col) -> None:
     c, cfg, cp = ctx.court, ctx.cfg, ctx.rig_positions
     L, W, rng = c.half_length, c.half_width, np.random.default_rng(cfg.get("seed", 0) * 7919 + 29)
     m_fence = material("fence", color=(0.35, 0.37, 0.38), rough=0.4, metal=0.7)
     Lw, Ww = L + 4, W + 4
-    fence_sides = set(outdoor_fence_sides(cp, W))
-    fence_specs = [
-        ("far", 2 * Lw, (-Lw, Ww, 0), (1, 0, 0)),
-        ("near", 2 * Lw, (-Lw, -Ww, 0), (1, 0, 0)),
-        ("left", 2 * Ww, (-Lw, -Ww, 0), (0, 1, 0)),
-        ("right", 2 * Ww, (Lw, -Ww, 0), (0, 1, 0)),
-    ]
-    for name, length, origin, axis in fence_specs:
-        if name not in fence_sides:
-            continue
-        verts, faces, o_a, a_a, h = [], [], np.array(origin, float), np.array(axis, float), 3.6
-        for slope in (-1, 1):
-            for ic in np.arange(-h, length + h, 0.11):
-                z0, z1 = sorted((-ic / slope, (length - ic) / slope))
-                bot, top = max(0.0, z0), min(h, z1)
-                if bot < top:
-                    first = len(verts)
-                    verts.extend(o_a + a_a * (ic + slope * z + off) + [0, 0, z] for z, off in ((bot, -0.002), (bot, 0.002), (top, 0.002), (top, -0.002)))
-                    faces.append(tuple(range(first, first + 4)))
-        mesh_object(f"fence_{name}", verts, faces, None, m_fence, col, smooth=False)
-
-    px, py = np.arange(-Lw, Lw + 0.1, 3.0), np.arange(-Ww, Ww + 0.1, 3.0)
-    posts = (([(x, Ww, 1.84) for x in px] if "far" in fence_sides else [])
-             + ([(x, -Ww, 1.84) for x in px] if "near" in fence_sides else [])
-             + ([( -Lw, y, 1.84) for y in py] if "left" in fence_sides else [])
-             + ([(Lw, y, 1.84) for y in py] if "right" in fence_sides else []))
-    boxes_mesh("fence_posts", posts, np.tile([0.07, 0.07, 3.74], (len(posts), 1)), m_fence, col)
-    rail_defs = [
-        ("far", (0, Ww), (2 * Lw, 0.05, 0.05), (2 * Lw + 0.2, 0.18, 0.08)),
-        ("near", (0, -Ww), (2 * Lw, 0.05, 0.05), (2 * Lw + 0.2, 0.18, 0.08)),
-        ("left", (-Lw, 0), (0.05, 2 * Ww, 0.05), (0.18, 2 * Ww + 0.2, 0.08)),
-        ("right", (Lw, 0), (0.05, 2 * Ww, 0.05), (0.18, 2 * Ww + 0.2, 0.08)),
-    ]
-    active_rails = [r for r in rail_defs if r[0] in fence_sides]
-    boxes_mesh("fence_rails", [(xy[0], xy[1], rz) for rz in (0.04, 1.82, 3.62) for _, xy, _, _ in active_rails],
-               [sz for _ in range(3) for _, _, sz, _ in active_rails], m_fence, col)
-    boxes_mesh("fence_curb", [(xy[0], xy[1], 0.03) for _, xy, _, _ in active_rails],
-               [csz for _, _, _, csz in active_rails],
-               material("curb", color=(0.24, 0.24, 0.25), rough=0.85), col)
+    _outdoor_fence(col, L, W, cp, m_fence, material("curb", color=(0.24, 0.24, 0.25), rough=0.85))
     add_box("grass", (240, 240, 0.01), (0, 0, -0.009), material("grass", color=(0.12, 0.22, 0.06), rough=0.9), col)
 
     m_bench, protos = material("park_bench", color=(0.25, 0.16, 0.08), rough=0.6), load_protos(ctx.root, crowd_material([]))
