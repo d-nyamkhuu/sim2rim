@@ -226,3 +226,11 @@ class Officiating(unittest.TestCase):
                 p = frame["joints"][actor]
                 for side in ("l", "r"):
                     self.assertLess(np.linalg.norm(p[J[side + "_hand"]] - p[J[side + "_knee"]]), 0.15)
+
+    def test_action_and_offensive_foul_selection(self):
+        for request in ("action:hands_on_knees", "action:charge_fall", "turnover:offensive_foul"):
+            r = simulate(seed=15, duration=3.0, fps=24, required_event=request, max_event_attempts=1)
+            e = matching_event(r["events"], event_selector(request))
+            self.assertTrue(e["observed"])
+            if request.startswith("action:"):
+                self.assertEqual(r["frames"][e["frame"]]["action"][e["player"]], e["attrs"]["kind"])
