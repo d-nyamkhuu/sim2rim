@@ -234,3 +234,16 @@ class Officiating(unittest.TestCase):
             self.assertTrue(e["observed"])
             if request.startswith("action:"):
                 self.assertEqual(r["frames"][e["frame"]]["action"][e["player"]], e["attrs"]["kind"])
+
+    def test_official_signals_stay_on_the_exported_crew(self):
+        from rim.rules import simulate as native
+
+        for name in ("ref_three", "ref_count", "ref_charge"):
+            r = native(seed=15, require_event="referee_signal:" + name, duration=3., n_refs=1)
+            signal = next(e for e in r.events if e.get("kind") == name)
+            self.assertEqual(signal["actor"], 10)
+            if name == "ref_charge":
+                whistle = next(e for e in r.events if e["type"] == "whistle")
+                self.assertEqual(whistle["actor"], signal["actor"])
+        r = native(seed=15, start="inbound", duration=3., n_refs=0)
+        self.assertNotIn("referee_signal", [e["type"] for e in r.events])

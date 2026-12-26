@@ -305,6 +305,7 @@ def simulate(
     max_event_attempts=8,
     scenario_share=0.2,
     autonomous=False,
+    n_refs=3,
     **options,
 ):
     """Play a fixed-clock clip, optionally searching for committed event names.
@@ -315,6 +316,8 @@ def simulate(
     """
     from . import game, gestures, moves
 
+    if type(n_refs) is not int or not 0 <= n_refs <= 3:
+        raise ValueError("n_refs must be an integer from zero to three")
     if not 0 <= scenario_share <= 1:
         raise ValueError("scenario_share must be a probability in [0, 1]")
     ordered = _names(outcomes)
@@ -408,7 +411,7 @@ def simulate(
             opening=None if special else opener,
             **{**options, "defense": _defense(trial, options.get("defense"))},
         )
-        gestures.apply(candidate)
+        gestures.apply(candidate, n_refs=n_refs)
         candidate.meta.update(
             start=actual,
             directed_requests=played,

@@ -71,7 +71,7 @@ def _greet(r, event):
     event.update(distance_m=float(gap))
 
 
-def _signal(r, event):
+def _signal(r, event, n_refs):
     when = event["tick"]
     kind = {"score": "ref_three", "inbound": "ref_count"}.get(event["type"], _SIGNALS.get(event.get("kind"), "ref_whistle"))
     rise, duration = 34, 108
@@ -85,10 +85,12 @@ def _signal(r, event):
     if peak >= len(r):
         return
     span = slice(when, min(len(r), when + duration + 1))
-    refs = [i for i in range(10, 13) if not r.hands[span, i].any()]
+    refs = [i for i in range(10, 10 + n_refs) if not r.hands[span, i].any()]
     if not refs:
         return
     ref = min(refs, key=lambda i: np.linalg.norm(r.joints[when, i, J["chest"]] - r.ball[when]))
+    if event["type"] == "whistle":
+        event["actor"] = ref
     pose = r.joints[span, ref]
     dt = np.arange(span.stop - span.start)
     amount = smooth(dt / max(1, rise)) * smooth((duration - dt) / min(37, duration - rise))
@@ -99,7 +101,7 @@ def _signal(r, event):
             goal = pose[:, J[f"{side}_shoulder"]] + 0.68 * UP + sign * 0.10 * left
             _reach(r, ref, span, goal, amount, side)
     elif kind == "ref_count":
-        sweep = 0.22 * np.cos((dt[:, None] - rise) * np.pi / 54.0)
+        sweep = 0.22 * np.cos((dt[:, None] - rise) * np.pi / 60.0)
         goal = pose[:, J["r_shoulder"]] + 0.18 * f - 0.54 * left + sweep * UP
         _reach(r, ref, span, goal, amount)
     elif kind == "ref_travel":
@@ -137,10 +139,10 @@ def _signal(r, event):
     )
 
 
-def apply(r):
+def apply(r, *, n_refs=3):
     for event in list(r.events):
         if event["type"] in ("whistle", "inbound") or (event["type"] == "score" and event["points"] == 3):
-            _signal(r, event)
+            _signal(r, event, n_refs)
         elif event["type"] == "action" and event.get("kind") == "charge_fall":
             from .charge import pose
 
