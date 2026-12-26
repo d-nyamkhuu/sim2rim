@@ -1,0 +1,17 @@
+{
+  "doncic": {
+    "url": "https://www.youtube.com/watch?v=Um7BqBdelcc",
+    "sha256": "734bcc0847d4f961b89ac6d8a5040603df7e63b9f62f4645de92f1223b54b3d6",
+    "fps": 29.97002997002997
+  },
+  "james": {
+    "url": "https://www.youtube.com/watch?v=Rfsj8zHNfls",
+    "sha256": "92d21f905ccd5fc3a94a6c8c82a1a5c66b170fdeacb87f808c16ee2b0c0a2f7b",
+    "fps": 29.97002997002997
+  },
+  "jokic": {
+    "url": "https://www.youtube.com/watch?v=7q6G6RG9IZY",
+    "sha256": "a931ed9b90772ecdfe07c1b10321c6ddfaf574659179cde502012c3e90545aaa",
+    "fps": 59.94005994005994
+  }
+}
