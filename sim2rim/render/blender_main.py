@@ -29,6 +29,7 @@ from sim2rim.render.context import RenderContext, smooth_within_shots
 from sim2rim.render.garments import _shoe_material
 from sim2rim.render.hoop_mesh import keyframe_buzzer, led_perimeter, net_cords, net_shape_offsets, square_bars
 from sim2rim.render.human_rig import _CAP_UNDER, build_human
+from sim2rim.render.jersey_contact import compress_jerseys
 from sim2rim.render.rig_pose import HAND_EVENTS
 from sim2rim.render.passes import (
     auto_exposure, id_alpha_cuts, id_colors, label_frame_range, label_pass_views, render_id_pass,
@@ -687,6 +688,7 @@ def build_people(ctx: RenderContext, col_root) -> list[dict]:
         for ob in objs:
             set_ray_visibility(ob, motion_steps=1)
         out.append(dict(pid=p["pid"], objs=objs, collection=col))
+    compress_jerseys(out, joints, ctx.cuts)
     return out
 
 
