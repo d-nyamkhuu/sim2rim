@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -109,6 +110,49 @@ class OffBallTests(unittest.TestCase):
                     self.assertNotIn("contact_start_tick", label)
                 else:
                     self.assertEqual(label["contact_end_tick"], length-1)
+
+    def test_rejected_pressure_replans_the_pair_before_planting(self):
+        from rim import offball, staging
+        from rim.game import Game
+
+        game = Game("live", 1, 4., 1., "right", "man", "nba", warmup=.6)
+        staging.opening(game, "halfcourt", "miss_jumper")
+        game.end = game.t
+        box = game.floor.boxouts[0]
+        start, end, guard, cutter = box
+        self.assertIn(start, game.floor.braces)
+        span = slice(start, end+1)
+        pair = [guard, cutter]
+        baseline = game.floor.without_pressure([box])
+        original = offball._safe
+
+        def reject_cutter(r, actor, *args):
+            return actor != cutter and original(r, actor, *args)
+
+        with patch.object(offball, "_safe", reject_cutter):
+            result = game.replay()
+        positional = next(e for e in result.events if e.get("kind") == "box_out")
+        self.assertNotIn("paired", positional)
+        self.assertNotIn("contact_start_tick", positional)
+        np.testing.assert_allclose(result.joints[span, pair, J["pelvis"], :2],
+                                   baseline.xy[span, pair], atol=1.e-6)
+        # Replaying without the rejection still sees the original plan.
+        self.assertTrue(any(e.get("paired") for e in game.replay().events))
+
+        # The cutter wins the ball instead of the predicted chaser. Even
+        # a crop ending mid-approach has to respect that commitment.
+        stop = game.floor.pursuit_end[start]
+        game.owner[stop] = cutter
+        game.hands[stop, cutter, 0] = True
+        game.end = stop
+        full = game.replay()
+        game.end = start+90
+        short = game.replay()
+        for recording in (full, short):
+            self.assertFalse(any(e.get("paired") for e in recording.events))
+            gap = recording.joints[span, guard, J["pelvis"]]-recording.joints[span, cutter, J["pelvis"]]
+            self.assertGreater(norm(gap[:, :2]).min(), .70)
+        np.testing.assert_allclose(short.joints[:, pair], full.joints[:len(short), pair], atol=1.e-5)
 
     def test_clap_joins_then_separates_both_palms_twice(self):
         r, e, pose = self.action("clap")

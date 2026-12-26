@@ -1,4 +1,6 @@
 """Coordinated footwork goals and continuous court motion for two lineups."""
+from copy import copy
+
 import numpy as np
 
 from .anatomy import smooth
@@ -92,6 +94,8 @@ class Floor:
         self.half = np.array([court.length, court.width])/2
         self.switches = []
         self.boxouts = []
+        self.braces = {}
+        self.pursuit_end = {}
         self.next_switch_tick = 0
         self.closeout = None
         self.helper = None
@@ -458,6 +462,10 @@ class Floor:
                 or distance(proposal[:, :, None], others[:, None]).min() < .77
                 or np.linalg.norm(np.diff(proposal, axis=0), axis=2).max()*HZ > 6.):
             return
+        # Retain the ordinary route until both players' poses pass the
+        # hand and obstacle checks, including the eventual rebounder.
+        self.braces[start] = (paths, self.defend[span, cutter].copy(),
+                              self.facing[span, guard].copy())
         self.xy[span, pair] = proposal
         # Both players get low. The defender turns one shoulder to find
         # the cutter before squaring up again for the rebound.
@@ -465,6 +473,21 @@ class Floor:
         turn = .48*side*smooth((t-8)/29)*smooth((hit+5-t)/39)
         facing = self.facing[span, guard]
         facing[:] = np.cos(turn[:, None])*facing + np.sin(turn[:, None])*right(facing)
+
+    def without_pressure(self, rejected):
+        """Re-solve failed pairs from their open-floor routes on a private copy."""
+        floor = copy(self)
+        floor.xy = self.xy.copy()
+        floor.facing = self.facing.copy()
+        floor.defend = self.defend.copy()
+        floor.braces = self.braces.copy()
+        for start, end, guard, cutter in rejected:
+            paths, stance, facing = floor.braces.pop(start)
+            span = slice(start, end+1)
+            floor.xy[span, [guard, cutter]] = paths
+            floor.defend[span, cutter] = stance
+            floor.facing[span, guard] = facing
+        return floor
 
     def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1,
              crossing=None, shot_tick=None, flight=None):
@@ -494,6 +517,7 @@ class Floor:
             seal_depth = distance(rim, self.xy[self.t, guard])+.29
             recovery = min(stop-4, release+12)
             self.boxouts.append((engage, recovery, guard, threat))
+            self.pursuit_end[engage] = stop
         watching = None
         if flight is not None:
             watch, brake, stride = self._watch_shot(handler, chase, shot_tick)

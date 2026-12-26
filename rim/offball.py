@@ -53,17 +53,21 @@ def _arm(p, rig, side, destination, amount, *, returning=False, tucked=False):
         p[:, joint] = np.where(u > 0., track, p[:, joint])
 
 
-def _available(r, actor, start, end):
-    a, b = max(0, start-25), min(len(r), end+26)
+def _available(r, actor, start, end, until=None):
+    a, b = max(0, start-25), min(len(r.hands), end+26)
+    if until is not None:
+        b = min(b, until+1)
     if r.hands[a:b, actor].any() or np.any(r.owner[a:b] == actor):
         return False
-    if any(a <= t < b for t in r.meta["cuts"]):
+    if any(a <= t < b for t in r.meta.get("cuts", ())):
         return False
     for event in r.events:
-        marked = event.get("kind") == "box_out" and event.get("target") == actor
+        marked = event.get("paired") and event.get("kind") == "box_out" and event.get("target") == actor
         if event["actor"] != actor and not marked:
             continue
         if event["type"] in ("screen", "contest", "block", "action", "takeoff", "land"):
+            if until is not None and event["tick"] > until:
+                continue
             if event["tick"] <= b and event.get("end_tick", event["tick"])+24 >= a:
                 return False
     return True
@@ -249,10 +253,14 @@ def _rib_gap(p, q, height):
     return np.minimum(distance(p, q), distance(q, p)) - .14*height/1.94
 
 
-def _box(r, start, end, guard, threat, visible):
-    """Brace only if the slide really puts the defender inside the cutter."""
-    end = min(len(r)-1, end)
-    if end-start < 66 or not _available(r, guard, start, end):
+def box_out(r, plan, box, visible):
+    """Apply both poses atomically, using the same pursuit window in every crop."""
+    start, end, guard, threat = box
+    until = plan.floor.pursuit_end[start]
+    pressed = start in plan.floor.braces
+    if end-start < 66 or not _available(plan, guard, start, end, until):
+        return
+    if pressed and not _available(plan, threat, start, end, until):
         return
     span = slice(start, end+1)
     pose = r.joints[span, guard].copy()
@@ -278,8 +286,9 @@ def _box(r, start, end, guard, threat, visible):
     rig = Rig(r.actors[guard]["height"])
     cutter = cutter[:stop]
     rival = Rig(r.actors[threat]["height"])
-    pressed = np.any(gap[:stop] < .49) and _available(r, threat, start, end)
     if pressed:
+        if not np.any(gap[:stop] < .49):
+            return
         _pressure(pose, cutter, rig, rival, t, gap[:stop])
     else:
         hinge(pose, front, .09*weight)
@@ -301,10 +310,11 @@ def _box(r, start, end, guard, threat, visible):
     size = min(visible-start, len(pose))
     inside = int(blocking[:size].sum())
     if size < 66 or inside < 24:
-        return
+        return True
     event = dict(type="action", kind="box_out", actor=guard, tick=start,
                  end_tick=start+size-1, target=threat, inside_ticks=inside)
     if pressed:
+        event["paired"] = True
         # A positional seal alone does not imply body contact. Require
         # sustained apposition with support on both sides of the lane.
         clearance = _rib_gap(pose[:size], cutter[:size], rig.height+rival.height)
@@ -315,6 +325,7 @@ def _box(r, start, end, guard, threat, visible):
             event.update(contact_start_tick=start+int(a), contact_end_tick=start+int(b)-1,
                          contact_model="rib_capsules")
     r.events.append(event)
+    return True
 
 
 def _applaud(r, actor, start, gap, scorer):
@@ -389,13 +400,10 @@ def _react(r, score):
     _commit(r, scorer, start, pose, "celebrate" if both else "fist_pump", score_tick=tick)
 
 
-def apply(r, boxouts=(), visible=None):
+def apply(r, visible=None):
     """Reserve cues in event order, keeping all existing ball contacts."""
     if visible is None:
         visible = len(r)
-    for box in boxouts:
-        if box[0] < visible:
-            _box(r, *box, visible)
     if visible < len(r):
         r.events.sort(key=lambda e: e["tick"])
         r = Replay(r.joints[:visible], r.ball[:visible], r.owner[:visible], r.feet[:visible],

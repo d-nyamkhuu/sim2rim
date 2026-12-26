@@ -815,7 +815,17 @@ class Game:
                     cuts=[i for i in self.meta.get("cuts", []) if i < n])
         record = Replay(joints, candidate.ball[:through], self.owner[:through], feet, self.hands[:through],
                         events, self.actors, meta)
-        return offball.apply(record, floor.boxouts, n)
+        rejected = []
+        for box in floor.boxouts:
+            if box[0] < n and not offball.box_out(record, self, box, n) and box[0] in floor.braces:
+                rejected.append(box)
+        if rejected:
+            # Each retry removes at least one pressure route. Recompute
+            # footfalls and neighboring players' arm clearance too.
+            fallback = copy(self)
+            fallback.floor = floor.without_pressure(rejected)
+            return fallback.replay()
+        return offball.apply(record, n)
 
     def _pose(self, context, events, joints, feet):
         n, floor = len(joints), self.floor
