@@ -214,7 +214,10 @@ def _withdraw(p, q, rig):
     t = np.arange(len(q))
     elbows = p[:, [J["l_elbow"], J["r_elbow"]]]
     torso = p[:, [J["l_hip"], J["r_hip"], J["pelvis"], J["spine"]]]
-    swing = smooth(1.-abs(t[:, None]-t)/28)
+    distance = abs(t[:, None]-t)
+    swing = smooth(1.-distance/28)
+    across, _ = _frame(q)
+    unwind = np.zeros(len(t))
     lane = unit(p[:, J["pelvis"]]-q[:, J["pelvis"]])
     cross = np.cross(UP, lane)
     for side, sign in (("l", 1), ("r", -1)):
@@ -237,21 +240,37 @@ def _withdraw(p, q, rig):
         down = .8*UP + 1.25*lane
         back = .9*lane - 1.1*sign*cross
         draw = lift[:, None]*down + pull[:, None]*back
+        # Turning side-on traps the forearm between the two torsos.
+        # Start the drop before the hip passes the guard so the elbow
+        # can stay low instead of swivelling behind the shoulder.
+        turn = sign*(across*lane).sum(1)
+        trapped = smooth((turn-.64)/.27)*smooth(pull/.09)
+        sweep = (trapped*smooth(1.-distance/56)).max(1)
+        drop = np.maximum(0., .26*rig.height-shoulder[:, 2]+palm[:, 2]-draw[:, 2])
+        draw += (drop*sweep)[:, None]*UP
+        unwind = np.maximum(unwind, smooth((turn-.38)/.18)*sweep)
         # A smoothstep peaks at 1.5 times its average speed. Allow
         # 8 m/s for unwinding the correction on top of the moving pose.
         release = max(4., 1.5*HZ*norm(draw[-1])/8.)
         taper = smooth(t/12)*smooth((t[-1]-t)/release)
         target = palm - taper[:, None]*draw
-        # Preserve the elbow's bend plane as the wrist changes direction.
+        # Keep the original bend plane, easing the elbow down with the hand.
         pole = q[:, J[side+"_elbow"]]-shoulder
         axis = unit(palm-shoulder)
         pole -= axis*(axis*pole).sum(1, keepdims=True)
+        if sweep.any():
+            pole = unit(pole) - .65*(sweep*taper)[:, None]*UP
         bend = (unit(wrist-q[:, J[side+"_elbow"]])*unit(palm-wrist)).sum(1)
         flex = np.degrees(np.arccos(np.clip(bend, -1., 1.)))
         solved = _articulated_arm(shoulder, target, pole, rig.arm, flex)
-        active = (lift+pull)*taper > 0.
+        active = (lift+pull+sweep)*taper > 0.
         for joint, track in zip(("elbow", "wrist", "hand"), solved):
             q[active, J[side+"_"+joint]] = track[active]
+    if unwind.any():
+        # Let the near shoulder come away as the cutter turns past the
+        # guard. Rotate above the planted hips, easing back into the run.
+        angle = -.038*unwind*smooth((t[-1]-t)/32)*smooth(t/32)
+        hinge(q, unit(lane*[1., 1., 0.]), angle)
 
 
 def _rib_gap(p, q, height):

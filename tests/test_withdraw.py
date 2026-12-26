@@ -1,10 +1,12 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from rim.anatomy import Rig, norm
 from rim.offball import _withdraw
-from rim.timeline import J
+from rim.rules import simulate
+from rim.timeline import HZ, J
 
 
 class WithdrawalTests(unittest.TestCase):
@@ -33,3 +35,34 @@ class WithdrawalTests(unittest.TestCase):
                                               np.delete(original, joints[1:], axis=1))
                 lengths = norm(np.diff(arm, axis=1))
                 np.testing.assert_allclose(lengths, np.broadcast_to(rig.arm, lengths.shape), atol=1.e-6)
+
+    def test_elbow_stays_below_the_shoulder_through_a_side_on_exit(self):
+        # Replay both handed versions of a cutter whose arm used to
+        # swivel above the shoulder while clearing the defender's hip.
+        swaps = np.arange(len(J))
+        for name, i in J.items():
+            if name.startswith("l_"):
+                j = J["r_"+name[2:]]
+                swaps[i], swaps[j] = j, i
+
+        def mirror(p):
+            return p[:, swaps]*[1., -1., 1.]
+
+        def withdraw(guard, cutter, rig):
+            reflected = mirror(cutter)
+            original = cutter.copy()
+            _withdraw(guard, cutter, rig)
+            _withdraw(mirror(guard), reflected, rig)
+            np.testing.assert_allclose(cutter, mirror(reflected), atol=1.e-5)
+            np.testing.assert_array_equal(cutter[[0, -1]], original[[0, -1]])
+            np.testing.assert_array_equal(cutter[:, J["l_hip"]:], original[:, J["l_hip"]:])
+
+        with patch("rim.offball._withdraw", side_effect=withdraw):
+            r = simulate("halfcourt", 9, duration=4., warmup=.6, defense="man", max_event_attempts=1)
+        e = next(e for e in r.events if e.get("paired"))
+        stop = e["end_tick"] + 1
+        exit_pose = r.joints[e["contact_end_tick"]:stop, e["target"]]
+        self.assertGreater(len(exit_pose), HZ//3)
+        arm = exit_pose[:, [J["r_"+j] for j in ("shoulder", "elbow", "wrist", "hand")]]
+        self.assertLess((arm[:, 1, 2]-arm[:, 0, 2]).max(), -.12)
+        self.assertLess(norm(np.diff(arm, axis=0)).max()*HZ, 11.)
