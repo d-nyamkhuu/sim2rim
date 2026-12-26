@@ -346,8 +346,8 @@ def simulate(
         if start in (None, "random"):
             actual = (
                 "halfcourt"
-                if ordered or weights is not None or autonomous
-                else _random_start(trial, scenario_share)
+                if autonomous
+                else _random_start(trial, 0.0 if ordered or weights is not None else scenario_share)
             )
         played = []
 

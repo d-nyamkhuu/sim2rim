@@ -19,6 +19,7 @@ from .core.cache import stage_key
 from .core.court import get_court
 from .sim.events import EventNotFound, event_selector, matching_event, preferred_start
 
+_DEFAULT_START = object()
 START_MODES = rules.STARTS
 OUTCOMES = rules.OUTCOMES
 DEFENSE_SCHEMES = (*DEFENSES, "zone")
@@ -211,6 +212,8 @@ def _annotate(replay, rows):
                 )
             attempt = delivery = None
         elif kind in ("turnover", "rebound", "block"):
+            if kind == "rebound" and "offensive" in attrs:
+                attrs.setdefault("kind", "offensive" if attrs["offensive"] else "defensive")
             delivery = None
         result.append(row)
     return result
@@ -532,10 +535,11 @@ def _dribble_phases(replay):
         elif e["type"] == "receive" and start is not None and p == actor:
             phases[start:t] = np.arange(t - start) / (t - start)
             last, start = t, None
-        elif e["type"] in ("gather", "pass", "turnover", "steal", "possession", "catch"):
+        elif e["type"] in ("gather", "pass", "turnover", "steal", "possession", "catch") and (
+            e["type"] != "turnover" or e.get("kind") != "double_dribble"
+        ):
             # An illegal second dribble still travels from push to return.
-            if e["type"] != "turnover" or e.get("kind") != "double_dribble":
-                start = last = None
+            start = last = None
     return phases
 
 
@@ -739,7 +743,10 @@ def _record(options, required, cache_dir, fps):
         for index in range(budget):
             trial = rules.trial_seed(options["seed"], index)
             try:
-                replay = rules.simulate(**dict(options, seed=trial, max_event_attempts=1))
+                candidate = dict(options, seed=trial, max_event_attempts=1)
+                if index and required == "steal" and options["outcomes"] is None and options["weights"] is None:
+                    candidate["outcomes"] = ["steal_pass" if index % 2 else "steal_dribble"]
+                replay = rules.simulate(**candidate)
             except rules.EventSearchError as error:
                 attempts.extend(error.attempts)
                 continue
@@ -751,18 +758,68 @@ def _record(options, required, cache_dir, fps):
                 break
             record["rejected"] = f"Missing {required}"
         else:
-            error = EventNotFound(
-                f"No observed {required!r} in {budget} attempt(s) from seed {options['seed']}"
-            )
+            error = EventNotFound(f"No observed {required!r} in {budget} attempt(s) from seed {options['seed']}")
             error.attempts = attempts
             raise error
-        replay.meta.update(
-            requested_seed=options["seed"], required_events=[required], event_attempts=attempts
-        )
+        replay.meta.update(requested_seed=options["seed"], required_events=[required], event_attempts=attempts)
     replay.meta.update(stage_keys={"simulation": key})
     if path:
         replay.save(path)
     return replay
+
+
+def _request(required_event):
+    """Propose a play. Only a matching observation satisfies the selector."""
+    start, proposal = rules.preferred_request(required_event)
+    if start == "halfcourt":
+        start = preferred_start(required_event, "halfcourt")
+    start = {
+        "fast_break": "transition",
+        "drive": "transition",
+        "dribble_start": "transition",
+        "dribble_end": "transition",
+        "floor_bounce": "transition",
+        "cut": "horns_split",
+        "practice_basket": "pregame_warmup",
+        "move": "euro_step",
+        "action": "finger_roll",
+        "backboard_hit": "running_bank",
+        "buzzer": "period_end",
+        "gather": "double_dribble",
+        "violation": "double_dribble",
+        "screen:pnr": "pnr",
+    }.get(required_event, start)
+    proposal = {
+        "camera_cut": "tov_bad_pass_oob",
+        "restart": "tov_bad_pass_oob",
+        "recovery": "deflection",
+        "assist": "alley_oop",
+        "rim_hit": "miss_jumper",
+        "missed": "miss_jumper",
+        "made": "make_jumper",
+        "rebound:offensive": "putback",
+        "rebound:defensive": "block",
+        "action:charge_fall": "tov_charge",
+        "putback_attempt": "putback",
+        "award": "foul_shooting",
+        "steal:strip": "steal_dribble",
+        "steal:interception": "steal_pass",
+        "foul:reach_in": "foul_reach",
+        "foul:shooting": "foul_shooting",
+        "violation:travel": "tov_travel",
+        "turnover:bad_pass": "tov_bad_pass_oob",
+    }.get(required_event, proposal)
+    if required_event in OUTCOMES:
+        start = "halfcourt"
+    event, _, kind = required_event.partition(":")
+    if event in ("shot", "shot_start", "made", "missed"):
+        finish = {"jump_shot": "jumper", "layup": "layup", "hook_shot": "hook", "floater": "floater"}.get(kind)
+        if finish:
+            proposal = ("miss_" if event == "missed" else "make_") + finish
+        elif event != "missed":
+            proposal = {"dunk": "dunk", "alley_oop_dunk": "alley_oop"}.get(kind, proposal)
+    # Try natural play before alternating interception and strip on retry.
+    return start, None if required_event == "steal" else proposal
 
 
 def simulate(
@@ -770,7 +827,7 @@ def simulate(
     fps=30.0,
     seed=0,
     court="nba",
-    start=None,
+    start=_DEFAULT_START,
     outcomes=None,
     weights=None,
     defense="man",
@@ -807,55 +864,18 @@ def simulate(
         raise ValueError("Supply two teams")
     if board_shape not in ("rect", "fan"):
         raise ValueError("Expected rect or fan backboard")
-    if start is None and required_event:
-        # Pick an opening with the requested opportunity. Selection still
-        # checks the observed event, including shot kind and point value.
-        start, proposal = rules.preferred_request(required_event)
-        if start == "halfcourt":
-            start = preferred_start(required_event, "halfcourt")
-        start = {
-            "fast_break": "transition",
-            "drive": "transition",
-            "dribble_start": "transition",
-            "dribble_end": "transition",
-            "floor_bounce": "transition",
-            "cut": "horns_split",
-            "practice_basket": "pregame_warmup",
-            "move": "euro_step",
-            "action": "finger_roll",
-            "backboard_hit": "running_bank",
-            "buzzer": "period_end",
-            "gather": "double_dribble",
-            "violation": "double_dribble",
-            "screen:pnr": "pnr",
-        }.get(required_event, start)
-        proposal = {
-            "camera_cut": "tov_bad_pass_oob",
-            "restart": "tov_bad_pass_oob",
-            "recovery": "deflection",
-            "assist": "alley_oop",
-            "rim_hit": "miss_jumper",
-            "missed": "miss_jumper",
-            "made": "make_jumper",
-            "made:jump_shot": "make_jumper",
-            "missed:jump_shot": "miss_jumper",
-            "putback_attempt": "putback",
-            "award": "foul_shooting",
-            "steal:strip": "steal_dribble",
-            "steal:interception": "steal_pass",
-            "foul:reach_in": "foul_reach",
-            "foul:shooting": "foul_shooting",
-            "violation:travel": "tov_travel",
-            "turnover:bad_pass": "tov_bad_pass_oob",
-        }.get(required_event, proposal)
-        if required_event in OUTCOMES:
-            start = "halfcourt"
-        if not outcomes and weights is None and proposal:
+    # An omitted opening follows the single-game API. The pipeline passes
+    # None explicitly to request a seeded choice from the available openings.
+    if start is _DEFAULT_START:
+        start = None if required_event else "halfcourt"
+    if required_event:
+        preferred, proposal = _request(required_event)
+        if start in (None, "random"):
+            start = preferred
+        if outcomes is None and weights is None and proposal and start in (*rules.CORE[:-1], *rules.SETS, "tipoff"):
             outcomes = [proposal]
-    if start is None and autonomous:
+    if start in (None, "random") and autonomous:
         start = "halfcourt"
-    if not outcomes and weights is None and start == "halfcourt" and required_event in OUTCOMES:
-        outcomes = [required_event]
     if required_event == "switch" and defense in (None, "man"):
         defense = "switch"
     options = {

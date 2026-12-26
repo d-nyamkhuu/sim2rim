@@ -215,3 +215,35 @@ class ProductionBridge(unittest.TestCase):
         source.joints[:, 0, 0, 0] = np.interp(np.arange(len(source)), [0, 60, 120], [1.0, 0.0, 2.0])
         result = sample(source, 24)
         self.assertEqual([e["tick"] for e in result["events"] if e["type"] == "drive"], [60])
+
+    def test_requested_event_preserves_opening_and_explicit_plan(self):
+        from sim2rim.sim.events import event_selector, matching_event
+
+        for opening, selector in (
+            ("transition", "dunk"),
+            ("pnr", "alley_oop"),
+            ("halfcourt", "steal"),
+            (None, "shot:layup"),
+            (None, "made:layup"),
+            (None, "shot:hook_shot"),
+            (None, "made:alley_oop_dunk"),
+            (None, "rebound:offensive"),
+            (None, "rebound:defensive"),
+        ):
+            with self.subTest(opening=opening, selector=selector):
+                result = simulate(8, 24, 1, start=opening, required_event=selector, max_event_attempts=3)
+                if opening:
+                    self.assertEqual(result["replay_metadata"]["start"], opening)
+                event = matching_event(result["events"], event_selector(selector))
+                self.assertTrue(event["observed"])
+                self.assertEqual(event["frame"], result["selection"]["frame"])
+        with self.assertRaises(EventNotFound):
+            simulate(3, 24, 1, start="halfcourt", outcomes=["make_three"], required_event="dunk", max_event_attempts=1)
+
+    def test_single_game_and_batch_openings(self):
+        self.assertEqual(simulate(0.2, seed=3)["replay_metadata"]["start"], "halfcourt")
+        self.assertEqual(simulate(0.2, seed=3, start=None)["replay_metadata"]["start"], rules._random_start(3, 0.2))
+        seed = next(i for i in range(50) if rules._random_start(i, 0) == "transition")
+        for params in ({"weights": {"make_three": 0.33}}, {"outcomes": ["dunk"]}):
+            game = simulate(0.2, seed=seed, start=None, scenario_share=1, **params)
+            self.assertEqual(game["replay_metadata"]["start"], "transition")
