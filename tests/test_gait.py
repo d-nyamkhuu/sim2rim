@@ -5,7 +5,7 @@ import numpy as np
 from rim.anatomy import Rig, axes
 from rim.gait import runs, steps
 from rim.body import solve
-from rim.timeline import HZ
+from rim.timeline import HZ, J
 
 
 class Footwork(unittest.TestCase):
@@ -113,3 +113,13 @@ class Footwork(unittest.TestCase):
             for a, b in runs(~foot):
                 if a and b < len(t):
                     self.assertGreaterEqual(b-a, HZ//10)
+
+    def test_lateral_slides_keep_the_trailing_leg_on_its_side(self):
+        t = np.arange(3*HZ)/HZ
+        f = np.tile([1., 0.], (len(t), 1))
+        for speed in (-2.5, -2., -1., 1., 1.5, 2., 2.5):
+            body = solve(1.94, np.column_stack((0*t, t*speed)), f,
+                         np.zeros((len(t), 3)), np.zeros_like(f, bool), defender=True)
+            separation = body.joints[:, J["l_ankle"], 1]-body.joints[:, J["r_ankle"], 1]
+            self.assertGreater(separation.min(), .12)
+            self.assertLess(body.stretch.max(), 1e-10)

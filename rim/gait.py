@@ -38,7 +38,7 @@ class Steps:
     toe: np.ndarray
 
 
-def _schedule(speed, turn_rate, jump, phase, cadence, height, side):
+def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
     # Keep a shorter stance as speed rises. A short double-support walk
     # transitions into running with brief unsupported intervals.
     scale = speed * 1.94/height
@@ -51,10 +51,14 @@ def _schedule(speed, turn_rate, jump, phase, cadence, height, side):
     # During a pivot, limit stance travel to roughly .94 radians (at
     # .64 duty). The stance heading is fixed near the middle of the turn.
     freq = np.maximum(freq, np.minimum(2.55, .68*turn_rate))
+    # A defensive slide needs quicker, shorter steps than a forward
+    # stride. Let the trailing shoe catch up before the lead foot opens.
+    freq = np.maximum(freq, np.minimum(2.55, (1.02+.59*scale)*cadence)*shuffle)
     cycle = np.cumsum(freq)/HZ + phase
     duty = np.minimum(.64 - .28*smooth((scale-1.)/3.5),
                       .43*height*freq/np.maximum(speed, .05))
     duty = np.maximum(duty, np.maximum(.21, 1-.41*freq))
+    duty = np.minimum(duty, 1.-.53*shuffle)
     left = abs((cycle + .5) % 1 - .5)
     feet = np.column_stack((left, .5 - left)) <= .5*duty[:, None]
     feet[freq < 1.e-7] = True
@@ -101,13 +105,12 @@ def _schedule(speed, turn_rate, jump, phase, cadence, height, side):
             feet[plant, 1-lead] = speed_at_plant < 1.6
             # Maximum load shortly before push-off and after impact.
             load += np.where(ground, smooth(distance/13)*smooth((40-distance)/27), 0.)
-    return feet, cycle, drive, load
+    return feet, cycle, drive, load, freq
 
 
-def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, side):
+def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, width):
     h = rig.height
     sign = 1 - 2*i
-    width = .087 + .038*defender - .023*drive
     # A modest toe-out and yaw towards travel for cutting and shuffling.
     travel = unit(velocity, forward)
     approach = (velocity*forward).sum(axis=-1)
@@ -185,11 +188,21 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side):
     velocity = blur(rate(root), 8)
     yaw = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
     turn_rate = blur(abs(rate(yaw)), 8)
-    scheduled, cycle, drive, load = _schedule(norm(velocity), turn_rate, jump, phase,
-                                             cadence, rig.height, side)
+    speed = norm(velocity)
+    across = abs((velocity*left).sum(axis=1))
+    lateral = smooth((across/np.maximum(speed, .05)-.38)/.44)
+    shuffle = lateral*smooth((speed-.25)/.75)
+    scheduled, cycle, drive, load, freq = _schedule(speed, turn_rate, shuffle, jump, phase,
+                                                   cadence, rig.height, side)
+    width = .087 + .038*defender - .023*drive
+    # Step length is speed divided by twice the cycle frequency. Leave
+    # space between the ankles even when the nearer foot leads the stride.
+    travel = across / np.maximum(freq, .5)
+    opening = np.minimum(.167, .042+.25*travel/rig.height)
+    width += shuffle*np.maximum(0., opening-width)
     if feet is None:
         feet = scheduled
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
-                   velocity, drive, defender, side) for i in (0, 1)]
+                   velocity, drive, side, width) for i in (0, 1)]
     return Steps(feet, cycle, velocity, drive, load,
                  *(np.stack(pair, axis=1) for pair in zip(*shoes)))
