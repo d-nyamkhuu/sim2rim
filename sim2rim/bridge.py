@@ -181,6 +181,8 @@ def _events(replay, native):
         elif raw == "tip" and attrs.get("outcome") == "deflection":
             name = "deflection"
             other = passer
+        elif raw == "switch":
+            other = attrs["other"]
         elif raw == "screen":
             if other is None:
                 candidate = 2 + team if detail == "pindown" else int(replay.owner[tick])
@@ -550,25 +552,46 @@ def _record(options, required, cache_dir, fps):
 
 
 def simulate(
-    duration=8.0,
+    duration=10.0,
     fps=30.0,
     seed=0,
     court="nba",
     start=None,
-    board_shape="rect",
-    environment=None,
-    required_event=None,
-    max_event_attempts=8,
-    cache_dir=None,
-    defense=None,
     outcomes=None,
     weights=None,
+    defense="man",
+    warmup=0.0,
+    teams=None,
+    n_refs=3,
+    progress=None,
     pace=1.0,
-    scenario_share=0.2,
+    board_shape="rect",
+    required_event=None,
+    max_event_attempts=8,
+    environment=None,
+    *,
+    fixed_clock=True,
+    motion_catalog=None,
+    solve_contacts=False,
     autonomous=False,
+    cache_dir=None,
+    scenario_share=0.2,
     hand="right",
+    keep_baseline=False,
 ):
-    """Sample a recording for the scene. Venue and backboard styling are render inputs."""
+    """Sample a recording. Legacy fixed_clock=False still uses native 120 Hz integration."""
+    if not isinstance(fixed_clock, bool):
+        raise TypeError("fixed_clock must be boolean")
+    if type(n_refs) is not int or not 0 <= n_refs <= 3:
+        raise ValueError("n_refs must be an integer from zero to three")
+    if not np.isfinite(fps) or fps <= 0:
+        raise ValueError("fps must be positive and finite")
+    if not np.isfinite(warmup) or warmup < 0:
+        raise ValueError("warmup must be finite and nonnegative")
+    if teams is not None and len(teams) != 2:
+        raise ValueError("Supply two teams")
+    if board_shape not in ("rect", "fan"):
+        raise ValueError("Expected rect or fan backboard")
     if start is None and required_event:
         start = preferred_start(required_event, "halfcourt")
         if required_event in OUTCOMES:
@@ -581,14 +604,14 @@ def simulate(
         start = "halfcourt"
     if not outcomes and weights is None and start == "halfcourt" and required_event in OUTCOMES:
         outcomes = [required_event]
-    if required_event == "switch" and defense is None:
+    if required_event == "switch" and defense in (None, "man"):
         defense = "switch"
     options = {
         "start": start,
         "seed": seed,
         "duration": duration,
         "court": court,
-        "defense": defense or "man",
+        "defense": defense,
         "pace": pace,
         "hand": hand,
         "outcomes": outcomes,
@@ -597,8 +620,78 @@ def simulate(
         "scenario_share": scenario_share,
         "autonomous": autonomous,
     }
+    if warmup:
+        options["warmup"] = warmup
+    if required_event in (
+        "hesitation",
+        "crossover",
+        "pass:skip",
+        "backdoor_cut",
+        "switch",
+        "roll",
+        "double_team",
+    ):
+        options["require_event"] = required_event
     replay = _record(options, required_event, cache_dir, fps)
-    return sample(replay, fps, board_shape, required_event=required_event)
+
+    def publish(recording):
+        result = sample(recording, fps, board_shape, required_event=required_event)
+        _roster(result, teams, n_refs)
+        return result
+
+    baseline = None
+    if motion_catalog is not None or solve_contacts:
+        from .sim.motion import postprocess
+
+        if keep_baseline:
+            baseline = publish(replay)
+        replay = postprocess(replay, motion_catalog, solve_contacts, cache_dir)
+    result = publish(replay)
+    if baseline is not None:
+        result["baseline"] = baseline
+    if progress:
+        count = len(result["frames"])
+        for i in range(30, count + 1, 30):
+            progress(i, count)
+    return result
+
+
+def _roster(result, teams, n_refs):
+    """Keep native player indices stable when omitting one or more officials."""
+    if teams is not None:
+        for index, team in enumerate(teams):
+            numbers = team.get("numbers")
+            if numbers is None:
+                continue
+            if len(numbers) != 5:
+                raise ValueError("Each roster needs five numbers")
+            for player, number in zip(result["people"][index:10:2], numbers, strict=True):
+                player["number"] = int(number)
+    if n_refs == 3:
+        return
+    count = 10 + n_refs
+    del result["people"][count:]
+    for frame in result["frames"]:
+        for key in (
+            "joints",
+            "pos",
+            "vel",
+            "yaw",
+            "action",
+            "loco",
+            "airborne",
+            "foot_contact",
+            "hand_contact",
+            "guarding_pid",
+            "contest_targets",
+        ):
+            frame[key] = frame[key][:count]
+        if frame["ball_holder"] >= count:
+            frame.update(ball_holder=-1, ball_state="dead", held_footwork=(-1, -1, 0))
+    for event in result["events"]:
+        for key in ("player", "other"):
+            if event[key] is not None and event[key] >= count:
+                event[key] = None
 
 
 def sample(replay, fps, board_shape="rect", *, required_event=None):
@@ -628,7 +721,7 @@ def sample(replay, fps, board_shape="rect", *, required_event=None):
             "number": a.get("number"),
             "height": a["height"],
             "build": a.get("build", 1.0),
-            "left_handed": a.get("left_handed", meta["hand"] == "left"),
+            "left_handed": a.get("left_handed", a.get("hand", meta["hand"]) == "left"),
         }
         for a in replay.actors
     ]

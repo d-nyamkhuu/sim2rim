@@ -90,7 +90,7 @@ class ProductionBridge(unittest.TestCase):
     def test_sparse_switch_log_and_gather_reset(self):
         from sim2rim.bridge import sample
 
-        source = rules.simulate("transition", seed=2, duration=0.2)
+        source = rules.simulate("transition", seed=2, duration=0.2, defense="man")
         source.meta["clocks"] = [
             source.meta["clocks"][0],
             {"tick": 11, "game": 720.0, "shot": 24.0, "paused": False},
@@ -108,3 +108,29 @@ class ProductionBridge(unittest.TestCase):
             slow["frames"][3]["guarding_pid"], dense["frames"][12]["guarding_pid"]
         )
         self.assertNotIn("shot_start", [e["type"] for e in slow["events"]])
+
+    def test_legacy_positional_api_teams_and_refs(self):
+        from sim2rim.sim import simulate as simulate_game
+
+        calls = []
+        teams = [{"numbers": [1, 2, 3, 4, 5]}, {"numbers": [6, 7, 8, 9, 10]}]
+        r = simulate_game(
+            1.0,
+            30,
+            5,
+            "nba",
+            "jump_ball",
+            None,
+            None,
+            "man",
+            0.0,
+            teams,
+            0,
+            lambda i, n: calls.append((i, n)),
+            fixed_clock=False,
+        )
+        self.assertEqual(calls, [(30, 30)])
+        self.assertEqual([p["number"] for p in r["people"]], [1, 6, 2, 7, 3, 8, 4, 9, 5, 10])
+        self.assertTrue(all(f["hand_contact"].shape == (10, 2) for f in r["frames"]))
+        self.assertTrue(all(f["ball_holder"] < 10 for f in r["frames"]))
+        self.assertTrue(all(e["player"] is None or e["player"] < 10 for e in r["events"]))
