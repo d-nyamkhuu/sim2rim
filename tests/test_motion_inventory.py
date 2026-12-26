@@ -123,3 +123,20 @@ class MotionInventory(unittest.TestCase):
                 self.assertAlmostEqual(contact["contact_tick"], event["contact_tick"]+t)
                 for field in ("position", "velocity", "spin_delta"):
                     np.testing.assert_allclose(contact[field], event[field], atol=1e-6)
+
+    def test_receive_and_pivot_leads_the_return_past_the_turning_thigh(self):
+        from rim.timeline import J
+        clip = simulate(start="running_bank", seed=1, fps=HZ, duration=6.)
+        # The first pass after the score arrives overhead. Check the initial
+        # tuck against the face and the rising bounce against the thigh.
+        clip["frames"] = clip["frames"][648:715]
+        report = measure(clip)["overall"]
+        self.assertGreater(report["ball_to_head_center_m"]["min"], .24)
+        self.assertLess(report["palm_landmark_error_m"]["max"], .01)
+        self.assertLess(report["speed_mps"]["max"], 19.)
+        p = np.stack([f["joints"][5] for f in clip["frames"]])
+        ball = np.stack([f["ball_pos"] for f in clip["frames"]])
+        axis = p[:, J["r_hip"]]-p[:, J["r_knee"]]
+        delta = ball-p[:, J["r_knee"]]
+        u = np.clip((axis*delta).sum(1)/(axis*axis).sum(1), 0., 1.)
+        self.assertGreater(np.linalg.norm(delta-u[:, None]*axis, axis=1).min(), .235)

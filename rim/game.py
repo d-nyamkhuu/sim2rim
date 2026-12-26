@@ -260,7 +260,12 @@ class Game:
                 self.event("crossover", tick=send, receive=end,
                            hand="right" if self.primary else "left")
                 crossover = False
-            target = self.grip(actor, end, .18*height, .17*height, .56)
+            # On a sharp pivot the return must lead the new facing.
+            # Keeping a wide pocket here can send the ball back through
+            # the rotating thigh on the way up from the floor.
+            turn = 1.-self.floor.facing[send, actor] @ self.floor.facing[end, actor]
+            lead = _ease(np.clip((turn-.65)/.8, 0., 1.))
+            target = self.grip(actor, end, (.18+.095*lead)*height, (.17-.13*lead)*height, .56)
             v = physics.bounce_aim(self.ball[send], target, end-send, court=self.court)
             trace = physics.flight(self.ball[send], v, end-send, court=self.court)
             self._trace(trace, send, end)
