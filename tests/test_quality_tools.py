@@ -42,6 +42,25 @@ class QualityTests(unittest.TestCase):
             self.assertIn("ROM gates skipped", report)
             self.assertIn(other, json.loads((self.root / "report.json").read_text())["actions"])
 
+    def test_raised_thigh_uses_matching_abduction_cell(self):
+        angle = np.radians(110)
+        thigh = np.array([np.sin(angle), -0.04, -np.cos(angle)])
+        thigh /= np.linalg.norm(thigh)
+        poses = np.tile(np.r_[thigh, [0, 0, -1]], (160, 1))
+        angles = rom_check.readable("leg", poses)
+        np.testing.assert_allclose(angles["hip_flex"], 110)
+        self.assertTrue(np.all(np.abs(angles["hip_abd"]) < 3))
+        cones = rom_check.build_cones({"leg": poses})
+        excess = rom_check.cone_excess(cones, "leg", poses)
+        np.testing.assert_allclose(excess["knee"], 0)
+
+    def test_bilateral_flags_count_side_frames(self):
+        counts = {"_frames": 10, "arm.elbow": 20, "leg.pose": 10, "neck.yaw": 10, "trunk.twist": 5}
+        self.assertEqual(rom_check.flag_rate(counts, "arm.elbow"), 1)
+        self.assertEqual(rom_check.flag_rate(counts, "leg.pose"), 0.5)
+        self.assertEqual(rom_check.flag_rate(counts, "neck.yaw"), 1)
+        self.assertEqual(rom_check.flag_rate(counts, "trunk.twist"), 0.5)
+
     def test_optional_envelope(self):
         clips = self.root / "clips"
         clips.mkdir()

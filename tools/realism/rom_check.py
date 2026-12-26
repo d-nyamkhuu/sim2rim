@@ -119,7 +119,7 @@ def readable(limb, f):
         rot = _twist(a, b, DOWN, BACK)
         return {
             "hip_flex": d(np.arctan2(a[..., 0], -a[..., 2])),
-            "hip_abd": d(np.arctan2(-a[..., 1], -a[..., 2])),
+            "hip_abd": d(np.arctan2(-a[..., 1], np.hypot(a[..., 0], a[..., 2]))),
             "hip_rot": np.where(knee > 25, rot, np.nan),
             "knee": knee,
         }
@@ -164,6 +164,8 @@ def build_cones(X):
     """{limb: {checked: (mu, lo, hi, n) grids over the two condition angles}} from reference features."""
     cones = {}
     for limb, conds, half, checks in CONES:
+        if limb not in X:
+            continue
         R = readable(limb, X[limb])
         c0, c1 = R[conds[0]], R[conds[1]]
         g0, g1 = _grid_axes(conds[0]), _grid_axes(conds[1])
@@ -263,7 +265,7 @@ def build(converted, groups_csv=None, output=REF):
             names[k] += [clip] * len(x)
     if len({h for _, h in clips}) != 2:
         raise ValueError("Need distinct reference groups in both held-out folds")
-    ref, thr = {}, {}
+    ref, thr = {}, {"hip_abd": "sagittal_plane"}
     X, Fd = {}, {}
     for k in LIMBS:
         X[k], Fd[k] = np.concatenate(feats[k]), np.concatenate(fold[k])
@@ -343,6 +345,11 @@ class Envelope:
                 if key.startswith("cone|"):
                     _, limb, ch = key.split("|")
                     self.cones.setdefault(limb, {})[ch] = tuple(z[key])
+
+        # Legacy archives measured abduction against vertical alone. Re-bin the
+        # saved reference features so high knee drives use matching limits.
+        if self.thr.get("hip_abd") != "sagittal_plane":
+            self.cones["leg"] = build_cones({"leg": self.X["leg"]})["leg"]
 
     def score(self, jt):
         """jt [T, 29, 3] -> {limb: dict(dist [T, sides] deg to the nearest reference pose, near [T, sides] index,
@@ -590,6 +597,12 @@ def _sim_job(job):
     return {"job": job, "jt": jt, "acts": acts}
 
 
+def flag_rate(counts, key):
+    """Share of eligible side-frames for bilateral checks, player-frames otherwise."""
+    sides = 2 if key.startswith(("arm.", "leg.")) else 1
+    return counts.get(key, 0) / (sides * counts["_frames"])
+
+
 def check_sims(seeds, dur, out_json, reference=REF, workers=4):
     from tools.realism.scorecard import default_jobs
 
@@ -617,10 +630,10 @@ def check_sims(seeds, dur, out_json, reference=REF, workers=4):
     print("\n% of an action's player-frames (per side) flagged, by joint check:\n")
     print("| action | frames | " + " | ".join(keys) + " |")
     print("|---|---|" + "---|" * len(keys))
-    rows = sorted(per.items(), key=lambda kv: -sum(v for k, v in kv[1].items() if k != "_frames") / max(kv[1]["_frames"], 1))
+    rows = sorted(per.items(), key=lambda kv: -sum(flag_rate(kv[1], key) for key in keys))
     for a, e in rows:
         n = max(e["_frames"], 1)
-        print(f"| {a} | {n} | " + " | ".join(f"{100 * e.get(k, 0) / n:.1f}" if e.get(k) else "" for k in keys) + " |")
+        print(f"| {a} | {n} | " + " | ".join(f"{100 * flag_rate(e, k):.1f}" if e.get(k) else "" for k in keys) + " |")
     for kind in ("joint", "pose"):
         sel = sorted((t for t in top if t[0] == kind), key=lambda t: -t[1])
         seen, n = set(), 0
