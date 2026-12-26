@@ -51,3 +51,44 @@ class Officiating(unittest.TestCase):
         plant = next(f for f in reversed(r["frames"][: shot["frame"]]) if not f["airborne"][pid])
         toes = plant["joints"][pid, [J["l_toe"], J["r_toe"]], :2]
         self.assertTrue(any(-0.14 <= r["court"].three_line_distance(t, plant["attack_side"]) <= -0.005 for t in toes))
+
+    def test_goaltending_is_a_descending_contact_and_single_award(self):
+        r = simulate(required_event="goaltending", seed=15, fps=24, duration=3.0, max_event_attempts=1)
+        es, fs = r["events"], r["frames"]
+        call = matching_event(es, event_selector("goaltending"))
+        attrs, fi = call["attrs"], call["frame"]
+        xyz = np.asarray(attrs["contact_xyz"])
+        c = r["court"]
+        self.assertLess(attrs["ball_vz"], 0.0)
+        self.assertGreater(xyz[2], c.rim_height)
+        rim = c.rim_center(fs[fi]["attack_side"])
+        self.assertLess(np.linalg.norm(xyz[:2] - rim[:2]), 0.48)
+        self.assertLessEqual(attrs["hand_ball_distance"], c.ball_radius + 0.019)
+        self.assertLess(fs[fi]["ball_vel"][2], 0.0)
+        self.assertGreater(fs[fi]["ball_pos"][2], c.rim_height)
+        approach = fs[fi - 1]
+        self.assertTrue(approach["airborne"][call["player"]])
+        self.assertLess(approach["ball_vel"][2], 0.0)
+        self.assertGreater(approach["ball_pos"][2], c.rim_height)
+        pad = approach["joints"][call["player"], [J["l_hand"], J["r_hand"]]]
+        self.assertLess(np.linalg.norm(pad - approach["ball_pos"], axis=1).min(), 0.20)
+        self.assertEqual(
+            [e["type"] for e in es if e["type"] in ("whistle", "made", "referee_signal")], ["whistle", "made", "referee_signal"]
+        )
+        made = next(e for e in es if e["type"] == "made")
+        self.assertTrue(made["attrs"]["awarded"])
+        self.assertEqual((made["player"], made["attrs"]["points"]), (call["other"], 2))
+        self.assertEqual(sum(fs[-1]["score"]), 2)
+
+        self.assertEqual(fs[fi]["action"][call["player"]], "rim_swat")
+
+    def test_exact_swat_contact_on_both_ends(self):
+        for side in (-1, 1):
+            r = simulate(seed=15, fps=120, duration=2.0, start="goaltending", attack_sign=side)
+            call = matching_event(r["events"], event_selector("goaltending"))
+            attrs, fi = call["attrs"], call["frame"]
+            contact = r["frames"][fi]
+            np.testing.assert_allclose(attrs["contact_xyz"], contact["ball_pos"])
+            hands = contact["joints"][call["player"], [J["l_hand"], J["r_hand"]]]
+            self.assertAlmostEqual(attrs["hand_ball_distance"], np.linalg.norm(hands - contact["ball_pos"], axis=1).min())
+            self.assertGreater(side * contact["ball_pos"][0], 10.0)

@@ -306,6 +306,14 @@ def _events(replay, native, times=None):
             release = tick
             plants = np.flatnonzero(replay.feet[: tick + 1, pid].any(axis=1))
             attrs.update(_measure_shot(replay, event, plants[-1] if len(plants) else None))
+        elif raw == "violation" and detail == "goaltending":
+            # Exact physical contact, even between frames or after a court rotation.
+            xyz = replay.ball[tick]
+            pads = replay.joints[tick, pid, _CONTACT[:2]]
+            attrs.update(
+                contact_xyz=xyz.tolist(),
+                hand_ball_distance=float(np.linalg.norm(pads - xyz, axis=1).min()),
+            )
         elif raw in ("contest", "block"):
             other = shooter
             if raw == "block":
@@ -457,6 +465,11 @@ def _actions(frames, events):
                 if row is f or row["airborne"][p] or lifted:
                     row["contest_targets"][p] = e["other"]
                     row["action"][p] = effects[name]
+        elif name == "violation" and kind == "goaltending":
+            for row in window(e["tick"] - 60, e["tick"] + 60):
+                if row["airborne"][p]:
+                    row["action"][p] = "rim_swat"
+                    row["contest_targets"][p] = e["other"]
         elif name == "referee_signal":
             raw = (
                 kind if kind.startswith("ref_") else "ref_point" if kind == "goaltending" else "ref_whistle"

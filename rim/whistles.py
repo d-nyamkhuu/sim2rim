@@ -391,7 +391,10 @@ def _swat(g):
         raise Infeasible("No descending attempt above basket")
     g.hands[touch, 1, 1] = True
     g.targets[touch, 1, 1] = goal + [0.0, 0.07, -0.098]
-    _whistle(g, "goaltending", 1, touch)
+    _whistle(
+        g, "goaltending", 1, touch, other=g.handler,
+        ball_vz=float(v[2] - GRAVITY * (touch - launch) / HZ),
+    )
     g.score[0] += 2
     g.event(
         "score", kind="jumper", team=0, points=2, score=g.score.copy(), awarded=True
