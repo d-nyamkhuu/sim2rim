@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from rim import rules
+from rim.dimensions import COURTS
+from rim.official import arc_distance
 from rim.physics import GRAVITY
 from rim.strategy import DEFENSES
 from rim.timeline import HZ, J, Replay
@@ -39,7 +42,7 @@ def _measure_shot(replay, event, foot_tick):
     k, p = event["tick"], event["actor"]
     poses = replay.joints[k]
     court = get_court(replay.meta["court"])
-    sign = 1 - 2 * (p % 2)
+    sign = (1 - 2 * (p % 2)) * replay.meta.get("attack_sign", 1)
     ball = replay.ball[k]
     pos = poses[:, J["pelvis"], :2]
     defenders = np.arange(1 - p % 2, 10, 2)
@@ -47,8 +50,10 @@ def _measure_shot(replay, event, foot_tick):
     hand = poses[defenders[gap.argmin()], _CONTACT]
     clear = None
     if foot_tick is not None:
-        feet = replay.joints[foot_tick, p, _SOLE, :2]
-        clear = min(court.three_line_distance(x, sign) for x in feet)
+        feet = replay.joints[foot_tick, p, _SOLE]
+        ground = np.tile(replay.feet[foot_tick, p], 2) & (feet[:, 2] < 0.025)
+        if ground.any():
+            clear = float(arc_distance(feet[ground, :2], COURTS[court.name], sign).min())
     delta = court.rim_center(sign)[:2] - ball[:2]
     distance = np.linalg.norm(delta)
     spin = _spin(event)[:2] @ [delta[1], -delta[0]] / max(distance, 1e-6)
@@ -134,6 +139,9 @@ def _events(replay, native):
             phase = raw
         if phase:
             attrs["phase"] = phase
+        if raw in ("possession", "steal", "turnover", "violation", "dribble", "pass", "restart"):
+            gathered.clear()
+            shooter = None
         if raw == "possession":
             if pid >= 10 or start in ("pregame_warmup", "timeout", "break"):
                 continue
@@ -174,7 +182,10 @@ def _events(replay, native):
             name = "deflection"
             other = passer
         elif raw == "screen":
-            other = 2 if detail == "pindown" else int(replay.owner[tick])
+            if other is None:
+                candidate = 2 + team if detail == "pindown" else int(replay.owner[tick])
+                if candidate != pid and 0 <= candidate < 10 and candidate % 2 == team:
+                    other = candidate
         elif raw == "move":
             name = {"spin_move": "spin_move", "behind_back_drive": "behind_back"}.get(detail, raw)
         elif raw == "buzzer":
@@ -328,6 +339,23 @@ def _coverage(meta, clock, marks, positions, team, owner, action):
     return guard
 
 
+def _dribble_phases(replay):
+    """Count from a recorded push to its return, including touches between cycles."""
+    phases = np.full(len(replay), np.nan)
+    start = actor = last = None
+    for e in replay.events:
+        t, p = e["tick"], e["actor"]
+        if e["type"] == "dribble":
+            start = last if last is not None and actor == p and t - last <= 16 else t
+            actor = p
+        elif e["type"] == "receive" and start is not None and p == actor:
+            phases[start:t] = np.arange(t - start) / (t - start)
+            last, start = t, None
+        elif e["type"] in ("gather", "pass", "turnover", "steal", "possession", "catch"):
+            start = last = None
+    return phases
+
+
 def _frames(replay, sampled, events):
     from .sim.footwork import GatherTracker
 
@@ -346,7 +374,7 @@ def _frames(replay, sampled, events):
         [
             air,
             speed < 0.3,
-            forward < -0.6 * speed,
+            forward <= -0.45 * speed,
             abs(forward) < 0.45 * speed,
             speed < 1.8,
             speed < 3.3,
@@ -356,10 +384,16 @@ def _frames(replay, sampled, events):
         "sprint",
     )
     bv, bq = _ball(replay)
+    dribble = _dribble_phases(replay)
     frames = []
     possession, score = -1, [0, 0]
     tracker = GatherTracker()
-    clock = {"tick": 0, "shot": 24.0, "game": 720.0, "paused": True}
+    clock = {
+        "tick": 0,
+        "shot": get_court(meta["court"]).shot_clock,
+        "game": {"nba": 720.0, "ncaa": 1200.0}.get(meta["court"], 600.0),
+        "paused": True,
+    }
     clocks = iter(meta["clocks"])
     upcoming = next(clocks, None)
     changes = iter(events)
@@ -368,25 +402,27 @@ def _frames(replay, sampled, events):
     previous = -1
     for i, tick in enumerate(ticks):
         time = sampled["time"][i]
-        while upcoming and upcoming["tick"] <= tick:
-            clock, upcoming = upcoming, next(clocks, None)
-            marks = np.array(clock.get("marks", marks))
-        while event and event["tick"] <= tick:
-            if event["type"] in ("possession_start", "possession_change"):
-                possession = event["team"]
-            if event["type"] == "switch" and event["tick"] >= clock["tick"]:
-                a, b = event["player"] // 2, event["other"] // 2
-                marks[a], marks[b] = marks[b], marks[a]
-            if event["type"] == "made":
-                score[event["team"]] += event["attrs"]["points"]
-            event = next(changes, None)
-        owner = int(sampled["owner"][i])
-        if 0 <= owner < 10:
-            possession = owner % 2
+        # Follow the 120 Hz log in order. A switch can precede a clock
+        # anchor or a gather may span fewer ticks than the sampling interval.
         for t in range(previous + 1, tick + 1):
+            while upcoming and upcoming["tick"] <= t:
+                clock, upcoming = upcoming, next(clocks, None)
+                marks = np.array(clock.get("marks", marks))
+            while event and event["tick"] <= t:
+                if event["type"] in ("possession_start", "possession_change"):
+                    possession = event["team"]
+                if event["type"] == "switch":
+                    a, b = event["player"] // 2, event["other"] // 2
+                    marks[a], marks[b] = marks[b], marks[a]
+                if event["type"] == "made":
+                    score[event["team"]] += event["attrs"]["points"]
+                event = next(changes, None)
             pid = int(replay.owner[t])
-            held = pid if pid >= 0 and replay.hands[t, pid].any() else None
+            if 0 <= pid < 10:
+                possession = pid % 2
+            held = pid if pid >= 0 and replay.hands[t, pid].any() and np.isnan(dribble[t]) else None
             tracker.update(held, replay.feet[t, pid], i)
+        owner = int(sampled["owner"][i])
         state = "flight" if owner < 0 else "held" if tracker.holder is not None else "dribble"
         delta = 0.0 if clock["paused"] else time - clock["tick"] / HZ
         game, shot = (max(0.0, clock[k] - delta) for k in ("game", "shot"))
@@ -429,9 +465,12 @@ def _frames(replay, sampled, events):
                 "ball_vel": bv[tick],
                 "ball_quat": bq[tick],
                 "ball_state": state,
+                "dribble_phase": float(dribble[tick])
+                if state == "dribble" and np.isfinite(dribble[tick])
+                else None,
                 "ball_holder": owner,
                 "possession": possession,
-                "attack_side": -1 if possession == 1 else 1,
+                "attack_side": meta.get("attack_sign", 1) * (-1 if possession == 1 else 1),
                 "score": tuple(score),
                 "buzzer_remaining": remaining,
                 "shot_clock": shot,
@@ -446,7 +485,7 @@ def _frames(replay, sampled, events):
     return frames
 
 
-def _record(options, required, cache_dir):
+def _record(options, required, cache_dir, fps):
     """Match the actual export vocabulary, sharing the native replay across FPS and views."""
     sources = [
         Path(__file__),
@@ -454,7 +493,14 @@ def _record(options, required, cache_dir):
         *Path(rules.__file__).parent.glob("*.py"),
     ]
     key = stage_key(
-        "simulation", {"options": options, "required": required, "numpy": np.__version__}, sources=sources
+        "simulation",
+        {
+            "options": options,
+            "required": required,
+            "selection_fps": fps if required else None,
+            "numpy": np.__version__,
+        },
+        sources=sources,
     )
     cache = cache_dir or os.environ.get("SIM2RIM_CACHE_DIR")
     path = Path(cache) / "simulation" / f"{key}.npz" if cache else None
@@ -484,7 +530,8 @@ def _record(options, required, cache_dir):
             record = {"seed": trial}
             attempts.append(record)
             events = _events(replay, replay.events)
-            if matching_event(events, selector):
+            last_visible = replay.sample(fps)["time"][-1]
+            if matching_event((e for e in events if e["t"] <= last_visible + 1e-9), selector):
                 break
             record["rejected"] = f"Missing {required}"
         else:
@@ -536,7 +583,6 @@ def simulate(
         outcomes = [required_event]
     if required_event == "switch" and defense is None:
         defense = "switch"
-    court_spec = get_court(court, board_shape)
     options = {
         "start": start,
         "seed": seed,
@@ -551,13 +597,27 @@ def simulate(
         "scenario_share": scenario_share,
         "autonomous": autonomous,
     }
-    replay = _record(options, required_event, cache_dir)
-    meta = replay.meta
+    replay = _record(options, required_event, cache_dir, fps)
+    return sample(replay, fps, board_shape, required_event=required_event)
+
+
+def sample(replay, fps, board_shape="rect", *, required_event=None):
+    """Adapt a native rim.game or rim.rules recording without mutating it."""
+    if replay.meta.get("source") != "game":
+        raise ValueError("Expected a native full-court game replay")
+    meta = dict(replay.meta)
+    meta.setdefault("start", meta["scenario"])
+    meta.setdefault("cuts", [])
+    seed = meta.get("requested_seed", meta["seed"])
+    court_spec = get_court(meta["court"], board_shape)
+    replay = replace(replay, meta=meta)
     meta["defense"] = {"zone_offense": "zone_23", "fullcourt_press": "press"}.get(
         meta["start"], meta["defense"]
     )
     sampled = replay.sample(fps)
     events = _events(replay, sampled["events"])
+    for e in events:
+        e["observed"] = bool(e["t"] <= sampled["time"][e["frame"]] + 1e-9)
     frames = _frames(replay, sampled, events)
     people = [
         {
@@ -577,7 +637,7 @@ def simulate(
         "ticks": len(replay),
         "initial_seed": seed,
         "simulation_seed": meta["seed"],
-        "attempts": len(meta["event_attempts"]),
+        "attempts": len(meta.get("event_attempts", [None])),
     }
     result = {
         "people": people,
@@ -590,7 +650,9 @@ def simulate(
         "replay_metadata": dict(meta, defense_scheme=meta["defense"]),
     }
     if required_event:
-        match = matching_event(events, event_selector(required_event))
+        match = matching_event((e for e in events if e["observed"]), event_selector(required_event))
+        if match is None:
+            raise EventNotFound(f"No sampled frame observes {required_event!r}")
         result["selection"] = {
             "required_event": required_event,
             "initial_seed": seed,

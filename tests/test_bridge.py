@@ -79,3 +79,32 @@ class ProductionBridge(unittest.TestCase):
         violation = simulate(1.8, required_event="shot_clock_violation")
         self.assertEqual(violation["selection"]["type"], "violation")
         self.assertEqual(violation["frames"][-1]["buzzer_remaining"], 0.0)
+
+    def test_trailing_event_cannot_match_a_pre_shot_frame(self):
+        r = simulate(0.6, 10, seed=1, outcomes=["make_three"])
+        shot = next(e for e in r["events"] if e["type"] == "shot")
+        self.assertFalse(shot["observed"])
+        with self.assertRaises(EventNotFound):
+            simulate(0.6, 10, seed=1, outcomes=["make_three"], required_event="shot", max_event_attempts=1)
+
+    def test_sparse_switch_log_and_gather_reset(self):
+        from sim2rim.bridge import sample
+
+        source = rules.simulate("transition", seed=2, duration=0.2)
+        source.meta["clocks"] = [
+            source.meta["clocks"][0],
+            {"tick": 11, "game": 720.0, "shot": 24.0, "paused": False},
+        ]
+        source.events = [
+            {"type": "switch", "actor": 1, "other": 3, "tick": 10},
+            {"type": "gather", "actor": 0, "tick": 11},
+            {"type": "pass", "actor": 0, "target": 2, "tick": 12},
+            {"type": "release", "actor": 0, "tick": 17, "kind": "jumper", "velocity": [5.0, 0.0, 4.0]},
+        ]
+        slow = sample(source, 30)
+        dense = sample(source, 120)
+        self.assertEqual(slow["frames"][3]["guarding_pid"][1], 2)
+        np.testing.assert_array_equal(
+            slow["frames"][3]["guarding_pid"], dense["frames"][12]["guarding_pid"]
+        )
+        self.assertNotIn("shot_start", [e["type"] for e in slow["events"]])
