@@ -59,19 +59,22 @@ def ownership(r):
               if e["type"] == "steal" and e.get("kind") == "dribble"}
     invalid = set()
     lag = int("source_start" in r.meta)
+    cuts = set(r.meta.get("cuts", []))
     for tick in np.flatnonzero(np.diff(r.owner)) + 1:
         old, new = r.owner[tick-1:tick+1]
-        if tick in r.meta.get("cuts", []):
+        if tick in cuts:
             continue
         if old >= 0 and (tick, old) not in launches and (tick, old, new) not in strips:
             invalid.add(int(tick))
-        if new >= 0 and not any((tick+i, new) in catches for i in range(lag+1)):
+        if new >= 0 and not any((tick+i, new) in catches and tick+i not in cuts
+                                for i in range(lag+1)):
             invalid.add(int(tick))
     for t, actor in launches:
-        if actor < 0 or r.owner[t] != -1 or (t and r.owner[t-1] != actor):
+        if actor < 0 or r.owner[t] != -1 or (t and t not in cuts and r.owner[t-1] != actor):
             invalid.add(t)
     for t, actor in catches:
-        previous = r.owner[t-lag-1] if t > lag else -1
+        separate = any(t-i in cuts for i in range(lag+1))
+        previous = r.owner[t-lag-1] if t > lag and not separate else -1
         if actor < 0 or r.owner[t] != actor or (previous != -1 and (t, previous, actor) not in strips):
             invalid.add(t)
     for t, actor in zip(*np.nonzero(r.hands.any(-1))):
@@ -85,9 +88,10 @@ def flight_residual(r, continuous):
     # Change of velocity, corrected for gravity. Only compare three consecutive
     # free samples. Fractional impacts disturb two adjacent second differences.
     free = r.owner == -1
+    ends = [e["tick"] for e in r.events if e["type"] in ("receive", "catch")]
+    bounds = np.sort([*ends, *r.meta.get("cuts", []), len(r)])
     for start in (e["tick"] for e in r.events if e["type"] == "dribble"):
-        end = next((e["tick"] for e in r.events if e["type"] in ("receive", "catch")
-                    and e["tick"] > start), len(r))
+        end = bounds[np.searchsorted(bounds, start, side="right")]
         free[start:end] = True
     valid = free[2:] & free[1:-1] & free[:-2] & continuous
     for e in r.events:

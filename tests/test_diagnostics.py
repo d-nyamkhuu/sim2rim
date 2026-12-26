@@ -78,3 +78,42 @@ class DiagnosticTests(unittest.TestCase):
         clone.meta["yaw"][2][0] += 1e-12
         del clone.meta["xy"]
         self.assertEqual(locked_differences(r, clone), ["ball", "xy", "yaw"])
+
+
+    def test_cut_does_not_consult_previous_owner(self):
+        r = track()
+        r.owner[:] = 0
+        r.meta["cuts"] = [5]
+        r.events = [dict(type="catch", actor=0, tick=5)]
+        self.assertEqual(audit(r)["ownership_flags"], [])
+        r.meta["source_start"] = 100
+        r.events[0]["tick"] = 6
+        self.assertEqual(audit(r)["ownership_flags"], [])
+        # A repeated catch inside a continuous shot is still invalid.
+        r.events[0]["tick"] = 7
+        self.assertEqual(audit(r)["ownership_flags"], [7])
+        r.owner[:] = -1
+        r.events = [dict(type="pass", actor=0, tick=5)]
+        self.assertEqual(audit(r)["ownership_flags"], [])
+        r.events[0]["tick"] = 6
+        self.assertEqual(audit(r)["ownership_flags"], [6])
+
+    def test_lagged_catch_cannot_validate_previous_shot(self):
+        r = track()
+        r.meta.update(source_start=77, cuts=[6])
+        r.owner[5:] = 0
+        r.events = [dict(type="catch", actor=0, tick=6)]
+        self.assertEqual(audit(r)["ownership_flags"], [5])
+
+    def test_dribble_stops_at_cut(self):
+        r = track()
+        r.owner[:] = 0
+        r.meta["cuts"] = [6]
+        r.events = [dict(type="dribble", actor=0, tick=1)]
+        r.ball[6:] = [5., 0., 1.]
+        flight = audit(r)["flight_delta_mps"]
+        self.assertEqual(flight["over_005_mps_ticks"], [])
+        self.assertEqual(flight["n"], 3)
+        # A new dribble in the second shot should still be checked.
+        r.events.append(dict(type="dribble", actor=0, tick=6))
+        self.assertEqual(audit(r)["flight_delta_mps"]["over_005_mps_ticks"], [7, 8, 9, 10])
