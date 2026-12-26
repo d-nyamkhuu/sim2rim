@@ -4,6 +4,8 @@ import numpy as np
 
 from rim.anatomy import Rig, axes
 from rim.gait import runs, steps
+from rim.body import solve
+from rim.timeline import HZ
 
 
 class Footwork(unittest.TestCase):
@@ -42,3 +44,21 @@ class Footwork(unittest.TestCase):
         gait = self.run_path(0, 0)
         self.assertTrue(gait.feet.all())
         np.testing.assert_allclose(np.ptp(gait.toe, axis=0), 0)
+
+
+    def test_small_adjustments_bound_plant_distance_and_swing_duration(self):
+        t = np.arange(26*HZ)/HZ
+        forward = np.tile([1., 0.], (len(t), 1))
+        hands = np.zeros_like(forward, dtype=bool)
+        ball = np.zeros((len(t), 3))
+        for speed in (.03, .065, .1, .25, .45, .65, 1.):
+            with self.subTest(speed=speed):
+                xy = np.column_stack((speed*t, 0*t))
+                body = solve(1.94, xy, forward, ball, hands, phase=.68)
+                for support in body.feet.T:
+                    self.assertTrue(support.any() and not support.all())
+                    for a, b in runs(support):
+                        self.assertLess(xy[b-1, 0] - xy[a, 0], .7)
+                    for a, b in runs(~support):
+                        self.assertLessEqual(b-a, HZ//2)
+                self.assertLess(body.stretch.max(), 1e-9)

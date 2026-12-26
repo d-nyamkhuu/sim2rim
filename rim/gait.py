@@ -44,13 +44,17 @@ def _schedule(speed, jump, phase, cadence, height, side):
     scale = speed * 1.94/height
     drive = smooth((scale-.035)/.65)
     freq = np.minimum(2.55, (.88 + .238*scale)*cadence) * drive
+    # Slow shuffles still need steps. Accumulate distance toward the next
+    # footfall even below walking speed. Shorten swing as a fraction of the
+    # cycle so the foot never hangs in the air during a long, slow stance.
+    freq = np.maximum(freq, np.minimum(scale/.27, .68))
     cycle = np.cumsum(freq)/HZ + phase
     duty = np.minimum(.64 - .28*smooth((scale-1.)/3.5),
                       .43*height*freq/np.maximum(speed, .05))
-    duty = np.where(scale < .65, .64, np.maximum(.21, duty))
+    duty = np.maximum(duty, np.maximum(.21, 1-.41*freq))
     left = abs((cycle + .5) % 1 - .5)
     feet = np.column_stack((left, .5 - left)) <= .5*duty[:, None]
-    feet[scale < .065] = True
+    feet[freq < 1.e-7] = True
     feet[jump > 0] = False
     load = np.zeros_like(jump)
     t = np.arange(len(jump))
