@@ -772,8 +772,12 @@ class Game:
         floor = self.floor
         # A visible tuck needs the complete bounce, including subsequent
         # footfalls. Cropping in mid-flight must not change its launch.
-        preview = max([n]+[end+1 for start, _, end, _, _ in self.dribbles if start < n])
-        context = min(len(self.owner), self.t+1, preview+POSE_MARGIN)
+        # Fit both sides of a seal through separation, even if only
+        # the approach or the first part of the brace will be visible.
+        through = max([n]+[end+1 for start, end, _, _ in floor.boxouts if start < n])
+        preview = max([through]+[end+1 for start, _, end, _, _ in self.dribbles if start < n])
+        margin = HZ if through > n else POSE_MARGIN
+        context = min(len(self.owner), self.t+1, preview+margin)
         joints = np.empty((preview, 13, len(JOINTS), 3), np.float32)
         feet = np.empty((preview, 13, 2), bool)
         events = sorted([e for e in (*self.events, *floor.switches) if 0 <= e["tick"] < n],
@@ -794,7 +798,7 @@ class Game:
                 context = min(len(self.owner), self.t+1, max(context, release["tick"]+HZ))
         self._pose(context, events+future, joints, feet)
         candidate, changes = clear_dribbles(self, joints)
-        joints, feet = joints[:n], feet[:n]
+        joints, feet = joints[:through], feet[:through]
         if changes:
             events = [changes.get(id(event), event) for event in events]
             candidate._pose(context, events+future, joints, feet)
@@ -805,9 +809,9 @@ class Game:
         meta = dict(self.meta, score=score, decisions=[d for d in self.decisions if d["tick"] < n],
                     clocks=[c for c in self.clocks if c["tick"] < n],
                     cuts=[i for i in self.meta.get("cuts", []) if i < n])
-        record = Replay(joints, candidate.ball[:n], self.owner[:n], feet, self.hands[:n],
+        record = Replay(joints, candidate.ball[:through], self.owner[:through], feet, self.hands[:through],
                         events, self.actors, meta)
-        return offball.apply(record, floor.boxouts)
+        return offball.apply(record, floor.boxouts, n)
 
     def _pose(self, context, events, joints, feet):
         n, floor = len(joints), self.floor

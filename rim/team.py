@@ -1,6 +1,7 @@
 """Coordinated footwork goals and continuous court motion for two lineups."""
 import numpy as np
 
+from .anatomy import smooth
 from .routes import right, unit
 from .strategy import distance, sides
 from .timeline import HZ, rng
@@ -408,7 +409,7 @@ class Floor:
                 gap = np.linalg.norm(side)
                 toward = hoop-now[guard]
                 depth = np.linalg.norm(toward)
-                if not (.85 < gap < 2.4 and 1.55 < depth < 5.3):
+                if not (.85 < gap < 2.8 and 1.55 < depth < 5.3):
                     continue
                 if distance(now[guard], focus) < 2.2:
                     continue
@@ -416,6 +417,54 @@ class Floor:
                 if inside > .66:
                     pairs.append((gap+.22*depth-1.5*inside, int(guard), int(attacker)))
         return min(pairs)[1:] if pairs else None
+
+    def _brace(self, start, end, guard, cutter, rim):
+        """Close the cushion only for an opposed pair on the same rebound lane.
+
+        The steering pass gives third parties priority and locates the lane.
+        Resolve the pair together before scheduling either player's footfalls.
+        Leave both ends of the route intact, including the catch and exit.
+        """
+        span = slice(start, end+1)
+        pair = [guard, cutter]
+        paths = self.xy[span, pair]
+        t = np.arange(len(paths))
+        if len(t) < 112:
+            return
+        center = paths.mean(1)
+        lane = unit(rim-center)
+        ahead = paths[:, 0]-paths[:, 1]
+        gap = np.linalg.norm(ahead, axis=1)
+        hit = min(83, len(t)-59)
+        ease = min(43, len(t)-hit-24)
+        contact = slice(hit, len(t)-ease)
+        if (gap[contact].max() > 1.36 or
+                (unit(ahead[contact])*lane[contact]).sum(1).min() < .55):
+            return
+        # The crashing player checks their stride against the defender's
+        # back. Transfer the remaining momentum into a shared step, then
+        # let the cutter test the outside hip as the ball comes off.
+        weight = smooth((t-12)/(hit-12))*smooth((len(t)-1-t)/ease)
+        drive = smooth((t-hit+8)/38)
+        side = np.copysign(1., ahead[hit] @ right(lane[hit]))
+        across = side*right(lane)
+        center += (.15*drive)[:, None]*lane
+        center += (.095*drive)[:, None]*across
+        offset = (.46-.032*drive)[:, None]*lane + (.025+.09*drive)[:, None]*across
+        pressed = center[:, None] + np.array([.5, -.5])[None, :, None]*offset[:, None]
+        proposal = paths + weight[:, None, None]*(pressed-paths)
+        others = self.xy[span][:, ~np.isin(np.arange(13), pair)]
+        if (np.any(abs(proposal) > self.half-.25)
+                or distance(proposal[:, :, None], others[:, None]).min() < .77
+                or np.linalg.norm(np.diff(proposal, axis=0), axis=2).max()*HZ > 6.):
+            return
+        self.xy[span, pair] = proposal
+        # Both players get low. The defender turns one shoulder to find
+        # the cutter before squaring up again for the rebound.
+        self.defend[span, cutter] = .56*weight
+        turn = .48*side*smooth((t-8)/29)*smooth((hit+5-t)/39)
+        facing = self.facing[span, guard]
+        facing[:] = np.cos(turn[:, None])*facing + np.sin(turn[:, None])*right(facing)
 
     def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1,
              crossing=None, shot_tick=None, flight=None):
@@ -434,11 +483,17 @@ class Floor:
             pair = self._seal(handler, chase, focus)
         if pair:
             guard, threat = pair
-            engage = self.t+12
-            release = min(stop-12, engage+138)
+            # A zone defender recovering across the lane turns at release.
+            # A matched defender has a beat to find the cutter first.
+            rotating = self.defense.startswith("zone")
+            engage = self.t if rotating else self.t+12
+            # Keep a contested lane through the result on a higher arc.
+            hang = len(flight) if flight is not None else 0
+            release = min(stop-12, engage+max(138, hang+18))
             rim = self.hoop(handler)
             seal_depth = distance(rim, self.xy[self.t, guard])+.29
-            self.boxouts.append((engage, release, guard, threat))
+            recovery = min(stop-4, release+12)
+            self.boxouts.append((engage, recovery, guard, threat))
         watching = None
         if flight is not None:
             watch, brake, stride = self._watch_shot(handler, chase, shot_tick)
@@ -475,6 +530,10 @@ class Floor:
                 # Follow the rebound lane up to the edge of the live
                 # retrieval path. The cutter may slip around either hip.
                 targets[threat] = rim-1.35*lane
+                if rotating:
+                    # Read the rotating guard's next step. Running straight
+                    # at the rim here would bypass the occupied lane.
+                    targets[threat] = now[guard]+.18*v[guard]-.20*lane
                 targets[guard] = anchor
             if fixed.any():
                 v[fixed] = (self.xy[end, fixed]-now[fixed])/dt
@@ -552,3 +611,5 @@ class Floor:
             self.velocity = cap(velocity+.5*dt*acceleration*(~fixed[:, None]), ceiling)
             self.fatigue = np.clip(self.fatigue + dt*(.0016*np.sum(velocity**2, axis=1)-.005), 0., 1.)
             self.t = end
+        if pair:
+            self._brace(engage, recovery, guard, threat, rim)

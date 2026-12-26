@@ -37,7 +37,35 @@ class GameTests(unittest.TestCase):
         xy = r.joints[:, :, J["pelvis"], :2]
         self.assertLess(np.linalg.norm(np.diff(xy, axis=0), axis=-1).max()*HZ, 8.)
         i, j = np.triu_indices(10, 1)
-        self.assertGreater(np.linalg.norm(xy[:, i]-xy[:, j], axis=2).min(), .70)
+        # The only exception to open-floor spacing is a pair closing
+        # into a supported seal, including the entry and exit steps.
+        gap = np.linalg.norm(xy[:, i]-xy[:, j], axis=2)
+        seal = np.zeros_like(gap, bool)
+        for e in r.events:
+            if e.get("kind") != "box_out" or "contact_start_tick" not in e:
+                continue
+            guard, cutter = e["actor"], e["target"]
+            self.assertNotEqual(guard%2, cutter%2)
+            pair = (i == min(guard, cutter)) & (j == max(guard, cutter))
+            a, b = e["contact_start_tick"], e["contact_end_tick"]+1
+            self.assertEqual(e["contact_model"], "rib_capsules")
+            self.assertLessEqual(e["tick"], a)
+            self.assertLessEqual(b-1, e["end_tick"])
+            self.assertGreaterEqual(b-a, 24)
+            self.assertTrue(r.feet[a:b, [guard, cutter]].any(2).all())
+            # Permit only the contiguous approach and retreat surrounding
+            # this pressure. A second crossing remains an error.
+            start = max(a-30, e["tick"])
+            stop = min(b+30, e["end_tick"]+1)
+            close = np.flatnonzero(gap[start:stop, pair] < .70)+start
+            self.assertTrue(np.all(np.diff(close) == 1))
+            seal[close, pair] = True
+            for joint in ("chest", "head"):
+                d = r.joints[:, guard, J[joint]]-r.joints[:, cutter, J[joint]]
+                self.assertGreater(np.linalg.norm(d, axis=1).min(), .215)
+            self.assertLess(gap[a:b, pair].max(), .50)
+        self.assertGreater(gap.min(), .41)
+        self.assertGreater(gap[~seal].min(), .70)
         self.assertLess(np.linalg.norm(np.diff(r.ball, axis=0), axis=-1).max()*HZ, 22.)
 
     def test_missed_shot_recovery(self):

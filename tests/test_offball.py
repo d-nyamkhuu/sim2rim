@@ -53,6 +53,63 @@ class OffBallTests(unittest.TestCase):
         self.assertLess(e["tick"], miss["tick"])
         self.assertGreater(e["end_tick"], miss["tick"])
 
+    def test_box_out_holds_pressure_then_releases_both_players(self):
+        for seed, plan in (
+                (1, dict(require_event="action:box_out")),
+                (9, dict(defense="man")),  # live shot chosen during play
+                (12, dict(defense="zone_23", outcomes=["miss_jumper"]))):
+            with self.subTest(seed=seed):
+                r = simulate("halfcourt", seed, duration=4., warmup=.6, max_event_attempts=1, **plan)
+                e = next(e for e in r.events if e.get("kind") == "box_out")
+                i, j = e["actor"], e["target"]
+                start, stop = e["tick"], e["end_tick"]+1
+                a, b = e["contact_start_tick"], e["contact_end_tick"]+1
+                self.assertEqual(e["contact_model"], "rib_capsules")
+                self.assertGreaterEqual(b-a, 24)
+                self.assertTrue(r.feet[a:b, [i, j]].any(axis=2).all())
+                arms = r.joints[start-1:stop+1, [i, j], J["l_elbow"]:J["r_hand"]+1]
+                self.assertLess(norm(np.diff(arms, axis=0)).max()*HZ, 13.)
+                self.assertFalse(r.hands[start:stop, [i, j]].any())
+                hips = r.joints[:, i, J["pelvis"], :2]-r.joints[:, j, J["pelvis"], :2]
+                self.assertGreater(norm(hips[start]), .80)
+                self.assertGreater(norm(hips[stop-1]), .70)
+                self.assertGreater(norm(hips[a:b]).min(), .41)
+                self.assertLess(norm(hips[a:b]).max(), .50)
+                # The cutter leans forward against a wider, seated guard.
+                chest = r.joints[a:b, i, J["chest"]]-r.joints[a:b, j, J["chest"]]
+                self.assertLess(norm(chest).max(), .37)
+                self.assertGreater(norm(chest).min(), .22)
+                self.assertGreater((norm(hips[a:b])-norm(chest[:, :2])).mean(), .11)
+                # A step transfers weight through a planted toe or heel.
+                soles = [J[s+"_"+k] for s in "lr" for k in ("heel", "toe")]
+                feet = r.joints[a:b, [i, j]][:, :, soles].reshape(b-a, 2, 2, 2, 3)
+                support = r.feet[a:b, [i, j]]
+                planted = support[:-1] & support[1:]
+                travel = norm(np.diff(feet, axis=0)).min(axis=-1)
+                self.assertLess(travel[planted].max(), 1.e-5)
+
+    def test_box_out_crop_publishes_only_visible_pressure(self):
+        def run(ticks):
+            return simulate("halfcourt", 1, duration=ticks/HZ, defense="man",
+                            outcomes=["miss_jumper"], warmup=.6, max_event_attempts=1)
+
+        full = run(4*HZ)
+        e = next(e for e in full.events if e.get("kind") == "box_out")
+        pair = [e["actor"], e["target"]]
+        for length in (e["tick"]+50, e["contact_start_tick"]+8, e["contact_end_tick"]-4):
+            crop = run(length)
+            np.testing.assert_array_equal(crop.feet[:, pair], full.feet[:length, pair])
+            np.testing.assert_allclose(crop.joints[:, pair], full.joints[:length, pair], atol=1.e-5)
+            label = next((ev for ev in crop.events if ev.get("kind") == "box_out"), None)
+            if length < e["tick"]+66:
+                self.assertIsNone(label)
+            else:
+                self.assertEqual(label["end_tick"], length-1)
+                if length-e["contact_start_tick"] < 24:
+                    self.assertNotIn("contact_start_tick", label)
+                else:
+                    self.assertEqual(label["contact_end_tick"], length-1)
+
     def test_clap_joins_then_separates_both_palms_twice(self):
         r, e, pose = self.action("clap")
         distances = norm(pose[:, J["l_hand"]]-pose[:, J["r_hand"]])

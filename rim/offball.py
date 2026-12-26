@@ -5,9 +5,9 @@ import numpy as np
 
 from .anatomy import UP, Rig, norm, smooth, unit
 from .body import _articulated_arm
-from .gait import blur
+from .gait import blur, runs
 from .posture import hinge
-from .timeline import HZ, J, rng
+from .timeline import HZ, J, Replay, rng
 
 
 def _frame(p):
@@ -15,7 +15,7 @@ def _frame(p):
     return axis, np.cross(axis, UP)
 
 
-def _arm(p, rig, side, destination, amount, *, returning=False):
+def _arm(p, rig, side, destination, amount, *, returning=False, tucked=False):
     """Sweep past the front of the shoulder when moving from low to high."""
     s, e, w, h = (J[f"{side}_{name}"] for name in ("shoulder", "elbow", "wrist", "hand"))
     shoulder = p[:, s]
@@ -44,7 +44,8 @@ def _arm(p, rig, side, destination, amount, *, returning=False):
     source = p[:, e]-shoulder
     axis = unit(old)
     normal = unit(source-axis*(source*axis).sum(axis=1, keepdims=True), outward)
-    pole = (1.-u)*normal + u*(np.cross(across, direction) + .48*outward)
+    goal_pole = -UP-.85*front+.21*outward if tucked else np.cross(across, direction)+.48*outward
+    pole = (1.-u)*normal + u*goal_pole
     angle = np.sum(unit(p[:, w]-p[:, e])*unit(p[:, h]-p[:, w]), axis=1)
     flex = np.degrees(np.arccos(np.clip(angle, -1., 1.)))
     solved = _articulated_arm(shoulder, target, pole, rig.arm, flex*(1.-amount)+9.*amount)
@@ -59,7 +60,8 @@ def _available(r, actor, start, end):
     if any(a <= t < b for t in r.meta["cuts"]):
         return False
     for event in r.events:
-        if event["actor"] != actor:
+        marked = event.get("kind") == "box_out" and event.get("target") == actor
+        if event["actor"] != actor and not marked:
             continue
         if event["type"] in ("screen", "contest", "block", "action", "takeoff", "land"):
             if event["tick"] <= b and event.get("end_tick", event["tick"])+24 >= a:
@@ -67,7 +69,7 @@ def _available(r, actor, start, end):
     return True
 
 
-def _commit(r, actor, start, pose, kind, **info):
+def _safe(r, actor, start, pose, partner=None):
     """Reject a cue that would clip a player, intersect the ball or snap a joint."""
     stop = start+len(pose)
     span = slice(start, stop)
@@ -79,11 +81,19 @@ def _commit(r, actor, start, pose, kind, **info):
         return False
     if norm(arms-r.ball[span, None]).min() < r.meta["ball_radius"]+.075:
         return False
-    nearby = r.joints[span, :10][:, np.arange(10) != actor]
-    obstacles = nearby[:, :, [J["head"], J["chest"]]].reshape((len(pose), -1, 3))
-    if norm(arms[:, :, None]-obstacles[:, None]).min() < .24:
+    nearby = r.joints[span, :10, [J["head"], J["chest"]]].copy()
+    if partner is not None:
+        other, points = partner
+        nearby[:, other] = points[:, [J["head"], J["chest"]]]
+    obstacles = nearby[:, np.arange(10) != actor].reshape((len(pose), -1, 3))
+    return norm(arms[:, :, None]-obstacles[:, None]).min() >= .24
+
+
+def _commit(r, actor, start, pose, kind, **info):
+    if not _safe(r, actor, start, pose):
         return False
-    r.joints[span, actor] = pose
+    stop = start+len(pose)
+    r.joints[start:stop, actor] = pose
     r.events.append(dict(type="action", kind=kind, actor=actor, tick=start,
                          end_tick=stop-1, **info))
     return True
@@ -128,21 +138,132 @@ def _call(r, event):
             hand="left" if side == "l" else "right", pass_tick=send)
 
 
-def _box(r, start, end, guard, threat):
+def _lean(p, lane, angle, weight):
+    """Fold at the hips, letting the eyes keep tracking the rebound."""
+    torso = p[:, J["chest"]]-p[:, J["pelvis"]]
+    tilt = np.arctan2((torso*lane).sum(1), torso[:, 2])
+    head = p[:, J["head"]:J["l_shoulder"]]
+    relative = head-p[:, J["neck"], None]
+    hinge(p, lane, weight*(angle-tilt))
+    head[:] = p[:, J["neck"], None]+relative
+
+
+def _pressure(p, q, rig, rival, t, gap):
+    """Meet the back with the chest. Share the load through the plant."""
+    close = np.flatnonzero(gap < .49)
+    lane = p[:, J["pelvis"]]-q[:, J["pelvis"]]
+    lane[:, 2] = 0.
+    lane = unit(lane)
+    a, b = close[0], close[-1]
+    weight = smooth((t-a+29)/31)*smooth((t[-1]-t)/45)
+    cross = np.cross(UP, lane)
+    branch = np.copysign(1., (_frame(q)[1][a:b] * cross[a:b]).sum())
+    # The outside shoulder leads. Leave the heads on opposite sides.
+    offset = ((p[:, J["chest"]]-q[:, J["pelvis"]])*cross).sum(1)
+    _lean(q, cross, np.arctan2(offset+.10*branch, .26*rival.height), weight)
+    drive = smooth((t-a)/24)
+    # The guard yields a little at impact. Meet the taller torso at
+    # the lower of the two chest levels, independent of stride bob.
+    _lean(p, lane, .125+.066*drive, weight)
+    chest = p[:, J["chest"]]
+    hip = q[:, J["pelvis"]]
+    reach = np.minimum(chest[:, 2]-hip[:, 2], .236*rival.height)
+    radius = .126*(rig.height+rival.height)/1.94
+    # Give a turning shoulder room to pass the outside of the jersey.
+    width = q[:, J["l_shoulder"]]-q[:, J["r_shoulder"]]
+    turn = np.maximum(0., -branch*(width*lane).sum(1))
+    shoulders = p[:, J["l_shoulder"]]-p[:, J["r_shoulder"]]
+    back = -branch*(shoulders*lane).sum(1)
+    radius += .085*turn+.14*turn**2+.125*np.clip(back, -.08, .15)
+    advance = ((chest-hip)*lane).sum(1)-radius
+    advance -= (chest[:, 2]-hip[:, 2]-reach)*(.125+.066*drive)
+    angle = np.arctan2(advance, reach)
+    _lean(q, lane, np.clip(angle, .18, .62), weight)
+    # A tall cutter can bring the breastbone below the line of the
+    # shoulders. Limit compression over the entire rib cage as well.
+    clearance = _rib_gap(p, q, rig.height+rival.height)
+    hinge(q, lane, weight*np.minimum(0., clearance+.023)/(.24*rival.height))
+    head = q[:, J["head"]:J["l_shoulder"]]
+    neck = q[:, J["neck"]]
+    # Keep the chin up and outside the back of the defender's head.
+    stem = q[:, J["head"]]-neck
+    moved = unit(stem+weight[:, None]*(.055*branch*cross-.068*lane))*(.064*rival.height)
+    head += (moved-stem)[:, None]
+    axis, front = _frame(q)
+    for side, sign in (("l", 1), ("r", -1)):
+        shoulder = q[:, J[side+"_shoulder"]]
+        lead = sign == branch
+        if lead:
+            lift = .045+.054*drive-.022*smooth((t-a-30)/27)
+            reach = .018+.044*drive
+            delta = .122*sign*axis+reach[:, None]*front+lift[:, None]*UP
+        else:
+            # Draw the inside hand back as that shoulder comes through.
+            withdraw = smooth((t-b+33)/33)
+            delta = .162*sign*axis+.014*front-.092*UP-.088*withdraw[:, None]*lane
+        load = smooth((t-5)/54)*smooth((t[-1]-t)/(47 if lead else 32))
+        _arm(q, rival, side, shoulder+rival.height*delta, load, tucked=True)
+
+
+def _withdraw(p, q, rig):
+    """Draw the trailing hand under an elbow as the cutter turns out."""
+    t = np.arange(len(q))
+    elbows = p[:, [J["l_elbow"], J["r_elbow"]]]
+    torso = p[:, [J["l_hip"], J["r_hip"], J["pelvis"], J["spine"]]]
+    swing = smooth(1.-abs(t[:, None]-t)/22)
+    lane = unit(p[:, J["pelvis"]]-q[:, J["pelvis"]])
+    for side in "lr":
+        wrist, palm = q[:, J[side+"_wrist"]], q[:, J[side+"_hand"]]
+        fingers = palm + .7*(palm-wrist)
+        hand = np.stack((wrist, palm, fingers), axis=1)
+        gap = norm(hand[:, :, None]-elbows[:, None]).min((1, 2))
+        depth = np.maximum(0., .157-gap)
+        # Lower before crossing and raise after the elbow has passed.
+        lift = (depth*swing).max(1)
+        near = norm(hand[:, :, None]-torso[:, None])
+        need = np.maximum(0., [.18, .18, .22, .24]-near).max((1, 2))
+        pull = (need*swing).max(1)
+        taper = smooth(t/12)*smooth((t[-1]-t)/5)
+        if max(lift.max(), pull.max()) < .01:
+            continue
+        shoulder = q[:, J[side+"_shoulder"]]
+        target = palm - taper[:, None]*(1.26*lift[:, None]*UP
+                                       + (.75*lift+1.34*pull)[:, None]*lane)
+        pole = q[:, J[side+"_elbow"]]-shoulder
+        bend = (unit(wrist-q[:, J[side+"_elbow"]])*unit(palm-wrist)).sum(1)
+        flex = np.degrees(np.arccos(np.clip(bend, -1., 1.)))
+        solved = _articulated_arm(shoulder, target, pole, rig.arm, flex)
+        active = (lift+pull)*taper > 0.
+        for joint, track in zip(("elbow", "wrist", "hand"), solved):
+            q[active, J[side+"_"+joint]] = track[active]
+
+
+def _rib_gap(p, q, height):
+    """Signed separation of two rib cages, approximated by spine capsules."""
+    def distance(a, b):
+        delta = a[:, J["chest"]]-b[:, J["chest"]]
+        trunk = b[:, J["spine"]]-b[:, J["chest"]]
+        u = (delta*trunk).sum(1)/np.maximum(1.e-8, (trunk*trunk).sum(1))
+        return norm(delta-np.clip(u, 0., 1.)[:, None]*trunk)
+
+    return np.minimum(distance(p, q), distance(q, p)) - .14*height/1.94
+
+
+def _box(r, start, end, guard, threat, visible):
     """Brace only if the slide really puts the defender inside the cutter."""
     end = min(len(r)-1, end)
     if end-start < 66 or not _available(r, guard, start, end):
         return
     span = slice(start, end+1)
     pose = r.joints[span, guard].copy()
+    cutter = r.joints[span, threat].copy()
     hips = pose[:, J["pelvis"]]
-    opponent = r.joints[span, threat, J["pelvis"]]
     axis, front = _frame(pose)
-    lane = hips-opponent
+    lane = hips-cutter[:, J["pelvis"]]
     basket = np.array(r.meta["rim"][:2]) * (1-2*(threat%2))
     inside = ((basket-hips[:, :2])*lane[:, :2]).sum(axis=1)
     gap = norm(lane[:, :2])
-    blocking = ((gap < 1.38) & (inside > 0.) & ((front*lane).sum(axis=1) > .54)
+    blocking = ((gap < 1.38) & (inside > 0.) & ((front*lane).sum(axis=1) > .54*gap)
                 & r.feet[span, guard].any(axis=1))
     if blocking.sum() < 24:
         return
@@ -153,16 +274,47 @@ def _box(r, start, end, guard, threat):
     if len(pose) < 66:
         return
     t = np.arange(len(pose))
-    weight = smooth(t/31.)*smooth((len(pose)-1-t)/29.)
-    # Lean into the stance and frame both sides of the rebounding lane.
-    # A lower, slightly trailing palm leaves the opponent's neck clear.
-    hinge(pose, front, .09*weight)
+    weight = smooth(t/42.)*smooth((len(pose)-1-t)/34.)
     rig = Rig(r.actors[guard]["height"])
+    cutter = cutter[:stop]
+    rival = Rig(r.actors[threat]["height"])
+    pressed = np.any(gap[:stop] < .49) and _available(r, threat, start, end)
+    if pressed:
+        _pressure(pose, cutter, rig, rival, t, gap[:stop])
+    else:
+        hinge(pose, front, .09*weight)
     for side, sign in (("l", 1), ("r", -1)):
         shoulder = pose[:, J[side+"_shoulder"]]
-        goal = shoulder + rig.height*(.27*sign*axis-.07*front-.14*UP)
+        goal = shoulder + rig.height*(.25*sign*axis+.153*front-.112*UP)
         _arm(pose, rig, side, goal, weight)
-    _commit(r, guard, start, pose, "box_out", target=threat, inside_ticks=int(blocking.sum()))
+    if pressed:
+        _withdraw(pose, cutter, rival)
+    if not _safe(r, guard, start, pose, (threat, cutter)):
+        return
+    if pressed and not _safe(r, threat, start, cutter, (guard, pose)):
+        return
+    r.joints[start:start+len(pose), guard] = pose
+    if pressed:
+        r.joints[start:start+len(pose), threat] = cutter
+    # Crops may contain only the approach. Publish evidence from the
+    # visible interval alone, never from the planning horizon.
+    size = min(visible-start, len(pose))
+    inside = int(blocking[:size].sum())
+    if size < 66 or inside < 24:
+        return
+    event = dict(type="action", kind="box_out", actor=guard, tick=start,
+                 end_tick=start+size-1, target=threat, inside_ticks=inside)
+    if pressed:
+        # A positional seal alone does not imply body contact. Require
+        # sustained apposition with support on both sides of the lane.
+        clearance = _rib_gap(pose[:size], cutter[:size], rig.height+rival.height)
+        support = r.feet[start:start+size, threat].any(1)
+        close = blocking[:size] & support & (gap[:size] < .5) & (abs(clearance) <= .025)
+        a, b = max(runs(close), key=lambda span: span[1]-span[0], default=(0, 0))
+        if b-a >= 24:
+            event.update(contact_start_tick=start+int(a), contact_end_tick=start+int(b)-1,
+                         contact_model="rib_capsules")
+    r.events.append(event)
 
 
 def _applaud(r, actor, start, gap, scorer):
@@ -237,10 +389,17 @@ def _react(r, score):
     _commit(r, scorer, start, pose, "celebrate" if both else "fist_pump", score_tick=tick)
 
 
-def apply(r, boxouts=()):
+def apply(r, boxouts=(), visible=None):
     """Reserve cues in event order, keeping all existing ball contacts."""
+    if visible is None:
+        visible = len(r)
     for box in boxouts:
-        _box(r, *box)
+        if box[0] < visible:
+            _box(r, *box, visible)
+    if visible < len(r):
+        r.events.sort(key=lambda e: e["tick"])
+        r = Replay(r.joints[:visible], r.ball[:visible], r.owner[:visible], r.feet[:visible],
+                   r.hands[:visible], r.events, r.actors, r.meta)
     for event in tuple(r.events):
         if event["type"] == "pass":
             _call(r, event)

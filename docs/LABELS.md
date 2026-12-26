@@ -214,6 +214,16 @@ Actions: dribble, hold_ball, shoot, free_throw, layup, dunk, pass, catch, pick_u
 contest_shot, steal_attempt, deflect, defend, screen, box_out, post_up, call_for_ball, celebrate,
 rest, jump_ball, referee_signal.
 
+A replay `action` event with `kind="box_out"` identifies the inside defender as
+`actor` and the opposing cutter as `target`. The defender can hold inside position
+without body contact. `inside_ticks` counts supported ticks facing away from the
+cutter on the basket side. For a sustained brace, `contact_start_tick` and
+`contact_end_tick` bound the longest qualifying interval, inclusive, at 120 Hz.
+`contact_model="rib_capsules"` estimates pressure from the chest and spine
+landmarks. It requires at least 24 consecutive ticks with both players supported,
+horizontal pelvis separation below 50 cm and estimated rib surfaces within 2.5 cm.
+These fields describe the skeleton before skinning. Ball contact remains separate.
+
 ## gt.npz
 
 `joints [T,N,29,3]`, `pos [T,N,2]`, `vel`, `yaw`, `airborne`, `ball_pos [T,3]`, `ball_vel`,
