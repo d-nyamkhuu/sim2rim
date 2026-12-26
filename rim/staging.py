@@ -19,7 +19,22 @@ def route(game, actor, ticks, to, look=None, *, velocity=(0, 0)):
     )
     floor.xy[sl, actor] = xy
     target = np.asarray(look) if look is not None else game.rim()[:2]
-    floor.facing[sl, actor] = unit(target - xy)
+    # Author a starting direction at tick zero. Once the game has moved,
+    # respect the committed heading and turn along the shortest angular path.
+    view = target - xy
+    desired = np.arctan2(view[:, 1], view[:, 0])
+    valid = np.linalg.norm(view, axis=1) > 1e-8
+    yaw = np.empty(ticks + 1)
+    facing = floor.facing[t, actor]
+    yaw[0] = desired[0] if not t and valid[0] else np.arctan2(facing[1], facing[0])
+    for i in range(1, ticks + 1):
+        delta = (desired[i] - yaw[i - 1] + np.pi) % (2 * np.pi) - np.pi
+        yaw[i] = (
+            yaw[i - 1] + max(-6.0 / HZ, min(6.0 / HZ, delta))
+            if valid[i]
+            else yaw[i - 1]
+        )
+    floor.facing[sl, actor] = np.column_stack((np.cos(yaw), np.sin(yaw)))
     floor.locked[actor] = t + ticks
 
 
@@ -70,32 +85,9 @@ def _phase(game, start):
                     e.pop(key, None)
         game.score = [0, 0]
         return
-    if start in ("period_end", "game_end"):
-        game.game_clock = 1.0
-        game.hold(HZ)
-        game.event("buzzer", actor=-1, kind=start)
-    else:
-        game.event("whistle", actor=10, kind=start)
-    if game.floor.t >= game.end:
-        return
-    ticks = game.end - game.floor.t
-    for j in range(10):
-        side = 1 - 2 * (j % 2)
-        if start == "game_end":
-            target = np.array([0.0, 1.28 * (j // 2 - 2)])
-            point = target - np.array([side * 0.56, 0.0])
-        else:
-            target = np.array([-side * 5.0, game.court.width / 2 + 1.0])
-            if start == "timeout":
-                theta = 2 * np.pi * (j // 2) / 5.0
-                point = target + 1.2 * np.array([np.cos(theta), np.sin(theta)])
-            else:
-                point = target + [1.25 * (j // 2 - 2), 0.65]
-        here = game.floor.xy[game.floor.t, j]
-        travel = max(1.0, 1.5 * np.linalg.norm(here - point) * HZ / 4.0)
-        route(game, j, ticks, here + min(1.0, ticks / travel) * (point - here), target)
-    game.event(start, actor=-1)
-    game.hold(ticks, paused=True)
+    from . import phases
+
+    phases.opening(game, start)
 
 
 def _tip(game, start):
@@ -104,16 +96,23 @@ def _tip(game, start):
     xy[:10:2] = [[-3.0, -1.0], [-1.7, 3.0], [2.0, 3.0], [1.0, -3.0], [-0.54, 0]]
     xy[1:10:2] = -xy[:10:2]
     xy[10:] = [[0, -0.66], [-4, 8.0], [4, -8.0]]
-    game.set_start(xy, 10)
-    game.event(start, actor=10)
-    toss = 46 if start == "jump_ball" else 100
+    if start == "tipoff":
+        from .phases import walk_on
+
+        walk_on(game, xy)
+    else:
+        game.set_start(xy, 10)
+    game.event("jump_ball", actor=10)
+    toss = game.t + 46
     tip = toss + 70
     catch = tip + 44
     for j in range(10):
-        route(game, j, catch, xy[j], (0.0, 0.0))
-    route(game, 10, toss, xy[10], (0.0, 0.0))
-    game.hold(toss, paused=True)
-    game.advance(catch, xy[10], "inbound", paused=True)
+        route(game, j, catch - game.t, xy[j], (0.0, 0.0))
+    route(game, 10, toss - game.t, xy[10], (0.0, 0.0))
+    game.hold(toss - game.t, paused=True)
+    game.advance(tip, xy[10], "inbound", paused=True)
+    game.advance(catch, xy[10], "inbound")
+    game.shot_clock = game.reset_clock
     for j, air in ((8, 89), (9, 76)):
         dt = (np.arange(catch + 1) - tip + air / 2) / HZ
         game.floor.jump[: catch + 1, j] = np.maximum(
@@ -139,6 +138,7 @@ def _tip(game, start):
     game.give(0)
     game.hands[catch, 0] = True
     game.event("catch", actor=0)
+    game.event("possession", team=0, number=0)
 
 
 def free_throw(game):

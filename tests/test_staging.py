@@ -45,14 +45,56 @@ class Openings(unittest.TestCase):
             self.assertTrue((game.owner[toss["tick"] : catch["tick"]] == -1).all())
             self.assertEqual(game.handler, 0)
 
-    def test_dead_ball(self):
+    def test_stoppages_and_return(self):
         for start in ("period_end", "game_end", "timeout", "break"):
-            game = live()
+            game = live(duration=11.0)
             opening(game, start, None)
-            self.assertEqual(game.game_clock, 0.0 if start.endswith("end") else 720.0)
-            self.assertEqual(game.t, game.end)
-            self.assertTrue(game.clocks[-1]["paused"])
-            self.assertEqual(game.events[-1]["type"], start)
+            events = {e["type"]: e for e in game.events}
+            self.assertIn(start, events)
+            if start.endswith("end"):
+                self.assertEqual(game.game_clock, 0.0)
+                self.assertTrue(game.clocks[-1]["paused"])
+            else:
+                resume = events["timeout_end" if start == "timeout" else "period_start"]
+                self.assertLess(events[start]["tick"], resume["tick"])
+                self.assertLess(resume["tick"], events["inbound"]["tick"])
+                self.assertEqual(game.handler, 2)
+                self.assertTrue(
+                    all(
+                        c["paused"]
+                        for c in game.clocks
+                        if c["tick"] >= events[start]["tick"]
+                    )
+                )
+
+    def test_handshakes_and_walk_on(self):
+        from rim.rules import simulate
+        from rim.timeline import J
+
+        a = simulate("game_end", duration=5.0, require_event="handshake")
+        shakes = [e for e in a.events if e["type"] == "handshake"]
+        self.assertEqual(len(shakes), 5)
+        for e in shakes:
+            t, i, j = e["tick"], e["actor"], e["target"]
+            self.assertNotEqual(i % 2, j % 2)
+            self.assertLess(
+                np.linalg.norm(
+                    a.joints[t, i, J["r_hand"]] - a.joints[t, j, J["r_hand"]]
+                ),
+                0.045,
+            )
+            self.assertFalse(a.hands[t, [i, j]].any())
+        b = simulate("tipoff", duration=6.0, require_event="period_start,tip")
+        self.assertGreater(
+            np.linalg.norm(
+                b.joints[0, :10, 0, :2] - b.joints[425, :10, 0, :2], axis=-1
+            ).min(),
+            3.0,
+        )
+        tip = next(e["tick"] for e in b.events if e["type"] == "tip")
+        self.assertEqual(
+            next(c["tick"] for c in b.meta["clocks"] if not c["paused"]), tip
+        )
 
     def test_dead_clock_shots(self):
         for start in ("pregame_warmup", "free_throw"):
