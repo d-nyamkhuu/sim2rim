@@ -93,7 +93,7 @@ def _phase(game, start):
 def _tip(game, start):
     """Toss from the centre official to two jumpers, tip down to the guard."""
     xy = np.zeros((13, 2))
-    xy[:10:2] = [[-3.0, -1.0], [-1.7, 3.0], [2.0, 3.0], [1.0, -3.0], [-0.54, 0]]
+    xy[:10:2] = [[-3.0, -1.0], [-1.92, 3.35], [2.0, 3.0], [1.0, -3.0], [-0.54, 0]]
     xy[1:10:2] = -xy[:10:2]
     xy[10:] = [[0, -0.66], [-4, 8.0], [4, -8.0]]
     if start == "tipoff":

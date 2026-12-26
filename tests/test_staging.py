@@ -51,6 +51,13 @@ class Openings(unittest.TestCase):
             opening(game, start, None)
             events = {e["type"]: e for e in game.events}
             self.assertIn(start, events)
+            a, b = np.triu_indices(10, 1)
+            track = game.floor.xy[: game.t + 1]
+            self.assertGreaterEqual(
+                np.linalg.norm(track[:, a] - track[:, b], axis=-1).min(), 0.77
+            )
+            if start == "break":
+                self.assertIn(events[start]["kind"], ("quarter_break", "halftime"))
             if start.endswith("end"):
                 self.assertEqual(game.game_clock, 0.0)
                 self.assertTrue(game.clocks[-1]["paused"])
@@ -59,6 +66,7 @@ class Openings(unittest.TestCase):
                 self.assertLess(events[start]["tick"], resume["tick"])
                 self.assertLess(resume["tick"], events["inbound"]["tick"])
                 self.assertEqual(game.handler, 2)
+                self.assertEqual((game.drives, game.passes, game.previous), (0, 0, -1))
                 self.assertTrue(
                     all(
                         c["paused"]

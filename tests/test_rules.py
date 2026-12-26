@@ -127,3 +127,21 @@ class Requests(unittest.TestCase):
                         e["type"] == name and e.get("kind") == kind for e in clip.events
                     )
                 )
+
+    def test_realized_coverage_and_move_metadata(self):
+        crossover = simulate(require_event="crossover", autonomous=True, duration=3.0)
+        self.assertFalse(crossover.meta["autonomous"])
+        self.assertEqual(crossover.meta["directed_requests"][0]["tick"], 0)
+        self.assertEqual(crossover.meta["directed_requests"][0]["move"], "crossover")
+        for start, defense in (
+            ("fullcourt_press", "press"),
+            ("zone_offense", "zone_23"),
+            ("pnr", "switch"),
+        ):
+            game = simulate(
+                start,
+                duration=2.0,
+                defense="random",
+                require_event="switch" if start == "pnr" else None,
+            )
+            self.assertEqual(game.meta["defense"], defense)

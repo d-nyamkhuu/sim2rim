@@ -3,6 +3,7 @@
 import numpy as np
 
 from .routes import curve, headings, unit
+from .rules import Infeasible
 from .timeline import HZ, rng
 
 
@@ -51,13 +52,17 @@ def _clear_paths(paths):
     """
     i, j = np.triu_indices(paths.shape[1], 1)
     steps = np.arange(len(paths))
-    for _ in range(40):
+    for attempt in range(41):
         delta = paths[:, i] - paths[:, j]
         squared = np.einsum("tij,tij->ti", delta, delta)
         k, pair = np.unravel_index(squared.argmin(), squared.shape)
         d = np.sqrt(squared[k, pair])
-        if d >= 0.77 or k == 0 or k == len(paths) - 1:
+        if d >= 0.77:
             return
+        if k in (0, len(paths) - 1) or attempt == 40:
+            raise Infeasible(
+                f"Phase route conflict between actors {i[pair]} and {j[pair]}"
+            )
         direction = delta[k, pair] / d if d > 0.001 else np.array([1.0, 0.0])
         width = np.where(steps <= k, min(k, 108), min(len(paths) - 1 - k, 108))
         bump = 0.5 * (1.0 + np.cos(np.pi * np.minimum(1.0, abs(steps - k) / width)))
@@ -115,6 +120,8 @@ def _return(g, team):
     g.pass_to(team, inbound=True)
     g.event("inbound", team, target=team + 2, sideline=True)
     g.pass_to(team + 2, inbound=True)
+    g.drives = g.passes = 0
+    g.previous = -1
     g.event("possession", team=team, number=g.possession)
 
 
@@ -131,7 +138,7 @@ def _recess(g, start):
         g.event(
             "break",
             actor=-1,
-            kind=str(stream.choice(["halftime", "quarter_break", "timeout"])),
+            kind=str(stream.choice(["halftime", "quarter_break"])),
         )
         _gather(g, 162)
     else:
@@ -139,7 +146,7 @@ def _recess(g, start):
         # between the groups as they leave the court.
         for j in range(10):
             spot, _ = _bench(g)[j]
-            xy[j] = spot - [0.0, 4.2 + 0.49 * (j // 2)]
+            xy[j] = spot - [0.0, 4.2]
         g.set_start(xy, 0)
         ticks = 2 * (15 + round(47.0 / np.sqrt(g.pace)))
         for actor in range(11):
@@ -152,7 +159,7 @@ def _recess(g, start):
         _gather(g, g.t + 238)
     until = g.t + int(stream.integers(145, 224))
     for actor, (spot, center) in enumerate(_bench(g)):
-        _walk(g, actor, until, spot + stream.normal(0.0, 0.075, 2), center)
+        _walk(g, actor, until, spot + stream.uniform(-0.07, 0.07, 2), center)
     _walk(g, 10, until, g.xy[10], [0.0, 0.0])
     _wait(g, until)
     if g.t < g.end:
@@ -212,6 +219,7 @@ def walk_on(g, formation):
     for j, (spot, _) in enumerate(_bench(g)):
         starters[j] = spot
     starters[10] = [0.0, g.court.width / 2 + 0.22]
+    starters[11] = [-2.0, g.court.width / 2 + 0.7]
     g.set_start(starters, 10)
     g.event("period_start", actor=-1, period=1)
     for actor in range(11):

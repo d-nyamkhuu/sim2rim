@@ -323,7 +323,7 @@ def simulate(
     move = next((name for name in required if name in moves.EVENTS), None)
     if move and start in (None, "random", "live"):
         start = "halfcourt"
-    if "switch" in required and options.get("defense") is None:
+    if "switch" in required and options.get("defense") in (None, "random"):
         options["defense"] = "switch"
     # Turn an outcome predicate into a play request, then check the recording.
     if (
@@ -358,18 +358,22 @@ def simulate(
                 and name in (*CORE[:-1], *SETS, "tipoff")
             ):
                 result = sample_outcome(trial, weights, idx)
-            if name == "halfcourt" and move and not idx:
-                moves.opening(state, move)
-            if name == "halfcourt" and result is None:
+            chosen_move = move if name == "halfcourt" and not idx else None
+            if name == "halfcourt" and result is None and not chosen_move:
                 return
-            played.append(
-                {
-                    "tick": state.floor.t,
-                    "possession": idx,
-                    "start": name,
-                    "outcome": result,
-                }
-            )
+            request = {
+                "tick": state.floor.t,
+                "possession": idx,
+                "start": name,
+                "outcome": result,
+            }
+            if chosen_move:
+                request["move"] = chosen_move
+            played.append(request)
+            if chosen_move:
+                moves.opening(state, chosen_move)
+                if result is None or state.t >= state.end:
+                    return
             if (
                 name == "free_throw"
                 and "missed:free_throw" in required
@@ -380,6 +384,7 @@ def simulate(
                 free_throw(state, make=False)
             else:
                 _direct(state, name, result)
+            state.meta["defense"] = state.floor.defense
 
         special = actual in ("live", "layup", "stepback", "outlet")
         if special and (ordered or weights is not None):
