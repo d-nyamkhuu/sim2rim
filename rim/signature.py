@@ -68,7 +68,7 @@ def _rise(game, actor, takeoff, release, center, velocity, height, facing):
     return xy[0]
 
 
-def _move(game, move, destination, side):
+def _move(game, move, destination, side, exit_velocity):
     """Separate with a lateral cut, retreat, pivot or across-body floor pass."""
     actor, floor = game.handler, game.floor
     a = floor.t
@@ -93,10 +93,16 @@ def _move(game, move, destination, side):
         middle = x + .39*f
     else:
         middle += (.72 if move == "euro_step" else .49)*r
-    zero = np.zeros(2)
-    xy = curve(t, [(0, x, floor.velocity[actor]), (length//2, middle, zero),
-                   (length, destination, zero)])
+    # Leave the defender at the change of direction. Keep driving through
+    # the cut and into the two-step gather on a running finish.
+    cut = (destination-x)*HZ/length if move != "stepback_three" else np.zeros(2)
+    xy = curve(t, [(0, x, floor.velocity[actor]), (length//2, middle, cut),
+                   (length, destination, exit_velocity)])
     yaw = np.full(len(t), np.arctan2(f[1], f[0]))
+    if move == "behind_back_drive":
+        # Sell the outside lane before turning the shoulders back into
+        # the seam as the bounce crosses behind the hips.
+        yaw += side*np.interp(t/length, [0., .26, .62, 1.], [0., -.51, .21, 0.])
     if move == "spin_move":
         u = t/length
         yaw += side*2*np.pi*u*u*(3.-2*u)
@@ -321,6 +327,8 @@ def _finish(game, move, outcome):
     lift = rim[2]+.21-1.123*height if dunk else .37
     rise = round(HZ*np.sqrt(2*lift/GRAVITY)) if dunk else 24
     speed = f*(1.41 if kind not in ("three", "hook", "jumper") else -.16)
+    if kind == "layup":
+        speed = 2.15*front - .28*across
     if dunk:
         speed = .76*front - .4*across
     if move == "reverse_layup":
@@ -328,7 +336,10 @@ def _finish(game, move, outcome):
     # Set the end of the drive at the final plant, allowing forward momentum
     # to carry a runner to the desired release without an airborne turn.
     plant = goal-speed*rise/HZ
-    _move(game, move, plant, side)
+    # Receive the last bounce a stride before the plant instead of
+    # stopping at takeoff and backing up to create forward velocity.
+    stride = speed if kind == "layup" else np.zeros(2)
+    _move(game, move, plant-stride*21/HZ, side, stride)
     begin = game.t
     settle = max(21, round(HZ*np.linalg.norm(game.xy[actor]-plant)/2.4))
     if outcome == "block":

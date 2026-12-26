@@ -5,6 +5,7 @@ import numpy as np
 from .physics import GRAVITY, aim, ballistic
 from .routes import curve, unit
 from .rules import PHASES, SETS, Infeasible
+from .strategy import shot_ticks
 from .timeline import HZ
 
 
@@ -173,18 +174,30 @@ def finish(game, outcome, *, set_shot=False):
     direction = unit(rim)
     depth = {"jumper": 4.4, "layup": 1.55, "three": game.court.arc + 0.89}[kind]
     goal = rim - depth * direction + [0.0, 0.64]
+    # The layup spot is a release location. Approach along the side of
+    # the lane so momentum carries the scorer clear of the net on landing.
+    velocity = np.zeros(2)
+    if kind == "layup":
+        velocity = 2.05 * direction
+        goal = goal - velocity * shot_ticks(game.pace) / HZ
     if not game.floor.t:
-        formation(game, p0=goal, p1=goal + [0.5, -1.35])
+        lead = 1.20 if kind == "layup" else 0.50
+        formation(game, p0=goal, p1=goal + [lead, -1.35])
+        if kind == "layup":
+            game.floor.velocity[0] = velocity
+            game.actors[0]["velocity"] = velocity.tolist()
     else:
         here = game.floor.xy[game.floor.t, game.handler]
-        # Brake at the shooting spot. A steering goal alone can be missed
-        # under pressure or overshot before the shooter's last plant.
+        # A steering goal alone can be missed under defensive pressure.
         cycle = 15 + round(47.0 / np.sqrt(game.pace))
         distance = np.linalg.norm(here - goal)
         count = max(1, int(np.ceil(1.5 * distance * HZ / (5.6 * cycle))))
-        route(game, game.handler, count * cycle, goal)
+        route(game, game.handler, count * cycle, goal, velocity=velocity)
         game.drive(goal, cycles=count)
     if game.floor.t < game.end:
+        if kind == "layup":
+            gather = shot_ticks(game.pace) - 23
+            route(game, game.handler, gather, goal + velocity * gather / HZ, velocity=velocity)
         first = len(game.events)
         release = "set_shot" if set_shot and kind == "jumper" else kind
         game.shot(release, make=verb == "make")
