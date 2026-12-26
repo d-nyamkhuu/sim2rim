@@ -3,6 +3,7 @@ import numpy as np
 
 from .routes import right, unit
 from .staging import formation, route
+from .strategy import pass_timing
 from .timeline import HZ
 
 EVENTS = ("hesitation", "crossover", "backdoor_cut", "pass:skip", "double_team", "switch", "roll")
@@ -39,17 +40,38 @@ def _pindown(g, exchange):
 
 
 def _horns(g):
-    formation(g, p0=(5., .1), p1=(6.5, .2), p8=(8.15, 2.25), p6=(8.15, -2.25),
-              p2=(6.5, 5.35), p3=(7.86, 4.8), p7=(9.42, -2.85), p9=(9.36, 2.7))
-    route(g, 8, 285, [8.15, 2.25], [6.6, -.58])
-    route(g, 1, 145, [6.3, .66], [8.15, 2.25])
+    high = (8.15, 2.25)
+    finish = (10.4, -.76)
+    zone = g.floor.defense.startswith("zone")
+    # Match the weak-side defenders to their zones from the start so
+    # they don't have to cross the paint as the high post feeds the cut.
+    weak, strong = (11.5, -4.8), (10.6, 3.9)
+    if g.floor.defense == "zone_32":
+        weak, strong = strong, weak
+    formation(g, p0=(5., .1), p1=(6.75, -.1), p8=high, p6=(8.15, -2.25),
+              p2=(6.5, 5.35), p3=(8.95, 3.45) if zone else (7.86, 4.8),
+              p4=(11.3, -6.6), p5=weak, p7=strong if zone else (9.42, -2.85),
+              p9=(11.4, .4) if zone else (9.36, 2.7))
+    prep, flight, _ = pass_timing(g.xy[0], g.xy[8], g.pace)
+    entry = prep + flight
+    cut = 178
+    route(g, 8, entry+cut, high, [6.6, -.58])
+    route(g, 1, entry, [6.82, 0.], high)
+    if zone:
+        route(g, 3, entry+cut, [9.3, 2.66], high)
+    elif g.floor.defense == "trap":
+        route(g, 9, entry+cut, [9.17, 2.4], high)
     g.pass_to(8)
-    # The point guard runs behind the defender looking toward the high post.
-    route(g, 0, 177, [10.4, -.76], [8.15, 2.25])
-    route(g, 6, 152, [6.75, -3.65], [8.15, 2.25])
+    # The guard bites on the entry pass and turns to chase late,
+    # trailing the cutter instead of running through the bounce.
+    route(g, 0, cut, finish, high)
+    route(g, 1, 100, [6.4, 1.15], high)
+    route(g, 6, 152, [6.75, -3.65], high)
     g.event("cut", actor=0, kind="horns_split")
     g.event("backdoor_cut", actor=0, other=1, target=8)
-    g.hold(101)
+    # Time the feed to arrive on the last stride of the cut.
+    prep, flight, _ = pass_timing(g.xy[8], finish, g.pace, bounce=True)
+    g.hold(cut - prep - flight)
     g.pass_to(0, bounce=True)
 
 

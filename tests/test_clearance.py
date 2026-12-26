@@ -112,3 +112,36 @@ class ClearanceTests(unittest.TestCase):
             opening(g, "halfcourt", reason)
             shooters = [e["actor"] for e in g.events if e["type"] == "free_throw"]
             self.assertEqual(shooters, [0]*attempts)
+
+    def test_horns_entry_and_bounce_clear_bystanders(self):
+        for defense, pace, seed in (("man", 1., 1), ("switch", 1.5, 3),
+                                    ("press", .6, 2), ("trap", 1.8, 4),
+                                    ("zone_23", .6, 2), ("zone_32", .6, 1)):
+            with self.subTest(defense=defense, pace=pace, seed=seed):
+                r = rules.simulate("horns_split", seed, duration=3., warmup=.6, pace=pace,
+                                   defense=defense, hand="left" if seed % 2 == 0 else "right")
+                entry, feed = [e for e in r.events if e["type"] == "pass"][:2]
+                self.assertTrue(feed["bounce"])
+                self.assertEqual((feed["actor"], feed["target"]), (8, 0))
+                for e in (entry, feed):
+                    a = e["tick"]
+                    b = next(c["tick"] for c in r.events if c["type"] == "catch" and c["tick"] > a)
+                    self.assertEqual(r.owner[b], e["target"])
+                    self.assertEqual(sum(c["type"] == "bounce" and a < c["tick"] < b
+                                         for c in r.events), int(e["bounce"]))
+                    others = [i for i in range(10) if i not in (e["actor"], e["target"])]
+                    pose = r.joints[a:b+1, others]
+                    # Include cloth around the torso and shorts. A test of
+                    # the shin alone misses the rising half of a bounce.
+                    segments = [("pelvis", "chest", .38)]
+                    for side in ("l_", "r_"):
+                        segments.extend([(side+"ankle", side+"knee", .24),
+                                         (side+"knee", side+"hip", .29),
+                                         (side+"hand", side+"elbow", .22)])
+                    for start, end, minimum in segments:
+                        p = pose[:, :, J[start]]
+                        axis = pose[:, :, J[end]] - p
+                        gap = r.ball[a:b+1, None] - p
+                        u = (gap*axis).sum(-1)/(axis*axis).sum(-1)
+                        delta = gap - np.clip(u, 0., 1.)[..., None]*axis
+                        self.assertGreater(np.linalg.norm(delta, axis=2).min(), minimum, start)
