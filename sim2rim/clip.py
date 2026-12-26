@@ -7,12 +7,13 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 
 from .core.paths import clip_root_dir, relocate_paths
+from .sim.interactions import InteractionState
 from .world import CAMERA_FIELDS, WORLD_FILE, WorldTimeline
 
 _CLIP_OUTPUTS = {
@@ -105,6 +106,36 @@ def staged_clip(out_dir: str | os.PathLike, *, reuse=False, discard=()):
                 raise
 
 
+def _slice_interactions(scene, archive, first, fps):
+    """Start with the same live pass, screen, trap and shot as the unsliced export."""
+    if not first or not {"action_labels", "ball_state", "people_meta"} <= scene.keys():
+        return
+    if "ball_holder" not in archive or "dead" not in archive:
+        return
+    meta = scene.setdefault("replay_metadata", {})
+    state = InteractionState(**meta.pop("interaction_state", {}))
+    events = [[] for _ in range(first)]
+    events[0].extend(meta.pop("interaction_opening", []))
+    for event in scene.get("events", []):
+        frame = event["frame"]
+        if 0 <= frame < first:
+            events[frame].append(event)
+        elif frame == first and event.get("observed", True) and event.get("t", first / fps) < first / fps - 1e-9:
+            # Its tick precedes the cut but the first visible frame is inside it.
+            # Preserve the edge without inventing an event at time zero.
+            cue = {key: event[key] for key in ("type", "player", "other")}
+            meta.setdefault("interaction_opening", []).append(cue)
+    players = [p["pid"] for p in scene["people_meta"]]
+    holders, dead = archive["ball_holder"], archive["dead"]
+    for i, rows in enumerate(events):
+        actions = dict(zip(players, scene["action_labels"][i], strict=True))
+        for event in rows:
+            state.observe(event, actions)
+        state.advance(holders[i], dead[i], scene["ball_state"][i], actions)
+    if state != InteractionState():
+        meta["interaction_state"] = asdict(state)
+
+
 def _slice_clock(scene, gt, first, last, fps):
     """Keep frame zero at time zero, even if it falls between simulation ticks."""
     clock = scene.get("clock", {})
@@ -140,7 +171,7 @@ def _slice_clock(scene, gt, first, last, fps):
             for key, value in row.get("attrs", {}).copy().items():
                 if key == "end" and row.get("type") == "hesitation":
                     result["attrs"][key] = min(value, end - 1) - begin
-                elif key.endswith("_tick") and isinstance(value, (int, float)):
+                elif (key.endswith("_tick") or (key == "receive" and row.get("type") == "crossover")) and isinstance(value, (int, float)):
                     if begin <= value < end:
                         result["attrs"][key] = value - begin
                     else:
@@ -229,6 +260,7 @@ def slice_clip(src_dir: str | os.PathLike, out_dir: str | os.PathLike,
     if not (math.isfinite(fps) and fps > 0):
         raise ValueError("Expected a positive frame rate")
     with np.load(src / "gt.npz", allow_pickle=False) as npz:
+        _slice_interactions(scene, npz, first, fps)
         gt = {}
         for key, array in npz.items():
             if key in ("track_ids", "rig_positions"):

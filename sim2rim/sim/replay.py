@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rim.timeline import FORMAT
+from rim.timeline import FORMAT, sampling_grid
 from rim.timeline import HZ as TICK_HZ
 from rim.timeline import Replay as Timeline
 
@@ -22,6 +22,7 @@ VERSION = 1
 
 
 def sample_count(duration, fps):
+    """Validate the nearest-tick recording length used by v1 archives."""
     if not (math.isfinite(duration) and math.isfinite(fps) and duration > 0 and fps > 0):
         raise ValueError("Duration and FPS must be positive and finite")
     count = round(duration * fps)
@@ -76,19 +77,30 @@ class Replay:
     metadata: dict = field(default_factory=dict)
     baseline: Replay | None = field(default=None, repr=False)  # optional in-memory comparison
 
-    def sample(self, fps):
-        n = sample_count(self.duration, fps)
+    def sample(self, fps, *, legacy_timing=False):
+        """Use the native tick grid, or reproduce the previous v1 sampling times explicitly."""
+        rate, step, n = sampling_grid(len(self.frames), fps)
+        scale = rate.numerator
+        if legacy_timing:
+            n = sample_count(self.duration, fps)
 
         def output_frame(tick):
-            return min(n - 1, math.ceil(tick * fps / TICK_HZ - 1e-9))
+            if legacy_timing:
+                return min(n - 1, math.ceil(tick * fps / TICK_HZ - 1e-9))
+            return min(n - 1, (int(tick) * scale + step - 1) // step)
 
         frames = []
         previous = -1
         for i in range(n):
-            time = i / fps
-            position = min(i * TICK_HZ / fps, len(self.frames) - 1)
-            tick = math.floor(position + 1e-9)
-            alpha = max(0.0, position - tick)
+            if legacy_timing:
+                time = i / fps
+                position = min(i * TICK_HZ / fps, len(self.frames) - 1)
+                tick = math.floor(position + 1e-9)
+                alpha = max(0.0, position - tick)
+            else:
+                time = i * rate.denominator / scale
+                tick, remainder = divmod(i * step, scale)
+                alpha = remainder / scale if tick + 1 < len(self.frames) else 0.0
             frame = deepcopy(self.frames[tick])
             if alpha:
                 _blend(frame, self.frames[tick + 1], alpha)
@@ -118,7 +130,7 @@ class Replay:
         result["people"] = deepcopy(self.people)
         if self.game is not None:
             result["game"] = self.game
-        if self.selection:
+        if self.selection and (legacy_timing or self.selection["tick"] * scale <= (n - 1) * step):
             result["selection"] = dict(self.selection, frame=output_frame(self.selection["tick"]))
         return result
 

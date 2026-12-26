@@ -48,7 +48,7 @@ class FixedReplayTests(unittest.TestCase):
         for fps, sampled in self.samples.items():
             with self.subTest(fps=fps):
                 self.assertEqual(sampled["fps"], fps)
-                self.assertEqual(len(sampled["frames"]), round(4 * fps))
+                self.assertEqual(len(sampled["frames"]), math.ceil(4 * fps))
                 events = [{k: v for k, v in e.items() if k != "frame"} for e in sampled["events"]]
                 self.assertReplayValueEqual(events, reference_events)
                 for event in sampled["events"]:

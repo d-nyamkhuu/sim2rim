@@ -134,6 +134,24 @@ def _explicit_dests(parser: argparse.ArgumentParser, argv: list[str]) -> set[str
     return {act.dest for act in parser._actions if any(o in present for o in act.option_strings)}
 
 
+def _publish_replay(stage, out, obsolete):
+    """Roll back the recording and its companions together on any publication error."""
+    from contextlib import ExitStack
+
+    staged = list(stage.iterdir())
+    with ExitStack() as rollback:
+        for dest in [*obsolete, *(out / file.name for file in staged)]:
+            if dest.exists() or dest.is_symlink():
+                if dest.is_dir() and not dest.is_symlink():
+                    raise IsADirectoryError(dest)
+                backup = dest.replace(stage / ("old-" + dest.name))
+                rollback.callback(backup.replace, dest)
+        for file in staged:
+            dest = file.replace(out / file.name)
+            rollback.callback(dest.unlink)
+        rollback.pop_all()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sim2rim", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -211,7 +229,9 @@ def main(argv=None):
                 ap.error(str(exc))
 
     if a.cmd == "replay":
+        import hashlib
         from pathlib import Path
+        from tempfile import TemporaryDirectory
 
         from .sim.replay import Replay, record
         from .viewer import write_viewer
@@ -224,9 +244,14 @@ def main(argv=None):
             def same_input(path, dest):
                 return path and dest.exists() and Path(path).samefile(dest)
 
+            def checksum(path):
+                with path.open("rb") as stream:
+                    return hashlib.file_digest(stream, "sha256").hexdigest()
+
+            marker = out / ".sim2rim-baseline.sha256"
             if any(same_input(path, out / "index.html") for path in (a.load, a.compare)):
                 ap.error("Viewer output would overwrite an input file")
-            if not a.load and same_input(a.compare, out / "replay.npz"):
+            if not a.load and any(same_input(a.compare, path) for path in (out / "replay.npz", marker)):
                 ap.error("Recording would overwrite --compare. Choose a different output directory")
             recording = Replay.load(a.load) if a.load else record(
                 duration=a.duration, seed=a.seed, start=a.start, court=a.court or "nba", defense=a.defense or "man",
@@ -238,12 +263,25 @@ def main(argv=None):
             if a.baseline_pose_audit and not baseline:
                 ap.error("--baseline-pose-audit requires a comparison replay")
             out.mkdir(parents=True, exist_ok=True)
-            write_viewer(recording, out / "index.html", baseline=baseline, pose_audit=a.pose_audit,
-                         baseline_pose_audit=a.baseline_pose_audit)
-            if not a.load:
-                recording.save(out / "replay.npz")
-                if baseline and not same_input(a.compare, out / "baseline.npz"):
-                    baseline.save(out / "baseline.npz")
+            with TemporaryDirectory(dir=out) as temp:
+                stage = Path(temp)
+                write_viewer(recording, stage / "index.html", baseline=baseline, pose_audit=a.pose_audit,
+                             baseline_pose_audit=a.baseline_pose_audit)
+                obsolete = []
+                if not a.load:
+                    recording.save(stage / "replay.npz")
+                    target = out / "baseline.npz"
+                    if baseline and not same_input(a.compare, target):
+                        baseline.save(stage / target.name)
+                        digest = checksum(stage / target.name)
+                        (stage / marker.name).write_text(digest)
+                    elif marker.is_file() and not marker.is_symlink():
+                        # Only remove a baseline generated here and still unchanged.
+                        if (not baseline and target.is_file() and not target.is_symlink()
+                                and marker.read_text() == checksum(target)):
+                            obsolete.append(target)
+                        obsolete.append(marker)
+                _publish_replay(stage, out, obsolete)
         except (ValueError, OSError, KeyError) as exc:
             ap.error(str(exc))
         print(f"{len(recording.frames)} ticks at {recording.clock['tick_hz']} Hz. Open {(out / 'index.html').resolve()}")

@@ -98,6 +98,17 @@ class SliceTest(unittest.TestCase):
         self.assertEqual(second["replay_metadata"]["origin"]["required_events"], ["catch", "pass"])
         self.assertEqual(second["replay_metadata"]["origin"]["first_frame"], 4)
 
+    def test_crossover_receive_tick_respects_window_and_nested_slice(self):
+        event = {"type": "crossover", "frame": 4, "tick": 77, "t": 77 / 120, "attrs": {"receive": 124}}
+        self.scene["events"] = [event]
+        self.src.scene_path.write_text(json.dumps(self.scene))
+        clip = self.src.slice(2, 10, self.dst)
+        (row,) = clip.scene["events"]
+        self.assertEqual((row["tick"], row["attrs"]["receive"]), (37, 84))
+        (short,) = clip.slice(1, 3, self.root / "again").scene["events"]
+        self.assertEqual(short["tick"], 17)
+        self.assertNotIn("receive", short["attrs"])
+
     def test_native_tail_is_retained_but_unobserved_and_cannot_be_selected(self):
         self.scene["events"].append(
             {
@@ -186,6 +197,32 @@ class SliceTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.src.render_overlay()
         self.assertEqual(self.src.overlay_path.read_bytes(), b"preserve")
+
+    @unittest.skipUnless(
+        all(find_spec(lib) for lib in ("PIL", "cv2", "scipy")), "requires production extra"
+    )
+    def test_sliced_and_nested_interactions_agree_with_full_export(self):
+        from sim2rim import ClipConfig
+        from sim2rim.export.formats import export_all
+        from sim2rim.pipeline import prepare_clip
+
+        def edges(clip):
+            _, frames = export_all(clip.path, formats=(), rendered=False, id_pass=False)
+            return [f["interactions"] for f in frames]
+
+        for start, first, kind in [("zone_offense", 12, "passing"), ("pnr", 24, "screening")]:
+            with self.subTest(start=start):
+                cfg = ClipConfig(start=start, duration=2, seed=1, fps=30, render=False, mpfb=False)
+                source = Clip(self.root / start)
+                prepare_clip(cfg, str(source.path), progress=lambda _: None)
+                original = edges(source)
+                self.assertIn(kind, {e["kind"] for e in original[first]})
+                cut = source.slice(first, first + 13, self.root / (start + "-cut"))
+                self.assertEqual(edges(cut), original[first:first + 14])
+                nested = cut.slice(1, 10, self.root / (start + "-nested"))
+                self.assertEqual(edges(nested), original[first + 1:first + 11])
+                opening = source.slice(first - 1, first + 2, self.root / (start + "-opening"))
+                self.assertEqual(edges(opening), original[first - 1:first + 3])
 
     @unittest.skipUnless(
         all(find_spec(lib) for lib in ("PIL", "cv2", "scipy")), "requires production extra"

@@ -49,6 +49,19 @@ def _json_scalar(value: Any) -> Any:
     raise TypeError(f"Unsupported replay metadata type {type(value).__name__}")
 
 
+def sampling_grid(ticks: int, fps: float) -> tuple[Fraction, int, int]:
+    """Return rate, scaled tick step and sample count for the half-open recording."""
+    if (not isinstance(fps, Real) or isinstance(fps, bool)
+            or not np.isfinite(float(fps)) or fps <= 0):
+        raise ValueError("fps must be positive and finite")
+    rate = Fraction(str(fps)).limit_denominator(1_000_000)
+    if not rate:
+        raise ValueError("Frame rate is too small")
+    scale, step = rate.numerator, HZ * rate.denominator
+    count = (ticks * scale + step - 1) // step
+    return rate, step, count
+
+
 def event_metadata(event):
     """Preserve a legacy input frame under source_frame in sampled output."""
     if "frame" not in event:
@@ -151,14 +164,8 @@ class Replay:
         hold to the next tick. Positions interpolate except into a cut or past
         the last recorded pose.
         """
-        if (not isinstance(fps, Real) or isinstance(fps, bool)
-                or not np.isfinite(float(fps)) or fps <= 0):
-            raise ValueError("fps must be positive and finite")
-        rate = Fraction(str(fps)).limit_denominator(1_000_000)
-        if not rate:
-            raise ValueError("Frame rate is too small")
-        scale, step = rate.numerator, HZ * rate.denominator
-        count = (len(self) * scale + step - 1) // step
+        rate, step, count = sampling_grid(len(self), fps)
+        scale = rate.numerator
         frames = np.arange(count, dtype=np.int64)
         tick, remainder = np.divmod(frames * step, scale)
         upper = np.minimum(tick + 1, len(self) - 1)

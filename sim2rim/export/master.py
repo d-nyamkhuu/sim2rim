@@ -14,6 +14,7 @@ from ..camera import distort_pixels, floor_homography, project, warp_radial
 from ..core.court import get_court
 from ..core.skeleton import COCO17_IDX, HALPE26_IDX, J
 from ..sim.footwork import GatherTracker
+from ..sim.interactions import InteractionState
 from ..world import read_world_view
 
 DET_CLASSES = ["player", "referee", "ball", "rim", "backboard"]
@@ -225,30 +226,22 @@ def _ball_outline(K, centre, radius, coeffs):
     return [*uv.min(0), *uv.max(0)], abs(xy[:, 0] @ np.roll(xy[:, 1], -1) - xy[:, 1] @ np.roll(xy[:, 0], -1)) / 2
 
 
-def _interactions(frames, contest_targets, pass_targets):
+def _interactions(frames, contest_targets, pass_targets, initial=None, opening=()):
     """Expand exchange events into their observed windup, flight, and contact frames."""
     edges = [set() for _ in frames]
-    passing = screen = trap = shooter = None
+    state = InteractionState(**(initial or {}))
     for fi, row in enumerate(frames):
         objects, game = {o["track_id"]: o for o in row["objects"]}, row["game"]
         holder = game["ball_holder"]
         if pass_targets is not None and pass_targets[fi] >= 0 and holder in objects:
             edges[fi].add(("passing", holder, int(pass_targets[fi])))
-        for event in row["events"]:
-            if not event.get("observed", True):
+        for event in (*opening, *row["events"]) if fi == 0 else row["events"]:
+            edge = state.observe(event, objects)
+            if edge is None:
                 continue
-            kind, src, dst = event["type"], event["player"], event["other"]
-            if kind in ("whistle", "possession_change", "possession_start"):
-                passing = screen = trap = shooter = None
-            if kind in ("shot", "shot_start"):
-                shooter, passing, screen, trap = src, None, None, None
-            if kind in ("catch", "steal", "deflection", "recovery", "block", "out_of_bounds"):
-                passing = None
-            if kind in ("rebound", "made", "missed", "catch", "recovery"):
-                shooter = None
-            if kind in ("pass", "handoff") and src in objects and dst in objects:
-                passing = (src, dst)
-                edges[fi].add(("passing", src, dst))
+            edges[fi].add(edge)
+            if edge[0] == "passing":
+                _, src, dst = edge
                 j = fi - 1
                 while pass_targets is None and j >= 0 and frames[j]["game"]["ball_holder"] == src:
                     prev = next((o for o in frames[j]["objects"] if o["track_id"] == src), None)
@@ -257,33 +250,21 @@ def _interactions(frames, contest_targets, pass_targets):
                         break
                     edges[j].add(("passing", src, dst))
                     j -= 1
-            if kind == "screen":
-                screen = (src, dst)
-                edges[fi].add(("screening", src, dst))
-            if kind == "double_team":
-                trap = (src, dst)
-                edges[fi].add(("double_teaming", src, dst))
-            if kind in ("contest", "block") and dst in objects:
-                edges[fi].add(("contesting", src, dst))
-        if passing and game["ball_state"] == "flight" and not game["dead_ball"]:
-            edges[fi].add(("passing", *passing))
-        else:
-            passing = None
-        if screen and objects[screen[0]]["action_raw"] == "screen" and not game["dead_ball"]:
-            edges[fi].add(("screening", *screen))
-        else:
-            screen = None
-        if trap and holder == trap[1] and not game["dead_ball"]:
-            edges[fi].add(("double_teaming", *trap))
-        else:
-            trap = None
+        state.advance(holder, game["dead_ball"], game["ball_state"],
+                      {pid: o["action_raw"] for pid, o in objects.items()})
+        if state.passing:
+            edges[fi].add(("passing", *state.passing))
+        if state.screen:
+            edges[fi].add(("screening", *state.screen))
+        if state.trap:
+            edges[fi].add(("double_teaming", *state.trap))
         for pid, o in objects.items():
             if (mark := o.get("guarding_pid")) is not None:
                 edges[fi].add(("guarding", pid, mark))
             if game["dead_ball"] or o["action_raw"] not in ("contest", "closeout", "block"):
                 continue
             target = int(contest_targets[fi, pid]) if contest_targets is not None else -1
-            target = shooter if target < 0 else target
+            target = state.shooter if target < 0 else target
             if target in objects and objects[target]["team"] == 1 - o["team"]:
                 edges[fi].add(("contesting", pid, target))
     for row, frame_edges in zip(frames, edges):
@@ -570,7 +551,9 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
             rec[name] = dict(xy=_r(uv.ravel(), 2), vis=vs)
         out.append(rec)
 
-    _interactions(out, gt.get("contest_targets"), gt.get("pass_target"))
+    replay = meta.get("replay_metadata", {})
+    _interactions(out, gt.get("contest_targets"), gt.get("pass_target"),
+                  replay.get("interaction_state"), replay.get("interaction_opening", ()))
     clip = dict(
         teams=meta.get("teams", []), clip_id=os.path.basename(os.path.normpath(clip_dir)),
         width=W, height=H, fps=meta["fps"], n_frames=T, court=court.to_dict(),

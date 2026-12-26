@@ -104,6 +104,31 @@ class ReplaySamplingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             record(duration=0.001)
 
+    def test_partial_last_frame_and_tail_selection_follow_native_grid(self):
+        opts = {"duration": 0.25, "seed": 1, "start": "halfcourt"}
+        recording = record(**opts)
+        recording.events.append({"type": "pass", "tick": 28, "t": 28 / 120, "observed": True})
+        recording.selection = {"required_event": "pass", "tick": 28}
+        for fps in (25, 29.97, 240):
+            with self.subTest(fps=fps):
+                native = simulate(**opts, fps=fps)
+                video = recording.sample(fps)
+                self.assertEqual([f["t"] for f in video["frames"]], [f["t"] for f in native["frames"]])
+                np.testing.assert_allclose(
+                    [f["ball_pos"] for f in video["frames"]],
+                    [f["ball_pos"] for f in native["frames"]], atol=1e-6,
+                )
+                self.assertTrue(video["events"][-1]["observed"])
+                self.assertEqual(video["selection"]["frame"], video["events"][-1]["frame"])
+        self.assertEqual(recording.sample(25)["selection"]["frame"], 6)
+        legacy = recording.sample(25, legacy_timing=True)
+        self.assertEqual([f["t"] for f in legacy["frames"]], [i / 25 for i in range(6)])
+        self.assertEqual(legacy["selection"]["frame"], 5)
+        self.assertFalse(legacy["events"][-1]["observed"])
+        hidden = recording.sample(24)
+        self.assertNotIn("selection", hidden)
+        self.assertFalse(hidden["events"][-1]["observed"])
+
     def test_native_game_opens_without_simulating(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "native.npz"
@@ -113,6 +138,10 @@ class ReplaySamplingTests(unittest.TestCase):
                 play = Replay.load(path)
                 sampled = play.sample(30)
             self.assertEqual(play.clock["simulation_seed"], 13)
+            video = play.sample(25)
+            self.assertEqual([f["t"] for f in video["frames"]], list(native.sample(25)["time"]))
+            play.save(path)
+            self.assertEqual(len(Replay.load(path).sample(25)["frames"]), 3)
             np.testing.assert_array_equal(
                 np.stack([f["joints"] for f in sampled["frames"]]), native.joints[::4]
             )
@@ -170,6 +199,38 @@ class ReplaySamplingTests(unittest.TestCase):
             self.assertEqual(Replay.load(cached).clock, Replay.load(baseline).clock)
             with patch("sys.stderr"), self.assertRaises(SystemExit):
                 main(["replay", "--out", folder, "--load", str(current), "--seed=83"])
+            saved = baseline.read_bytes()
+            plain = ["replay", *args[:-1], "--seed", "84"]
+            main(["replay", "--out", folder, "--load", str(baseline)])
+            self.assertEqual(baseline.read_bytes(), saved)
+            with patch.object(Replay, "save", side_effect=OSError), patch("sys.stderr"), self.assertRaises(SystemExit):
+                main(plain)
+            self.assertEqual(baseline.read_bytes(), saved)
+            # Even a late failure while publishing a staged file must roll back the pair.
+            original = current.read_bytes()
+            replace = Path.replace
+
+            def fail_publish(path, dest):
+                if path.name == "index.html" and dest == root / "index.html":
+                    raise OSError("publish failed")
+                return replace(path, dest)
+
+            with patch.object(Path, "replace", fail_publish), patch("sys.stderr"), self.assertRaises(SystemExit):
+                main(plain)
+            self.assertEqual(current.read_bytes(), original)
+            self.assertEqual(baseline.read_bytes(), saved)
+            main(plain)
+            self.assertFalse(baseline.exists())
+            self.assertEqual(Replay.load(current).clock["initial_seed"], 84)
+            baseline.write_bytes(saved)
+            main([*plain, "--compare", str(baseline)])
+            self.assertEqual(baseline.read_bytes(), saved)
+            main(plain)
+            self.assertEqual(baseline.read_bytes(), saved)
+            main(["replay", *args])
+            baseline.write_bytes(b"replaced by user")
+            main(plain)
+            self.assertEqual(baseline.read_bytes(), b"replaced by user")
 
     @unittest.skipUnless(
         all(find_spec(lib) for lib in ("cv2", "PIL", "scipy")), "requires the production extra"

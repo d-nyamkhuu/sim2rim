@@ -26,7 +26,7 @@ python -m sim2rim replay --load out/refined/replay.npz \
     --compare out/refined/baseline.npz --out out/pair
 ```
 
-Optional `--motion-catalog PATH` and `--solve-contacts` passes also save the original `baseline.npz`. The two views share a tick and a camera. Click either track label to select its timeline, seed and frame details. Both tracks must use the same court and tick count. With an explicit `--compare` file, a new recording saves that comparison as `baseline.npz` instead.
+Optional `--motion-catalog PATH` and `--solve-contacts` passes also save the original `baseline.npz`. The two views share a tick and a camera. Click either track label to select its timeline, seed and frame details. Both tracks must use the same court and tick count. With an explicit `--compare` file, a new recording saves that comparison as `baseline.npz` instead. Recording again without a comparison removes an unchanged baseline created here by the CLI. A hidden checksum file identifies that archive.
 
 ## Pose audits
 
@@ -53,7 +53,7 @@ video = saved.sample(29.97)
 print(saved.clock, video["events"][0])
 ```
 
-All new recordings use the same 120 Hz simulation and pose stages as the production bridge. The v1 sampling API rounds the frame count to the nearest integer. Continuous poses interpolate between ticks except across a cut. Each event keeps its native tick and time, and its output frame is the first sample at or after the event, clamped to the last frame for trailing events. The archive stores full precision. Only the viewer rounds display coordinates.
+All new recordings use the same 120 Hz simulation and pose stages as the production bridge. By default, both native and v1 archives sample every frame time strictly before the end of the stored ticks, including the last partial frame. The output count is the ceiling of `ticks × fps / 120`. A selected event that falls after the last sample stays in the event log without a visible selection. Continuous poses interpolate between ticks except across a cut. Each event keeps its native tick and time, and its output frame is the first sample at or after the event, clamped to the last frame for trailing events. The archive stores full precision. Only the viewer rounds display coordinates.
 
 ## Trim a prepared clip
 
@@ -68,3 +68,5 @@ Both endpoints are inclusive, starting at frame zero. At 6 fps this keeps 23 fra
 The new scene and world retain the game and shot clock readings. A hold already in progress begins at frame zero, with the pivot and accumulated steps intact. Original frame and tick offsets, selection and full-recording diagnostics are under `replay_metadata.origin`. Events after the last visible sample remain on the native clock with `observed=false`. An event selection requires a visible sample.
 
 A prepared slice can be relabeled with `python -m sim2rim relabel out/window` using Blender. For a rendered view the slice also copies each complete RGB or ID image sequence and renumbers scoreboard annotations. A Python camera hook discards these image passes because the original pixels may no longer line up with the camera. Relabeling can regenerate an overlay from a complete RGB sequence. A missing sequence still permits geometry-only labels.
+
+To reproduce the frame timing of a pre-rewrite v1 export, use `saved.sample(25, legacy_timing=True)`. This rounds `duration × fps` to the nearest integer and keeps the old selection frame even when the event lands beyond the final sample. For a 0.25 second recording at 25 fps this returns six frames. The default returns seven.
