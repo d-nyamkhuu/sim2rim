@@ -253,7 +253,7 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
     return elbow, wrist, palm, error
 
 
-def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius):
+def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots):
     reach = np.empty((len(p), 2))
     h = rig.height
     intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender)
@@ -285,7 +285,8 @@ def _balance(p, feet):
 
 
 def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
-          defender=False, feet=None, targets=None, side=1, focus=None, ball_radius=None):
+          defender=False, feet=None, targets=None, side=1, focus=None, ball_radius=None,
+          shots=()):
     """Solve a T-tick candidate. All arrays use metres and left/right order.
 
     XY is the pelvis path, facing is a horizontal forward vector, jump is
@@ -293,6 +294,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     palm points [T,2,3]. With ball_radius given, an active target may slide
     on the ball to give the wrist room. Reach and stretch are residuals
     in metres after fitting those contacts.
+    Shots are (release tick, kind, shooting hand index) triples.
     Defender is a scalar or a [T] blend between attacking and guarding.
     The caller owns acceptance and the ball. No motion inputs are modified.
     """
@@ -338,6 +340,6 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     breath = (1-ready)*np.sin(rhythm)
     sway = (1-ready)*np.sin(.76*rhythm+phase)
     stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath)
-    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway)
-    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius)
+    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=shots)
+    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

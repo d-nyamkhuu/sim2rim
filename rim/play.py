@@ -49,12 +49,17 @@ def _candidate(req, choice):
         motions = []
         for i, a in enumerate(group):
             focus = ball.path.copy()
+            shots = ()
             if i == 0 and "release" in choice["times"]:
-                focus[choice["times"]["release"]-45:] = req["rim"]
+                release = choice["times"]["release"]
+                focus[release-45:] = req["rim"]
+                kind = "layup" if req["scenario"] == "layup" else "three"
+                shots = ((release, kind, int(side > 0)),)
             motion = solve(req["actors"][i]["height"], a.xy, a.facing, ball.path,
                            ball.hands[:, i], jump=a.jump, targets=ball.targets[:, i],
                            phase=choice["phase"] + .23*i + .5*(side < 0),
-                           cadence=choice["cadence"], defender=i == 1, side=side, focus=focus)
+                           cadence=choice["cadence"], defender=i == 1, side=side, focus=focus,
+                           shots=shots)
             motions.append(motion)
         reach = max(float(m.reach.max()) for m in motions)
         choice["fits"].append(dict(compact=compact, reach=reach))

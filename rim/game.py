@@ -778,8 +778,10 @@ class Game:
             targets = np.where(np.isnan(palms), ball[:, None]+self.court.ball_radius*support, palms)
             targets = _roll_grip(ball, self.hands[:context, i], targets, self.court.ball_radius)
             look = ball.copy()
+            shots = []
             for e in events:
                 if e["actor"] == i and e["type"] == "release":
+                    shots.append((e["tick"]+self.preroll, e["kind"], int(not person["left_handed"])))
                     hoop = np.array(self.court.rim) * [1-2*(i%2), 1, 1]
                     look[max(0, e["tick"]-45):e["tick"]+7] = hoop
             path = floor.xy[indices, i]
@@ -792,7 +794,8 @@ class Game:
                            self.hands[indices, i], jump=floor.jump[indices, i],
                            phase=self.style[i, 0], cadence=self.style[i, 1],
                            defender=stance[:, i], side=-1 if person["left_handed"] else 1,
-                           targets=targets, focus=focus, ball_radius=self.court.ball_radius)
+                           targets=targets, focus=focus, ball_radius=self.court.ball_radius,
+                           shots=shots)
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
 
