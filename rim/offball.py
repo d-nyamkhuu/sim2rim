@@ -214,26 +214,38 @@ def _withdraw(p, q, rig):
     t = np.arange(len(q))
     elbows = p[:, [J["l_elbow"], J["r_elbow"]]]
     torso = p[:, [J["l_hip"], J["r_hip"], J["pelvis"], J["spine"]]]
-    swing = smooth(1.-abs(t[:, None]-t)/22)
+    swing = smooth(1.-abs(t[:, None]-t)/28)
     lane = unit(p[:, J["pelvis"]]-q[:, J["pelvis"]])
-    for side in "lr":
+    cross = np.cross(UP, lane)
+    for side, sign in (("l", 1), ("r", -1)):
         wrist, palm = q[:, J[side+"_wrist"]], q[:, J[side+"_hand"]]
-        fingers = palm + .7*(palm-wrist)
+        # The palm landmark is less than halfway to the extended fingertips.
+        fingers = palm + 1.2*(palm-wrist)
         hand = np.stack((wrist, palm, fingers), axis=1)
         gap = norm(hand[:, :, None]-elbows[:, None]).min((1, 2))
-        depth = np.maximum(0., .157-gap)
+        depth = np.maximum(0., .183-gap)
         # Lower before crossing and raise after the elbow has passed.
         lift = (depth*swing).max(1)
         near = norm(hand[:, :, None]-torso[:, None])
         need = np.maximum(0., [.18, .18, .22, .24]-near).max((1, 2))
         pull = (need*swing).max(1)
-        taper = smooth(t/12)*smooth((t[-1]-t)/5)
         if max(lift.max(), pull.max()) < .01:
             continue
         shoulder = q[:, J[side+"_shoulder"]]
-        target = palm - taper[:, None]*(1.26*lift[:, None]*UP
-                                       + (.75*lift+1.34*pull)[:, None]*lane)
+        # Sweep around the outside of the hip. Pulling straight back
+        # crowds the cutter's own ribs as the two players turn apart.
+        down = .8*UP + 1.25*lane
+        back = .9*lane - 1.1*sign*cross
+        draw = lift[:, None]*down + pull[:, None]*back
+        # A smoothstep peaks at 1.5 times its average speed. Allow
+        # 8 m/s for unwinding the correction on top of the moving pose.
+        release = max(4., 1.5*HZ*norm(draw[-1])/8.)
+        taper = smooth(t/12)*smooth((t[-1]-t)/release)
+        target = palm - taper[:, None]*draw
+        # Preserve the elbow's bend plane as the wrist changes direction.
         pole = q[:, J[side+"_elbow"]]-shoulder
+        axis = unit(palm-shoulder)
+        pole -= axis*(axis*pole).sum(1, keepdims=True)
         bend = (unit(wrist-q[:, J[side+"_elbow"]])*unit(palm-wrist)).sum(1)
         flex = np.degrees(np.arccos(np.clip(bend, -1., 1.)))
         solved = _articulated_arm(shoulder, target, pole, rig.arm, flex)
