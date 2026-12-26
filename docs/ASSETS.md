@@ -47,7 +47,22 @@ All other textures (court floors, jerseys, balls, crowd, ad boards) are generate
 
 ## Spectators (`assets/crowd/c1_*.npz`)
 
-Derived meshes built with `tools/build_crowd.py` from the CC0 MakeHuman packs listed below (`makehuman_system_assets`, `hair01`, `skins`): bodies, skins, clothes (`male_casualsuit01-06`, `male_worksuit01`, `male_elegantsuit01`, `female_casualsuit01-02`, `female_sportsuit01`, `female_elegantsuit01`, `shoes01-06`), and hair. Textures are baked to vertex colors; no MPFB code is contained in the files. License of the result: **CC0-1.0**. Players and referees also wear `shoes02/04/05/06` from the same CC0 pack (fitted at bake time).
+The 60 checked-in spectators use the MakeHuman CC0 packs installed by
+`tools/mpfb/setup.sh`. Each spectator has a detailed courtside mesh and a
+lighter version for distant rows. Both levels share a pose and include
+baked corner colours for skin, eyes, brows, hair, clothing and shoes.
+Jackets and shirts have a separate tint mask. The source garments are
+`male_casualsuit02–06`, `male_elegantsuit01`, `female_casualsuit01–02` and
+`shoes01–06`. Some models wear `wdg_scruffy_beard`. No MPFB code is
+included in the meshes. The resulting data is licensed **CC0-1.0**.
+
+The production renderer loads these meshes without MPFB. To rebuild the
+library after installing the extension and the CC0 data, run
+`blender -b --factory-startup -P tools/build_crowd.py -- assets 60`.
+An external `SIM2RIM_ASSETS_DIR` may supply a custom crowd, including
+older single-level meshes. For an unmodified copy of the original 60
+single-level assets, the renderer automatically uses the current bundled
+library and leaves the external files alone.
 
 ---
 

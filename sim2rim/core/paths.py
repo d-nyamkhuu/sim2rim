@@ -1,6 +1,7 @@
 """Repository / asset / clip path resolution and portable relative-path helpers."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,24 @@ _SCENE_LIST_PATHS = {
 def current_assets_dir() -> str:
     """Resolve the active shared assets directory (honouring runtime `SIM2RIM_ASSETS_DIR` overrides)."""
     return os.path.abspath(os.environ["SIM2RIM_ASSETS_DIR"]) if os.environ.get("SIM2RIM_ASSETS_DIR") else ASSETS_DIR
+
+
+def spectator_files(root: str = ROOT) -> tuple[Path, ...]:
+    """Prefer a custom crowd, upgrading only an exact copy of the old stock library."""
+    bundled = _DEFAULT_ASSETS / "crowd"
+    local = Path(current_assets_dir() if root == ROOT else Path(root, "assets")) / "crowd"
+    files = tuple(sorted(local.glob("c*.npz")))
+    if local == bundled or root != ROOT:
+        return files
+    # Setup copied the original 60 single-level meshes into external roots.
+    # Match the concatenated files in lexical order, never rewriting the copy.
+    if tuple(p.name for p in files) == tuple(f"c1_{i:02}.npz" for i in range(60)):
+        digest = hashlib.sha256()
+        for path in files:
+            digest.update(path.read_bytes())
+        if digest.hexdigest() == "7a067b450ea7c129c9f21b21d08e642c05cc117fb47b8ed58d86b23d07fe154e":
+            return tuple(sorted(bundled.glob("c*.npz"))) or files
+    return files or tuple(sorted(bundled.glob("c*.npz")))
 
 
 def clip_root_dir(clip_or_view_dir: str | os.PathLike) -> Path:
