@@ -7,7 +7,7 @@ import numpy as np
 from . import shooting
 from .anatomy import UP, Rig, axes, limb, norm, smooth, unit, xyz
 from .impulse import elevation
-from .gait import blur, runs, steps
+from .gait import blur, relocate, runs, steps
 from .timeline import HZ, J, JOINTS
 from .upper import RECEIVE_TICKS, _arm_intent, _torso, receptions
 
@@ -55,6 +55,9 @@ def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots=())
     # into a ready stance, while defenders sit lower over a wider base.
     depth = .009 + .023*ready + .011*bob + .0015*breath
     depth += defender*(.102-.075*ready)
+    # Absorb the slide over a bent support leg. A small lateral step
+    # should not pop the hips upward as the feet draw together.
+    depth += gait.slide*(.036-.014*defender-.008*bob)
     pelvis = root.copy()
     pelvis[:, 2] = elevation(rig, jump, depth, gait, shots)
     offset = .053*h*left[:, None]*np.array([1., -1.])[None, :, None]
@@ -322,7 +325,7 @@ def _balance(p, feet):
 
 def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
           defender=False, feet=None, targets=None, side=1, focus=None, ball_radius=None,
-          shots=(), reversals=()):
+          shots=(), reversals=(), off_ball=False):
     """Solve a T-tick candidate. All arrays use metres and left/right order.
 
     XY is the pelvis path, facing is a horizontal forward vector, jump is
@@ -333,6 +336,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     Shots are (release tick, kind, shooting hand index) triples.
     Reversals are ticks of maximum forward travel on a stepback.
     Defender is a scalar or a [T] blend between attacking and guarding.
+    off_ball lets free players slide and turn into cuts between touches.
     The caller owns acceptance and the ball. No motion inputs are modified.
     """
     rig = Rig(height)
@@ -366,7 +370,12 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
         feet = track(feet, (2,), bool)
     if targets is not None:
         targets = track(targets, (2, 3))
-    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side, ball, shots, reversals)
+    free, facing = None, f
+    if off_ball:
+        f, free = relocate(root, f, left, hands, jump, defender, ball)
+        left = np.cross(UP, f)
+    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side,
+                 ball, shots, reversals, free, facing)
     p = np.empty((n, len(JOINTS), 3))
     # Anticipate short hand contacts and keep a stable stance across
     # dribble gaps. Breathing and weight shifts fade out during movement.

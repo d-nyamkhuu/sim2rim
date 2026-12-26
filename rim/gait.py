@@ -45,9 +45,49 @@ class Steps:
     in_flight: np.ndarray
     retreat: np.ndarray
     reversal: np.ndarray
+    free: np.ndarray
+    slide: np.ndarray
 
 
-def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
+def relocate(root, forward, left, hands, jump, defender, ball):
+    """Open the hips into a sustained cut while the chest can still see play."""
+    # Preserve the gather, dribble gaps, contest and recovery. Ease back
+    # into off-ball movement once the last follow-through has cleared.
+    t = np.arange(len(root))
+    busy = hands.any(1) | (jump > 0.)
+    since = t - np.maximum.accumulate(np.where(busy, t, -HZ))
+    until = np.minimum.accumulate(np.where(busy, t, len(t)+HZ)[::-1])[::-1] - t
+    free = smooth((since-44)/33)*smooth((until-58)/33)
+    # A close defender stays square through the initial drive.
+    near = smooth((3.1-norm(ball[:, :2]-root[:, :2]))/1.55)
+    free *= 1.-blur(near*defender, 60)
+    # Read the direction of the next step over a third of a second.
+    # A brief lateral adjustment stays a slide. A runner opens toward
+    # travel without whipping around when a cut starts as a backpedal.
+    radius = HZ//6
+    velocity = (root[np.minimum(t+radius, len(t)-1)]-root[np.maximum(t-radius, 0)])*(HZ/(2*radius))
+    across = (velocity*left).sum(1)
+    along = (velocity*forward).sum(1)
+    angle = np.arctan2(across, np.maximum(.62, along))
+    angle *= smooth((norm(velocity)-1.15)/1.6)*smooth((along+2.4)/1.9)
+    window = 2*radius+1
+    turn = np.convolve(np.pad(angle, radius, mode="edge"), np.full(window, 1/window), "valid")
+    # The route itself may already be turning. Share the remaining
+    # rotation budget over the turn and the return to a square stance.
+    heading = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
+    change = np.diff(heading, prepend=heading[0])
+    opened = np.zeros_like(turn)
+    for sign in (1., -1.):
+        wanted = np.maximum(sign*turn, 0.)*.92*free
+        enter = np.cumsum(np.maximum(0., 6.4/HZ-sign*change))
+        leave = np.cumsum(np.maximum(0., 6.4/HZ+sign*change))
+        allowed = np.minimum.accumulate(wanted-enter)+enter
+        opened += sign*(np.minimum.accumulate((allowed+leave)[::-1])[::-1]-leave)
+    yaw = np.where(free > 0., opened, 0.)[:, None]
+    return np.cos(yaw)*forward + np.sin(yaw)*left, free
+
+
+def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs, slide):
     # Keep a shorter stance as speed rises. A short double-support walk
     # transitions into running with brief unsupported intervals.
     scale = speed * 1.94/height
@@ -68,6 +108,9 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
                       .43*height*freq/np.maximum(speed, .05))
     duty = np.maximum(duty, np.maximum(.21, 1-.41*freq))
     duty = np.minimum(duty, 1.-.53*shuffle)
+    # A sliding defender transfers support to the other shoe before
+    # drawing the trailing leg in. Reserve flight for the running stride.
+    duty = np.maximum(duty, .54*slide)
     left = abs((cycle + .5) % 1 - .5)
     feet = np.column_stack((left, .5 - left)) <= .5*duty[:, None]
     feet[freq < 1.e-7] = True
@@ -193,7 +236,7 @@ def _stepback(feet, root, forward, jump, hand, height, pivot, anchors):
     return True
 
 
-def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws, anchors):
+def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width, throws, anchors, slide):
     h = rig.height
     sign = 1 - 2*i
     # A modest toe-out and yaw towards travel for cutting and shuffling.
@@ -328,6 +371,8 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, widt
             target[swing], blend[swing] = point, weight
             pitch[swing] += (angle-pitch[swing])*weight
         else:
+            # Skim the trailing shoe along the floor during a slide.
+            intensity = intensity*(1.-.58*slide[swing])
             base[swing, 2] += intensity*h*arc*(.024 + .034*drive[swing])
             pitch[swing] += intensity*.44*drive[swing]*arc*(1-u)
     direction = np.column_stack((np.cos(yaw), np.sin(yaw), np.zeros(len(yaw))))
@@ -571,23 +616,35 @@ def _turn_shoe(shoe, pivot, direction, yaw, rock):
         point[:, 1] += s*x+(c-1)*y
 
 
-def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None, shots=(), reversals=()):
+def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None,
+          shots=(), reversals=(), free=None, facing=None):
     velocity = blur(rate(root), 8)
-    yaw = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
+    # Keep the cadence clock on the planned route. Opening the hips
+    # now must not change which shoe is down on a later dribble.
+    facing = forward if facing is None else facing
+    yaw = np.unwrap(np.arctan2(facing[:, 1], facing[:, 0]))
     turn_rate = blur(abs(rate(yaw)), 8)
     speed = norm(velocity)
     across = abs((velocity*left).sum(axis=1))
-    lateral = smooth((across/np.maximum(speed, .05)-.38)/.44)
-    shuffle = lateral*smooth((speed-.25)/.75)
+    cadence_across = abs(velocity[:, 1]*facing[:, 0]-velocity[:, 0]*facing[:, 1])
+    def sliding(lateral):
+        return smooth((lateral/np.maximum(speed, .05)-.38)/.44)*smooth((speed-.25)/.75)
+    shuffle = sliding(across)
+    if free is None:
+        free = slide = np.zeros(len(root))
+    else:
+        slide = free*blur(shuffle, 40)
     arcs = tuple(flights(runs(jump > 0), speed, shots, side))
-    scheduled, cycle, drive, load, freq = _schedule(speed, turn_rate, shuffle, jump, phase,
-                                                   cadence, rig.height, arcs)
+    scheduled, cycle, drive, load, freq = _schedule(speed, turn_rate, sliding(cadence_across), jump, phase,
+                                                   cadence, rig.height, arcs, slide)
     width = .087 + .078*defender - (.023+.04*defender)*drive
     # Step length is speed divided by twice the cycle frequency. Leave
     # space between the ankles even when the nearer foot leads the stride.
     travel = across / np.maximum(freq, .5)
     opening = np.minimum(.167, .042+.25*travel/rig.height)
     width += shuffle*np.maximum(0., opening-width)
+    # Give a small adjustment room to finish with the feet apart.
+    width += slide*np.maximum(0., .122-width)
     retreat = retreat_load(velocity, forward, arcs)
     width += .048*retreat
     throws = [(tick, hand) for tick, kind, hand in shots if kind in ("free_throw", "set_shot")]
@@ -603,7 +660,8 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
         for tick, hand in throws:
             plant_throw(feet, root, jump, rig.height, tick, hand)
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
-                   velocity, drive, arcs, width, throws, anchors[i]) for i in (0, 1)]
+                   velocity, drive, arcs, width, throws, anchors[i], slide) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
     _separate(tracks, feet, left, rig.height, ball, root)
-    return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots), retreat, reversal)
+    return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots),
+                 retreat, reversal, free, slide)

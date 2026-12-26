@@ -125,6 +125,51 @@ class Footwork(unittest.TestCase):
             self.assertGreater(separation.min(), .12)
             self.assertLess(body.stretch.max(), 1e-10)
 
+    def test_weak_side_slide_stays_grounded_then_opens_into_a_run(self):
+        t = np.arange(4*HZ)/HZ
+        forward = np.tile([1., 0.], (len(t), 1))
+        ball = np.tile([6., 0., 1.4], (len(t), 1))
+        speed = 1.15+2.85*np.clip((t-1.5)/.6, 0., 1.)
+        for sign in (-1., 1.):
+            path = np.column_stack((0*t, sign*np.cumsum(speed)/HZ))
+            motion = solve(1.94, path, forward, ball, np.zeros_like(path, bool),
+                           defender=.3, off_ball=True)
+            p = motion.joints
+            slide = slice(30, 150)
+            run = slice(300, 420)
+            self.assertTrue(motion.feet[slide].any(axis=1).all())
+            gap = p[slide, J["l_ankle"], 1]-p[slide, J["r_ankle"], 1]
+            self.assertGreater(gap.min(), .15)
+            self.assertLess(gap.max(), .45*1.94)
+            self.assertLess(p[slide, J["pelvis"], 2].max(), Rig(1.94).hip-.10)
+            self.assertLess(p[slide, J["l_heel"], 2].max(), .08)
+            hips = p[:, J["r_hip"]]-p[:, J["l_hip"]]
+            self.assertLess(abs(hips[slide, 0]).max(), .01)
+            self.assertGreater((sign*hips[run, 0]).min(), .17)
+            self.assertLess(np.linalg.norm(np.diff(hips, axis=0), axis=1).max()*HZ, 1.3)
+            self.assertLess(motion.stretch.max(), 1.e-9)
+
+    def test_opening_hips_does_not_rephase_a_later_ball_contact(self):
+        t = np.arange(4*HZ)/HZ
+        forward = np.tile([1., 0.], (len(t), 1))
+        path = np.column_stack((0*t, 3.*t))
+        ball = np.column_stack((path+[.5, 0.], 1.3+0*t))
+        hands = np.zeros_like(forward, bool)
+        hands[330:370] = True
+        route = (1.94, path, forward, ball, hands)
+        planned = solve(*route)
+        realized = solve(*route, off_ball=True)
+        self.assertGreater(abs(planned.joints[120]-realized.joints[120]).max(), .2)
+        np.testing.assert_array_equal(realized.feet[330:370], planned.feet[330:370])
+        # The leg solve can absorb tiny differences in adjacent foot
+        # placements vertically. The hip heading and both grips are fixed.
+        def axis(m):
+            return m.joints[330:370, J["l_hip"]]-m.joints[330:370, J["r_hip"]]
+        np.testing.assert_allclose(axis(realized), axis(planned), atol=1.e-8)
+        contacts = [J["l_hand"], J["r_hand"]]
+        np.testing.assert_allclose(realized.joints[330:370, contacts],
+                                   planned.joints[330:370, contacts], atol=1.e-8)
+
     def test_no_extra_hop_on_set_jumps(self):
         t = np.arange(360)/HZ
         jump = np.maximum(0., 4.905*(t-1)*(1.5-t))
