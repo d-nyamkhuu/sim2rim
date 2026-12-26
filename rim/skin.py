@@ -160,15 +160,20 @@ def skin(joints, actor, build=True):
         ],
         20,
     )
-    m.oval(head - 0.018 * Z + 0.100 * X, 0.015 * X, 0.014 * Y, 0.024 * Z, "skin")
+    m.landmarks = joints.copy()
+    m.landmarks[J["head_top"]] = head + 0.145 * Z + 0.002 * X
+    m.landmarks[J["nose"]] = head - 0.018 * Z + 0.100 * X
+    m.oval(m.landmarks[J["nose"]], 0.015 * X, 0.014 * Y, 0.024 * Z, "skin")
     m.oval(head - 0.062 * Z + 0.101 * X, 0.003 * X, 0.023 * Y, 0.004 * Z, "lip")
     m.oval(head - 0.034 * X + 0.029 * Z, 0.076 * X, 0.091 * Y, 0.092 * Z, "hair", 16)
-    for s in (-1, 1):
+    for label, s in (("r", -1), ("l", 1)):
+        ear = J[label + "_ear"]
+        eye = J[label + "_eye"]
+        m.landmarks[ear] = head + s * 0.086 * Y - 0.012 * Z
+        m.landmarks[eye] = head + s * 0.036 * Y + 0.014 * Z + 0.093 * X
+        m.oval(m.landmarks[ear], 0.018 * X, 0.013 * Y, 0.029 * Z, "skin")
         m.oval(
-            head + s * 0.086 * Y - 0.012 * Z, 0.018 * X, 0.013 * Y, 0.029 * Z, "skin"
-        )
-        m.oval(
-            head + s * 0.036 * Y + 0.014 * Z + 0.093 * X,
+            m.landmarks[eye],
             0.005 * X,
             0.011 * Y,
             0.006 * Z,
@@ -355,20 +360,20 @@ def skin(joints, actor, build=True):
         heel, toe = point("heel"), point("toe")
         travel = unit(toe - heel, front)
         vertical, negative_left = axes(travel, UP)
-        # Heel-to-toe rolls rotate the sole; outsole thickness includes the
-        # landmark's rest offset. Each row outlines a sneaker at that height.
+        # Heel and toe are floor contacts. Keep each row inside their
+        # longitudinal span, including during rolls about either end.
         length = np.linalg.norm(toe - heel)
         rows = []
         for h, rx, ry, shift, mat in [
-            (-0.011, 0.55, 0.057, 0.51, "ink"),
-            (-0.001, 0.58, 0.062, 0.51, "ink"),
-            (0.019, 0.58, 0.064, 0.51, "sock"),
-            (0.027, 0.55, 0.061, 0.50, "sock"),
-            (0.035, 0.54, 0.060, 0.48, "stripe"),
-            (0.058, 0.52, 0.056, 0.46, "shoe"),
-            (0.077, 0.37, 0.054, 0.32, "shoe"),
-            (0.115, 0.26, 0.056, 0.205, "shoe"),
-            (0.129, 0.23, 0.054, 0.20, "kit"),
+            (0.0, 0.50, 0.057, 0.50, "ink"),
+            (0.009, 0.50, 0.062, 0.50, "ink"),
+            (0.019, 0.50, 0.064, 0.50, "sock"),
+            (0.027, 0.50, 0.061, 0.50, "sock"),
+            (0.035, 0.48, 0.060, 0.48, "stripe"),
+            (0.058, 0.46, 0.056, 0.46, "shoe"),
+            (0.077, 0.32, 0.054, 0.32, "shoe"),
+            (0.115, 0.205, 0.056, 0.205, "shoe"),
+            (0.129, 0.20, 0.054, 0.20, "kit"),
             (0.13, 0.17, 0.045, 0.20, "sock"),
         ]:
             rows.append(

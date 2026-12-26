@@ -11,6 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import numpy as np
 from .timeline import Replay
+from .dimensions import COURTS
 from .skin import skin, unit
 
 PRESETS = {
@@ -25,7 +26,7 @@ def camera_track(replay, samples, fps, view):
     """Smoothly follow the ball, retaining feet and clearance for shot arcs."""
     close = view == "side"
     direction = unit(
-        np.array([-0.26, -1.0, 0.23]) if close else np.array([-0.28, -1.0, 0.63])
+        np.array([0.48, -1.0, 0.23]) if close else np.array([-0.28, -1.0, 0.63])
     )
     ball = samples["ball"].astype(float)
     center = ball.copy()
@@ -82,6 +83,8 @@ def configure(scene, preset, device):
         else:
             raise RuntimeError("No supported Cycles GPU detected")
         scene.cycles.device = "GPU"
+        if backend == "OPTIX":
+            scene.cycles.denoiser = "OPTIX"
     else:
         scene.cycles.device = "CPU"
     width, height, spp = PRESETS[preset]
@@ -154,7 +157,7 @@ def render(args):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     configure(scene, args.preset, args.device)
-    court.build(replay.meta.get("rim", [12.7254, 0, 3.048]))
+    court.build(COURTS[replay.meta.get("court", "nba")])
     ball = court.ball()
     meshes = [
         player(a, j).data for a, j in zip(replay.actors, samples["joints"][args.start])

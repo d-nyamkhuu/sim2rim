@@ -134,7 +134,10 @@ def ball():
     return obj
 
 
-def build(rim):
+def build(dimensions):
+    rim = dimensions.rim
+    lane = dimensions.lane_width
+    distance = dimensions.free_throw
     batch = Batch()
     floor = material("Deep blue", "10253f", 0.31)
     paint = material("Lane", "27657b", 0.37)
@@ -161,7 +164,7 @@ def build(rim):
         )
     ]
     rng = np.random.default_rng(13)
-    X, Y = 14.3256, 7.62
+    X, Y = dimensions.length / 2, dimensions.width / 2
     batch.rect(0, 0, 40, 26, -0.01, floor)
     batch.rect(0, 0, 2 * X, 2 * Y, -0.002, planks[0])
     for y in np.linspace(-Y, Y, 101)[:-1]:
@@ -173,39 +176,59 @@ def build(rim):
             batch.rect(
                 x + step / 2,
                 y + Y / 100,
-                step - 0.003,
+                max(0.0001, step - 0.003),
                 2 * Y / 100 - 0.002,
                 0,
                 planks[int(rng.integers(len(planks)))],
             )
             x += step
     batch.rect(0, 0, 0.05, Y * 2, 0.002, ink)
-    batch.arc(0, 0, 1.83, 0.055, 0.003, ink)
+    batch.arc(0, 0, dimensions.circle, 0.055, 0.003, ink)
     batch.arc(0, 0, 1.7, 0.035, 0.003, ink)
     batch.arc(0, 0, 0.67, 1.34, 0.004, paint)
     batch.arc(0, 0, 1.25, 0.055, 0.005, white)
     for s in (-1, 1):
         x = abs(rim[0]) * s
         h = rim[2]
-        ft = (X - 5.79) * s
+        ft = (X - distance) * s
         batch.rect(0, s * Y, X * 2, 0.055, 0.006, white)
         batch.rect(s * X, 0, 0.055, Y * 2, 0.006, white)
-        batch.rect(s * (X - 5.79 / 2), 0, 5.79, 4.88, 0.001, paint)
-        batch.rect(ft, 0, 0.055, 4.88, 0.003, white)
-        batch.arc(ft, 0, 1.83, 0.055, 0.004, white)
-        a = math.asin(6.706 / 7.24)
+        batch.rect(s * (X - distance / 2), 0, distance, lane, 0.001, paint)
+        batch.rect(ft, 0, 0.055, lane, 0.003, white)
+        batch.arc(ft, 0, dimensions.circle, 0.055, 0.004, white)
+        a = math.asin(dimensions.corner / dimensions.arc)
         theta = pi if s == 1 else 0
-        batch.arc(x, 0, 7.24, 0.055, 0.003, ink, theta - a, theta + a)
-        batch.arc(x, 0, 1.22, 0.055, 0.003, white, theta - pi / 2, theta + pi / 2)
-        corner = abs(x) - 7.24 * cos(a)
+        batch.arc(x, 0, dimensions.arc, 0.055, 0.003, ink, theta - a, theta + a)
+        batch.arc(
+            x,
+            0,
+            dimensions.restricted,
+            0.055,
+            0.003,
+            white,
+            theta - pi / 2,
+            theta + pi / 2,
+        )
+        corner = abs(x) - dimensions.arc * cos(a)
         for d in (-1, 1):
-            batch.rect(s * (X - 5.79 / 2), d * 2.44, 5.79, 0.055, 0.003, white)
-            batch.rect(s * (X + corner) / 2, d * 6.706, X - corner, 0.055, 0.003, ink)
+            batch.rect(
+                s * (X - distance / 2), d * lane / 2, distance, 0.055, 0.003, white
+            )
+            batch.rect(
+                s * (X + corner) / 2,
+                d * dimensions.corner,
+                X - corner,
+                0.055,
+                0.003,
+                ink,
+            )
             batch.rect(s * (X - 8.55), d * (Y - 0.45), 0.055, 0.90, 0.003, ink)
             for dx in (2.12, 2.43, 3.32, 4.29, 5.25):
-                batch.rect(s * (X - dx), d * 2.56, 0.055, 0.24, 0.004, white)
+                batch.rect(
+                    s * (X - dx), d * (lane / 2 + 0.12), 0.055, 0.24, 0.004, white
+                )
         # Clear acrylic backboard, padded lower edge, frame and target.
-        board = x + s * 0.381
+        board = s * dimensions.board
         acrylic = material("Acrylic", "90cbdb")
         tree = acrylic.node_tree
         mix = tree.nodes.new("ShaderNodeMixShader")
@@ -239,7 +262,7 @@ def build(rim):
             "Rim",
             [
                 [
-                    (x + 0.232 * cos(t), 0.232 * sin(t), h)
+                    (x + 0.2406 * cos(t), 0.2406 * sin(t), h)
                     for t in np.linspace(0, tau, 97)
                 ]
             ],
@@ -302,7 +325,7 @@ def build(rim):
                     batch.box(
                         0.625 * j, y - s * 0.20, z + 0.18, 0.52, 0.39, 0.12, floor
                     )
-        batch.box(s * 18, 0, 4, 0.2, 23, 8, dark)
+        batch.box(s * 23, 0, 4, 0.2, 23, 8, dark)
     batch.finish()
     for x, y, z, power, w in [
         (-8, -4, 10, 1500, 7),
