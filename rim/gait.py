@@ -65,7 +65,8 @@ def relocate(root, forward, left, hands, jump, defender, ball):
     # A brief lateral adjustment stays a slide. A runner opens toward
     # travel without whipping around when a cut starts as a backpedal.
     radius = HZ//6
-    velocity = (root[np.minimum(t+radius, len(t)-1)]-root[np.maximum(t-radius, 0)])*(HZ/(2*radius))
+    lo, hi = np.maximum(t-radius, 0), np.minimum(t+radius, len(t)-1)
+    velocity = (root[hi]-root[lo])*(HZ/np.maximum(hi-lo, 1))[:, None]
     across = (velocity*left).sum(1)
     along = (velocity*forward).sum(1)
     angle = np.arctan2(across, np.maximum(.62, along))

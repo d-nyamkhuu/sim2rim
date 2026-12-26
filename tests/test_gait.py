@@ -149,6 +149,16 @@ class Footwork(unittest.TestCase):
             self.assertLess(np.linalg.norm(np.diff(hips, axis=0), axis=1).max()*HZ, 1.3)
             self.assertLess(motion.stretch.max(), 1.e-9)
 
+    def test_partial_strides_at_cut_edges_keep_the_running_heading(self):
+        t = np.arange(HZ)/HZ
+        forward = np.tile([1., 0.], (len(t), 1))
+        path = np.column_stack((0*t, 3.*t))
+        ball = np.tile([6., 0., 1.4], (len(t), 1))
+        p = solve(1.94, path, forward, ball, np.zeros_like(path, bool), off_ball=True).joints
+        hips = p[:, J["r_hip"]]-p[:, J["l_hip"]]
+        self.assertGreater(hips[:, 0].min(), .17)
+        np.testing.assert_allclose(np.ptp(hips, axis=0), 0., atol=1.e-8)
+
     def test_opening_hips_does_not_rephase_a_later_ball_contact(self):
         t = np.arange(4*HZ)/HZ
         forward = np.tile([1., 0.], (len(t), 1))
