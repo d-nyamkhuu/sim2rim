@@ -119,7 +119,7 @@ def _tip(game, start):
             0.0, 0.5 * GRAVITY * dt * (air / HZ - dt)
         )
     reach = game.actors[8]["height"] * 1.08 + game.floor.jump[tip, 8]
-    target = np.array([-0.14, 0, reach])
+    target = np.array([-0.14, -0.12, reach])
     goal = np.r_[xy[0] + unit(-xy[0]) * 0.46, 1.41]
     launch = np.array([0.0, -0.18, 1.75])
     arm = np.linspace(0.0, 1.0, 17)[:, None]

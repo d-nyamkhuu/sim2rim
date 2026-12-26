@@ -52,3 +52,12 @@ class ClearanceTests(unittest.TestCase):
                 expected = ballistic(r.ball[start], launch["velocity"], np.arange(stop-start+1))
                 np.testing.assert_allclose(r.ball[start:stop+1], expected, atol=1e-6)
                 self.check_window(r, start, stop)
+
+    def test_tips_and_dead_ball_returns(self):
+        for name, seed in (("jump_ball", 1), ("tipoff", 2), ("goaltending", 2),
+                           ("foul_shooting", 4), ("pregame_warmup", 3)):
+            with self.subTest(name=name, seed=seed):
+                r = clip(name, seed)
+                catch = max(e["tick"] for e in r.events if e["type"] == "catch")
+                self.check_window(r, 0, catch)
+                self.assertLess(abs(palm_distance(r)[r.hands]).max(), .04)

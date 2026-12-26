@@ -173,7 +173,17 @@ class Floor:
         if action == "retrieve":
             # Clear the lane after a score. The team conceding the basket
             # retrieves it unopposed, including behind the end line.
-            targets[attack, 0] -= 5.5*sign
+            if chase == handler:
+                # After a whistle the shooter can collect the ball to
+                # reset. Defenders peel away from its return corridor.
+                lane = unit(hoop-focus)
+                normal = np.array([-lane[1], lane[0]])
+                nearby = defense[distance(now[defense], focus) < 2.8]
+                lateral = (targets[nearby]-focus) @ normal
+                side = np.copysign(1., (now[nearby]-focus) @ normal)
+                targets[nearby] += (side*np.maximum(0., 1.4-side*lateral))[:, None]*normal
+            else:
+                targets[attack, 0] -= 5.5*sign
         targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
         if chase >= 0:
             # Leave room for the forward head lean and the horizontal travel

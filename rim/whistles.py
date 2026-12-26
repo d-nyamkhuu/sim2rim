@@ -397,7 +397,8 @@ def _swat(g):
         "score", kind="jumper", team=0, points=2, score=g.score.copy(), awarded=True
     )
     # The ball never passed through the hoop. Continue the swat to a real catch.
-    g.advance(touch + 56, g.xy[0], "hold", paused=True)
+    focus = g.xy[0] + 0.56 * unit(goal[:2] - g.xy[0])
+    g.advance(touch + 56, g.xy[0], "retrieve", paused=True, focus=focus, chase=0)
     v = aim(goal, g.grip(0, g.t), 56)
     g.ball[touch : g.t + 1] = ballistic(goal, v, np.arange(57))
     g.event("tip", 1, touch, velocity=v.tolist())

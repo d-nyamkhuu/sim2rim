@@ -449,9 +449,13 @@ class Game:
         takeoff, land = release-23, release+38
         hoop = self.rim()
         target = self.xy[actor].copy()
+        # On a hard backpedal the head comes forward as the player
+        # brakes. Keep the gather lower until the feet are set.
+        retreat = -self.floor.velocity[actor] @ self.floor.facing[start, actor]
+        gather = .74-.055*np.clip((retreat-1.)/2., 0., 1.)
         self.event("gather")
         self.advance(takeoff, target, "shoot", paused=paused)
-        self.carry(start, .37, .07, .74)
+        self.carry(start, .37, .07, gather)
         # A player dribbling with the weak hand now has a two-hand gather.
         self._control(actor)
         if not paused:
@@ -570,7 +574,7 @@ class Game:
             horizon = int(available[k])
             focus = path[horizon, :2]
             until = release+horizon
-            action = "retrieve" if score or dead else "rebound"
+            action = "retrieve" if score or dead or not restart else "rebound"
             self.advance(until, self.xy[shooter], action, focus=focus, chase=who,
                          paused=dead or kind == "free_throw")
             pos = path[horizon]
