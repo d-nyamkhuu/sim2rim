@@ -121,6 +121,25 @@ class MotionInventory(unittest.TestCase):
                     self.assertLess(speed.max(), 9.)
                 self.assertLess((el-sh)[:, 2].max(), .10)
 
+    def test_behind_back_gather_clears_the_chest(self):
+        from rim.rules import simulate as native
+        from rim.timeline import J
+        for hand in ("left", "right"):
+            with self.subTest(hand=hand):
+                r = native(seed=1, start="behind_back_drive", hand=hand, duration=2., warmup=.6)
+                tick = next(e["tick"] for e in r.events if e["type"] == "gather")
+                self.assertTrue(r.hands[tick+1, 0].all())
+                j = r.joints[tick-12:tick+13, 0]
+                root = j[:, J["pelvis"]]
+                spine = j[:, J["neck"]] - root
+                spine /= np.linalg.norm(spine, axis=1, keepdims=True)
+                elbow = j[:, J[hand[0]+"_elbow"]] - root
+                wrist = j[:, J[hand[0]+"_wrist"]] - root
+                for fraction in (0., .25, .5, .75, 1.):
+                    point = elbow + fraction*(wrist-elbow)
+                    radius = np.linalg.norm(np.cross(point, spine), axis=1)
+                    self.assertGreater(radius.min(), .09*r.actors[0]["height"])
+
     def test_reaimed_dribble_metadata_reproduces_flight(self):
         from rim import physics
         from rim.game import Game

@@ -125,6 +125,11 @@ def _move(game, move, destination, side):
             ahead, across, catch, wide = -.50, .38, -.49, .31
         elif move == "behind_back_drive":
             ahead, across, catch, wide = .01, .59, .29, .48
+            if i == count-1:
+                # The other hand joins at the gather. Aim the final bounce
+                # outside the advancing shin and back in front of the chest
+                # so the joining arm can reach around the ribcage.
+                catch, wide = .58, .27
         else:
             ahead, across, catch, wide = .36, .38, .33, .32
         launch = xy[k]+ahead*facing[k]+across*lateral
