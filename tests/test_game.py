@@ -99,6 +99,20 @@ class GameTests(unittest.TestCase):
             self.assertEqual(state["action"], "pass")
             self.assertEqual(state["marks"], [0, 1, 2, 3, 4])
 
+    def test_guard_in_passing_lane(self):
+        g = Game("live", 1, 2., 1., "right", "man", "nba")
+        g.floor.xy[:181, :3] = [[4., 0], [7., 0], [10., 0]]
+        g.set_start(g.xy, 0)
+        g.floor.locked[:3] = 180
+        g.floor.facing[:181, 0] = [1., 0]
+        g.floor.facing[:181, 1:3] = [-1., 0]
+        g.pass_to(2, contested=True)
+        self.assertEqual(g.handler, 1)
+        self.assertEqual(g.events[-1]["type"], "catch")
+        self.assertEqual(g.events[-1]["tick"], g.t)
+        self.assertIn("steal", [e["type"] for e in g.events])
+        self.assertLess(np.linalg.norm(g.ball[g.t, :2]-g.xy[1]), .7)
+
     def test_invalid_inputs(self):
         for kw in (dict(scenario="unknown"), dict(duration=0), dict(court="fake"),
                    dict(pace=.2), dict(hand="either"), dict(defense="none")):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from copy import copy
 from pathlib import Path
 
 import numpy as np
@@ -224,7 +225,25 @@ class Game:
         self.hands[ticks, actor, self.primary] = True
         self.targets[ticks, actor, self.primary] = pocket + [0., 0., physics.RADIUS]
 
-    def pass_to(self, target, bounce=False, *, inbound=False):
+    def _interception(self, send, end, trace):
+        """First defender with forward reach after the pass leaves the hand."""
+        guards = sides(self.handler)[1]
+        elapsed = np.arange(12, end-send-2, 4)
+        ticks = (send + elapsed)[:, None]
+        gap = trace.positions[elapsed, None, :2] - self.floor.xy[ticks, guards]
+        facing = self.floor.facing[ticks, guards]
+        forward = (gap*facing).sum(axis=2)
+        lateral = (gap*right(facing)).sum(axis=2)
+        heights = np.array([self.actors[g]["height"] for g in guards])
+        vertical = trace.positions[elapsed, None, 2] - heights*.74
+        reach = (forward-.41)**2 + lateral**2 + vertical**2
+        valid = (forward > .17) & (reach < .30**2)
+        if valid.any():
+            row, col = np.argwhere(valid)[0]
+            return int(guards[col]), int(send + elapsed[row])
+        return None
+
+    def pass_to(self, target, bounce=False, *, inbound=False, contested=False):
         actor, start = self.handler, self.t
         send = start + round(42/self.pace)
         length = float(distance(self.xy[actor], self.xy[target]))
@@ -233,18 +252,37 @@ class Game:
         throw_in = inbound and np.any(np.abs(origin) > self.floor.half)
         self.advance(send, origin, "throw_in" if throw_in else "pass", paused=inbound, target=target)
         self.carry(start, .53, 0., .72)
-        self.advance(end, origin, "pass", paused=inbound, target=target)
+        if contested:
+            # Preview writes only uncommitted motion. Isolate the steering
+            # state so the actual step can end at an interception instead.
+            probe = copy(self.floor)
+            probe.marks = self.floor.marks.copy()
+            probe.velocity = self.floor.velocity.copy()
+            probe.switches = []
+            probe.move(end, actor, origin, "pass", target=target)
+        else:
+            self.advance(end, origin, "pass", paused=inbound, target=target)
         target_point = self.grip(target, end, .48, 0., .71)
         launch = self.ball[send]
         v = (physics.bounce_aim if bounce else physics.aim)(launch, target_point, end-send)
         trace = physics.flight(launch, v, end-send)
+        steal = self._interception(send, end, trace) if contested else None
+        if contested:
+            if steal:
+                end = steal[1]
+            self.advance(end, origin, "pass", paused=inbound, target=target)
         self._trace(trace, send, end)
         self.owner[send:end] = -1
         self.event("pass", tick=send, target=int(target), velocity=v.tolist(), bounce=bounce,
                    kind="bounce" if bounce else "chest", inbound=bool(throw_in))
-        self.give(target)
+        if steal:
+            self.give(steal[0])
+            self.event("steal", kind="pass", from_actor=actor, outcome="steal_pass")
+            self.event("turnover", actor, kind="steal_pass")
+        else:
+            self.give(target)
+            self.passes += 1
         self.event("catch")
-        self.passes += 1
 
     def inbound(self, team=None, sideline=False):
         """Walk behind the line, then play a real pass to restart the clock."""
@@ -465,7 +503,7 @@ class Game:
             if read.action == "drive":
                 self.drive(read.goal, cycles=2)
             elif read.action == "pass":
-                self.pass_to(read.target)
+                self.pass_to(read.target, contested=True)
             else:
                 near = distance(hoop, here)
                 three = near > self.court.arc or abs(here[1]) > self.court.corner
