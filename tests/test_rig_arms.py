@@ -10,7 +10,7 @@ if not (find_spec("scipy") and find_spec("trimesh")):
 
 from rim.anatomy import norm, unit
 from rim.rules import simulate
-from rim.timeline import J
+from rim.timeline import HZ, J
 from sim2rim.assets import humans
 from sim2rim.core.court import get_court
 from sim2rim.render import rig_pose as rp
@@ -152,6 +152,10 @@ class ArmMotion(unittest.TestCase):
             for start in ("stepback_three", "pump_fake_drive", "spin_move", "behind_back_drive", "halfcourt"):
                 with self.subTest(start=start):
                     self.check_grip(start, model, 8 if start == "halfcourt" else 0)
+            # The halfcourt catch flipped the right forearm from +119 to
+            # -144 degrees at 60 fps, between the original 30 fps samples.
+            with self.subTest(start="halfcourt", fps=60):
+                self.check_grip("halfcourt", model, 8, fps=60)
 
     @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
     def test_shooting_fingers_hold_the_cup_then_extend_and_relax(self):
@@ -225,21 +229,22 @@ class ArmMotion(unittest.TestCase):
                         turn = 2*np.arccos(np.clip(abs((q[:-1]*q[1:]).sum(1)), 0., 1.))
                         self.assertLess(np.degrees(turn).max(), 5.)
 
-    def check_grip(self, start, model, actor):
+    def check_grip(self, start, model, actor, fps=30):
         # Player 8's right wrist at tick 704 in the halfcourt catch
         # used to reach 93 degrees after the final skin clearance.
         replay = simulate(start=start, seed=1, duration=6. if start == "halfcourt" else 3., warmup=.6, hand="right")
         height = replay.actors[actor]["height"]
         court = get_court("nba")
-        joints = replay.joints[::4, actor].astype(float)
-        ball = replay.ball[::4].astype(float)
-        possession = replay.owner[::4] == actor
-        events = [{"frame": round(e["tick"]/4), "type": "shot"} for e in replay.events
+        stride = HZ // fps
+        joints = replay.joints[::stride, actor].astype(float)
+        ball = replay.ball[::stride].astype(float)
+        possession = replay.owner[::stride] == actor
+        events = [{"frame": round(e["tick"]/stride), "type": "shot"} for e in replay.events
                   if e["actor"] == actor and e["type"] == "release"]
         with np.load(model) as data:
             arm, rest, mesh = load_rig(data, height)
         sol = rp.solve_pose(rest, joints, J)
-        curves = rp._pose_hands(arm, sol, rest, joints, J, ball, events, 30, None,
+        curves = rp._pose_hands(arm, sol, rest, joints, J, ball, events, fps, None,
                                 court.ball_radius, mesh, possession, height)
         bones = arm.data.bones
         for i, side in enumerate("lr"):
@@ -254,7 +259,7 @@ class ArmMotion(unittest.TestCase):
             self.assertLess(np.degrees(wrist_angle).max(), 55.)
             self.assertGreaterEqual(np.degrees(roll).min(), -80.)
             self.assertLessEqual(np.degrees(roll).max(), 85.)
-            frames = np.flatnonzero(replay.hands[::4, actor, i])
+            frames = np.flatnonzero(replay.hands[::stride, actor, i])
             self.assertTrue(len(frames))
             # Contact alone could be made with the back of the hand.
             normal = unit(np.cross(forward, across))
