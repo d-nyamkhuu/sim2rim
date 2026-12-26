@@ -85,7 +85,11 @@ def _signal(r, event, n_refs):
     if peak >= len(r):
         return
     span = slice(when, min(len(r), when + duration + 1))
-    refs = [i for i in range(10, 10 + n_refs) if not r.hands[span, i].any()]
+    busy = {
+        e["actor"] for e in r.events
+        if e["type"] == "referee_signal" and e.get("end_tick", e["tick"]) >= when
+    }
+    refs = [i for i in range(10, 10 + n_refs) if i not in busy and not r.hands[span, i].any()]
     if not refs:
         return
     ref = min(refs, key=lambda i: np.linalg.norm(r.joints[when, i, J["chest"]] - r.ball[when]))

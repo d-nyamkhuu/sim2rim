@@ -32,6 +32,11 @@ class Officiating(unittest.TestCase):
                     self.assertEqual(fs[horn]["ball_state"], "flight")
                     self.assertEqual(timeline[horn]["clock"], "0.00")
                     self.assertTrue(ruling["attrs"]["released_before_buzzer"])
+                    self.assertTrue(shot["attrs"]["released_before_buzzer"])
+                    self.assertEqual(ruling["player"], shot["player"])
+                    self.assertEqual(ruling["attrs"]["points"], made["attrs"]["points"])
+                    self.assertEqual(shot["attrs"]["buzzer_remaining"], ruling["attrs"]["margin_s"])
+                    self.assertIn("period_end", [e["type"] for e in es])
                     self.assertTrue(0.12 <= ruling["attrs"]["margin_s"] <= 0.28)
                     self.assertEqual(fs[-1]["score"][made["team"]], made["attrs"]["points"])
                 else:
@@ -46,6 +51,8 @@ class Officiating(unittest.TestCase):
         r = simulate(start="toe_on_line", seed=15, fps=24, duration=3.8)
         catch, shot, made = (next(e for e in r["events"] if e["type"] == t) for t in ("catch", "shot", "made"))
         pid = shot["player"]
+        call = next(e for e in r["events"] if e["type"] == "toe_on_line")
+        self.assertAlmostEqual(call["attrs"]["foot_to_3pt_line_m"], shot["attrs"]["foot_to_3pt_line_m"], places=5)
         self.assertEqual((catch["player"], made["player"]), (pid, pid))
         self.assertTrue(-0.14 <= shot["attrs"]["foot_to_3pt_line_m"] <= -0.005)
         self.assertEqual((shot["attrs"]["points"], made["attrs"]["points"]), (2, 2))

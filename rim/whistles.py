@@ -337,12 +337,15 @@ def _edge(g, reason):
         if not release["tick"] < tick < score["tick"]:
             raise Infeasible("Shot outside buzzer window")
         _stop_clock(g, tick)
+        margin = (tick - release["tick"]) / HZ
+        release.update(buzzer_remaining=margin, released_before_buzzer=margin > 0)
         g.event("buzzer", actor=-1, tick=tick, kind="period_end")
         g.event(
-            "buzzer_beater", tick=score["tick"],
-            released_before_buzzer=release["tick"] < tick,
-            margin_s=(tick - release["tick"]) / HZ,
+            "buzzer_beater", actor=release["actor"], tick=score["tick"],
+            points=score["points"], released_before_buzzer=margin > 0, margin_s=margin,
         )
+        g.event("whistle", actor=10, tick=score["tick"], kind="period_end")
+        g.event("period_end", actor=-1, tick=score["tick"], buzzer=True)
         if g.t < g.end:
             g.hold(g.end - g.t, paused=True)
     else:
@@ -371,7 +374,10 @@ def _edge(g, reason):
         dist = official.arc_distance(toes[takeoff, feet[takeoff]], g.court)
         if not len(dist) or abs(min(dist)) > g.court.line_width / 2:
             raise Infeasible("Shoes outside line tolerance")
-        g.event("toe_on_line", actor=0, tick=takeoff, distance_m=float(min(dist)))
+        g.event(
+            "toe_on_line", actor=0, tick=takeoff, distance_m=float(min(dist)),
+            foot_to_3pt_line_m=float(min(dist) - g.court.line_width / 2),
+        )
         score = next(e for e in g.events if e["type"] == "score")
         if score["points"] != 2:
             raise Infeasible("Award inconsistent with shooter plant")
