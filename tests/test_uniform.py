@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _jersey_offset, _leg_swing_mask, _waist_panel
+from sim2rim.render.garment_geom import _binding_distance, _blend_seat, _cloth_lag, _jersey_offset, _leg_swing_mask, _waist_panel
 
 
 class UniformTests(unittest.TestCase):
@@ -95,6 +95,20 @@ class UniformTests(unittest.TestCase):
             self.assertGreater(shell[1, 1], skin[1, 1])
             if not jersey:
                 np.testing.assert_allclose(shell[2], skin[2])
+
+    def test_bending_thigh_pulls_gradually_below_the_belt(self):
+        depth = np.linspace(-0.04, 0.24, 15)
+        verts = np.array([[x, 0.10, 1.1 - d] for d in depth for x in (-0.05, 0.05)])
+        faces = [[i, i + 1, i + 3, i + 2] for i in range(0, len(verts) - 2, 2)]
+        thigh = np.repeat(depth > 0.09, 2)
+        weights = np.column_stack((~thigh, thigh)).astype(float)
+        pinned = verts[[0, 1, -2, -1]].copy()
+        _blend_seat(verts, weights, faces, 1.1, 1)
+        np.testing.assert_array_equal(verts[[0, 1, -2, -1]], pinned)
+        np.testing.assert_allclose(weights.sum(1), 1)
+        self.assertLess(abs(np.diff(weights[::2, 1])).max(), 0.25)
+        self.assertEqual(weights[0, 1], 0)
+        self.assertEqual(weights[-1, 1], 1)
 
     def test_shorts_join_blends_out_opposite_leg_motion(self):
         x = np.array([-0.08, -0.0175, -0.001, 0, 0.001, 0.0175, 0.08])

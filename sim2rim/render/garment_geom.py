@@ -368,6 +368,25 @@ def _shorts_weights(weights, names):
     return weights / np.maximum(weights.sum(1, keepdims=True), 1e-12)
 
 
+def _blend_seat(verts, weights, polys, hip_z, scale):
+    """Ease the turn from the waist into each moving thigh, leaving cuffs and belt fixed."""
+    depth = (hip_z - verts[:, 2]) / scale
+    mask = np.clip((depth + 0.02) / 0.075, 0, 1) * np.clip((0.21 - depth) / 0.085, 0, 1)
+    ids = np.flatnonzero(mask > 0)
+    if not len(ids):
+        return
+    graph, _ = _edge_graph(len(verts), polys)
+    mean = _row_normalize(graph[ids])
+    cols = np.flatnonzero(weights.any(axis=0))
+    # Diffuse both fields together. Blending the shape alone leaves a
+    # sharp line when the thigh rotates out from underneath the pelvis.
+    panel = np.column_stack((verts, weights[:, cols]))
+    for _ in range(14):
+        panel[ids] += (0.55 * mask[ids, None]) * (mean @ panel - panel[ids])
+    verts[ids] = panel[ids, :3]
+    weights[np.ix_(ids, cols)] = panel[ids, 3:]
+
+
 def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, knee_z, scale, fit):
     skin = verts - normals * (off * ease)[:, None]
     depth = np.clip((hip_z - skin[:, 2]) / (hip_z - knee_z), 0, 1)
@@ -449,6 +468,7 @@ def _shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_wei
         weights = _shorts_weights(weights, names)
         verts, weights, seam_ease = _flare_shorts(verts, N[used], polys, fu, weights, seam_ease, off_v, *shorts_hem)
         _waist_panel(verts[:len(used)], V[used], weights[:len(used)], names, shorts_hem[0], shorts_hem[2], False, hips)
+        _blend_seat(verts, weights, polys, shorts_hem[0], shorts_hem[2])
     skin_patch = None
     if len(strip_ids):
         extra = [fv[starts[f]:starts[f] + counts[f]] for f in strip_ids]
