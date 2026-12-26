@@ -107,6 +107,11 @@ Set `SIM2RIM_DEVICE=gpu` on a GPU worker. EEVEE and the Workbench instance-ID pa
 working graphics context. Keep the ID pass enabled for segmentation. A three-frame test checks
 integration only. Evaluate detector transfer on reserved real footage separately.
 
+For a broadcast clip, a director clip and a three-clip dataset with a contact
+sheet, run `tools/samples.sh` from a checkout with the rendering dependencies.
+It uses `.venv/bin/python` and writes to a fresh `out/samples` directory. Set
+`PY` to select another Python executable or `SAMPLES_OUT` to keep another run.
+
 ## Batches and workers
 
 ```sh
