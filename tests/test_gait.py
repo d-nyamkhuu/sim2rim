@@ -62,3 +62,17 @@ class Footwork(unittest.TestCase):
                     for a, b in runs(~support):
                         self.assertLessEqual(b-a, HZ//2)
                 self.assertLess(body.stretch.max(), 1e-9)
+
+    def test_pivoting_replants_without_splitting_the_stance(self):
+        for angle in (90, 180, -180):
+            gait = self.run_path(np.deg2rad(angle), 0.)
+            t = np.arange(360)/HZ
+            angle_rad = np.deg2rad(angle)*t
+            self.assertTrue(gait.feet.any(axis=1).all())
+            for i in (0, 1):
+                shoe = gait.toe[:, i]-gait.heel[:, i]
+                yaw = np.unwrap(np.arctan2(shoe[:, 1], shoe[:, 0]))
+                self.assertFalse(gait.feet[:, i].all())
+                self.assertLess(abs(yaw-angle_rad)[gait.feet[:, i]].max(), np.deg2rad(36))
+                for a, b in runs(gait.feet[:, i]):
+                    self.assertLess(np.ptp(yaw[a:b]), 1e-9)

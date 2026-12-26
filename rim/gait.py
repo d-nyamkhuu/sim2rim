@@ -38,7 +38,7 @@ class Steps:
     toe: np.ndarray
 
 
-def _schedule(speed, jump, phase, cadence, height, side):
+def _schedule(speed, turn_rate, jump, phase, cadence, height, side):
     # Keep a shorter stance as speed rises. A short double-support walk
     # transitions into running with brief unsupported intervals.
     scale = speed * 1.94/height
@@ -48,6 +48,9 @@ def _schedule(speed, jump, phase, cadence, height, side):
     # footfall even below walking speed. Shorten swing as a fraction of the
     # cycle so the foot never hangs in the air during a long, slow stance.
     freq = np.maximum(freq, np.minimum(scale/.27, .68))
+    # During a pivot, limit stance travel to roughly .94 radians (at
+    # .64 duty). The stance heading is fixed near the middle of the turn.
+    freq = np.maximum(freq, np.minimum(2.55, .68*turn_rate))
     cycle = np.cumsum(freq)/HZ + phase
     duty = np.minimum(.64 - .28*smooth((scale-1.)/3.5),
                       .43*height*freq/np.maximum(speed, .05))
@@ -153,8 +156,10 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, 
 
 def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side):
     velocity = blur(rate(root), 8)
-    scheduled, cycle, drive, load = _schedule(norm(velocity), jump, phase, cadence,
-                                             rig.height, side)
+    yaw = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
+    turn_rate = blur(abs(rate(yaw)), 8)
+    scheduled, cycle, drive, load = _schedule(norm(velocity), turn_rate, jump, phase,
+                                             cadence, rig.height, side)
     if feet is None:
         feet = scheduled
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
