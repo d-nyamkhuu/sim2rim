@@ -72,6 +72,7 @@ class Game:
         self.score = [0, 0]
         self.events, self.decisions, self.clocks = [], [], []
         self.reads, self.aims = rng(seed, "reads"), rng(seed, "aims")
+        self.moves = rng(seed, "ball_handling")
         self.meta = dict(scenario=scenario, source="game", seed=seed, court=court,
                          rim=list(self.court.rim), defense=defense, hand=hand, pace=pace)
         self.style = rng(seed, "strides").uniform([0., .95], [1., 1.06], (13, 2))
@@ -216,7 +217,7 @@ class Game:
             if e["tick"] <= stop and e["type"] != "score":
                 self.events.append(e)
 
-    def drive(self, goal, cycles=2):
+    def drive(self, goal, cycles=2, *, crossover=False):
         actor = self.handler
         for _ in range(cycles):
             start = self.t
@@ -224,6 +225,12 @@ class Game:
             end = send + round(47./np.sqrt(self.pace))
             self.advance(end, goal, "drive")
             self.tuck(start, send)
+            if crossover:
+                self.side *= -1
+                self.primary = 1-self.primary
+                self.event("crossover", tick=send, receive=end,
+                           hand="right" if self.primary else "left")
+                crossover = False
             target = self.grip(actor, end, .36, .24, .56)
             v = physics.bounce_aim(self.ball[send], target, end-send)
             self._trace(physics.flight(self.ball[send], v, end-send), send, end)
@@ -263,15 +270,17 @@ class Game:
             return int(guards[col]), int(send + elapsed[row])
         return None
 
-    def pass_to(self, target, bounce=False, *, inbound=False, contested=False):
+    def pass_to(self, target, bounce=False, *, inbound=False, contested=False, skip=False):
         actor, start = self.handler, self.t
         send = start + round(42/self.pace)
         length = float(distance(self.xy[actor], self.xy[target]))
-        end = send + round(HZ*np.clip(length/12.8, .29, 1.25))
+        across = self.xy[actor, 1]*self.xy[target, 1] < 0 and abs(self.xy[actor, 1]-self.xy[target, 1]) >= 8.
+        skip = skip or (contested and across and not bounce)
+        end = send + round(HZ*np.clip(length/(11.5 if skip else 12.8), .29, 1.25))
         origin = self.xy[actor].copy()
         throw_in = inbound and np.any(np.abs(origin) > self.floor.half)
         self.advance(send, origin, "throw_in" if throw_in else "pass", paused=inbound, target=target)
-        self.carry(start, .53, 0., .72)
+        self.carry(start, .48 if skip else .53, 0., .89 if skip else .72)
         if contested:
             # Preview writes only uncommitted motion. Isolate the steering
             # state so the actual step can end at an interception instead.
@@ -294,7 +303,7 @@ class Game:
         self._trace(trace, send, end)
         self.owner[send:end] = -1
         self.event("pass", tick=send, target=int(target), velocity=v.tolist(), bounce=bounce,
-                   kind="bounce" if bounce else "chest", inbound=bool(throw_in))
+                   kind="bounce" if bounce else "skip" if skip else "chest", inbound=bool(throw_in))
         if steal:
             self.give(steal[0])
             self.event("steal", kind="pass", from_actor=actor, outcome="steal_pass")
@@ -454,7 +463,8 @@ class Game:
         points = 1 if kind == "free_throw" else shot_points(self, release, shooter)
         if kind in ("three", "jumper"):
             kind = "three" if points == 3 else "jumper"
-        self.event("release", tick=release, kind=kind, velocity=np.asarray(velocity).tolist())
+        self.event("release", tick=release, kind=kind, points=points, planned_make=make,
+                   velocity=np.asarray(velocity).tolist())
         contact = next((e["tick"] for e in trace.events if e["type"] in ("rim_hit", "board_hit", "bounce")), 0)
         result = score["tick"] if score else contact
         if score:
@@ -553,7 +563,19 @@ class Game:
             self.decisions.append(dict(tick=self.t, actor=i, choices=[v.record() for v in options]))
             read = options[0]
             if read.action == "drive":
-                self.drive(read.goal, cycles=2)
+                offset = np.asarray(read.goal)-here
+                lateral = self.side*(offset @ right(unit(hoop-here)))
+                attack = self.drives == 0 and min(self.shot_clock, self.game_clock) > 3.
+                if attack and lateral < -.6 and read.space < 2.9:
+                    self.drive(read.goal, cycles=2, crossover=True)
+                elif attack and read.space < 2.3 and self.moves.random() < .42:
+                    start = self.t
+                    self.drive(here+.04*offset, cycles=1)
+                    if np.linalg.norm(self.floor.velocity[i]) < 1.5:
+                        self.event("hesitation", tick=start, end=self.t)
+                    self.drive(read.goal, cycles=2)
+                else:
+                    self.drive(read.goal, cycles=2)
             elif read.action == "pass":
                 self.pass_to(read.target, contested=True)
             else:
