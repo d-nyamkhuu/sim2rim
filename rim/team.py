@@ -288,8 +288,7 @@ class Floor:
             engage = self.t+12
             release = min(stop-12, engage+138)
             rim = self.hoop(handler)
-            lane = unit(rim-self.xy[self.t, threat])
-            anchor = self.xy[self.t, guard]-.29*lane
+            seal_depth = distance(rim, self.xy[self.t, guard])+.29
             self.boxouts.append((engage, release, guard, threat))
         while self.t < stop:
             t = self.t
@@ -304,11 +303,22 @@ class Floor:
             if seal:
                 # The attacker crashes. The defender pivots to face the rim
                 # and slides into the lane with their back to the attacker.
-                targets[threat] = anchor-.68*lane
+                lane = unit(rim-now[threat])
+                anchor = rim-seal_depth*lane
+                # Follow the rebound lane up to the edge of the live
+                # retrieval path. The cutter may slip around either hip.
+                targets[threat] = rim-1.35*lane
                 targets[guard] = anchor
             if fixed.any():
                 v[fixed] = (self.xy[end, fixed]-now[fixed])/dt
             speed = self.speeds*(1.-.23*self.fatigue)*min(1.17, self.pace)
+            if seal:
+                # Brake before contact, then resume the charge once the
+                # defender is no longer between the cutter and the rim.
+                ahead = now[guard]-now[threat]
+                forward = ahead @ lane
+                if 0. < forward < 1.9 and np.linalg.norm(ahead-forward*lane) < .86:
+                    speed[threat] = min(speed[threat], .95+2.2*max(0., forward-.81))
             desired = cap(3.35*(targets-now), speed)
             desired = cap(self._avoid(desired, fixed), speed)
             acceleration = cap((desired-v)*6.2, 10.8)

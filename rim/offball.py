@@ -137,6 +137,12 @@ def _box(r, start, end, guard, threat):
                 & r.feet[span, guard].any(axis=1))
     if blocking.sum() < 24:
         return
+    # Recover the arms when the opponent gets around the seal, instead
+    # of reaching across a cutter who is already beside the defender.
+    stop = int(np.flatnonzero(blocking)[-1])+19
+    pose, axis, front = pose[:stop], axis[:stop], front[:stop]
+    if len(pose) < 66:
+        return
     t = np.arange(len(pose))
     weight = smooth(t/31.)*smooth((len(pose)-1-t)/29.)
     # Lean into the stance and frame both sides of the rebounding lane.
