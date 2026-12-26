@@ -467,9 +467,9 @@ def _actions(frames, events):
                 if abs(row["t"] * HZ - e["tick"]) <= 10 or row["airborne"][p]:
                     row["contest_targets"][p] = e["other"]
                     row["action"][p] = effects[name]
-        elif name == "action" and kind == "charge_fall":
+        elif name == "action" and kind in ("charge_fall", "hands_on_knees", "call_for_ball", "box_out"):
             for row in window(e["tick"], e["attrs"]["end_tick"]):
-                row["action"][p] = "charge_fall"
+                row["action"][p] = kind
         elif name == "violation" and kind == "goaltending":
             for row in window(e["tick"] - 60, e["tick"] + 60):
                 if row["airborne"][p]:

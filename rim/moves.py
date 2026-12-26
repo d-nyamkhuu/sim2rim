@@ -2,8 +2,8 @@
 import numpy as np
 
 from .routes import right, unit
-from .timeline import HZ
 from .staging import formation, route
+from .timeline import HZ
 
 EVENTS = ("hesitation", "crossover", "backdoor_cut", "pass:skip", "double_team", "switch", "roll")
 
@@ -145,7 +145,11 @@ def set_play(game, start):
         formation(game, p0=(6.0, 1.0), p2=(5.8, 4.1), p1=(7.1, -0.12))
         route(game, 2, 96, [6.0, 1.96], [6.0, 1.0])
         route(game, 0, 96, [6.0, 1.0], [6.0, 2.0])
-        game.hold(94)
+        game.hold(78)
+        # The handoff starts while the passer still controls the ball. Keep
+        # the receiver in the native clock throughout that reach.
+        game.advance(94, game.xy[0], "pass", target=2)
+        game.carry(78)
         game.ball[78:95] += np.linspace(0.0, 1.0, 17)[:, None] * np.array(
             [0.0, 0.09, 0.0]
         )

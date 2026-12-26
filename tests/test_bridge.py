@@ -247,3 +247,13 @@ class ProductionBridge(unittest.TestCase):
         for params in ({"weights": {"make_three": 0.33}}, {"outcomes": ["dunk"]}):
             game = simulate(0.2, seed=seed, start=None, scenario_share=1, **params)
             self.assertEqual(game["replay_metadata"]["start"], "transition")
+
+    def test_dribble_handoff_retains_receiver_during_reach(self):
+        result = simulate(7, 24, 15, start="dho", court="nba", environment="gym", defense="man")
+        event = next(e for e in result["events"] if e["type"] == "pass")
+        self.assertEqual((event["player"], event["other"], event["attrs"]["kind"]), (0, 2, "handoff"))
+        windup = result["frames"][event["frame"] - 1]
+        self.assertEqual((windup["ball_holder"], windup["pass_target"]), (0, 2))
+        self.assertEqual(windup["action"][0], "pass_handoff")
+        self.assertEqual(result["frames"][event["frame"]]["ball_holder"], 2)
+        self.assertIsNone(result["frames"][0]["pass_target"])
