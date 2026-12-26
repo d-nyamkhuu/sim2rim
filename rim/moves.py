@@ -173,7 +173,7 @@ def set_play(game, start):
         _handoff(game)
     elif start == "drive_kick":
         game.drive(np.array([8.4, 0.75]), cycles=3)
-        game.pass_to(4)
+        game.pass_to(4, onehand=True)
     elif start == "zone_offense":
         game.floor.defense = "zone_23"
         game.pass_to(2)

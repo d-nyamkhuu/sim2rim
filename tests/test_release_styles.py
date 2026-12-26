@@ -1,0 +1,30 @@
+import unittest
+
+import numpy as np
+
+from rim.anatomy import norm
+from rim.physics import ballistic
+from rim.rules import simulate
+from rim.timeline import J
+
+
+class ReleaseStyleTests(unittest.TestCase):
+    def test_onehand_push_after_dribble_from_either_side(self):
+        for hand in ("left", "right"):
+            r = simulate(seed=3, duration=3., defense="zone_23", warmup=.6,
+                         hand=hand, require_event="pass:onehand", max_event_attempts=1)
+            throw = next(e for e in r.events if e["type"] == "pass")
+            catch = next(e for e in r.events if e["type"] == "catch")
+            self.assertEqual(throw["kind"], "onehand")
+            self.assertEqual(throw["target"], catch["actor"])
+            self.assertTrue(any(e["type"] == "receive" for e in r.events))
+            t, a, h = throw["tick"], throw["actor"], int(hand == "right")
+            grip = r.hands[t-16:t+1, a]
+            self.assertTrue(grip[:, h].all())
+            self.assertFalse(grip[:, 1-h].any())
+            palm = r.joints[t, a, J[hand[0]+"_hand"]]
+            self.assertLess((palm-r.ball[t]) @ throw["velocity"], -.5)
+            flight = np.arange(catch["tick"]-t+1)
+            np.testing.assert_allclose(r.ball[t+flight],
+                                       ballistic(r.ball[t], throw["velocity"], flight), atol=1e-5)
+            self.assertGreater(norm(r.ball[:, None]-r.joints[:, :, J["head"]]).min(), .22)

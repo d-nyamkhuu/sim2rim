@@ -303,8 +303,8 @@ class Game:
             return int(guards[col]), int(send + elapsed[row])
         return None
 
-    def _pass_path(self, target, send, end, bounce, skip, contested):
-        """Try a higher two-handed pass when a player crosses the flight path.
+    def _pass_path(self, target, send, end, bounce, skip, contested, onehand):
+        """Try a higher pass when a player crosses the flight path.
 
         Anticipate the forward lean of a crouched defender. Pose solving
         comes later, so reserve extra space for stride, turn and head motion.
@@ -318,7 +318,13 @@ class Game:
         z = (.91-.05*stance)*heights + floor.jump[span]
         heads = np.concatenate((xy, z[..., None]), axis=2)
         options = [((.48, 0., .89) if skip else (.53, 0., .72), (.48, 0., .71))]
-        if not bounce:
+        if onehand:
+            # A push pass goes from the last dribble pocket past the
+            # shoulder on the same side. Lift it when the lane is occupied.
+            options = [((.52, .245, z), (.48, 0., z-.035)) for z in (.705, .81, .90)]
+            options.extend([((.52, .245, .90), (.43, 0., .99)),
+                            ((.52, .245, .9), (.37, 0., 1.06))])
+        elif not bounce:
             options.extend([((.46, 0., .93), (.47, 0., .81)),
                             ((.41, 0., 1.01), (.43, 0., .93)),
                             ((.39, .17, 1.01), (.42, -.13, .93)),
@@ -348,7 +354,8 @@ class Game:
                 break
         return path
 
-    def pass_to(self, target, bounce=False, *, inbound=False, contested=False, skip=False):
+    def pass_to(self, target, bounce=False, *, inbound=False, contested=False, skip=False,
+                onehand=False):
         actor, start = self.handler, self.t
         send = start + round(42/self.pace)
         length = float(distance(self.xy[actor], self.xy[target]))
@@ -365,8 +372,20 @@ class Game:
         probe.velocity = self.floor.velocity.copy()
         probe.switches = []
         probe.move(end, actor, origin, "pass", target=target)
-        release, v, trace, steal = self._pass_path(target, send, end, bounce, skip, contested)
-        self.carry(start, *release)
+        release, v, trace, steal = self._pass_path(target, send, end, bounce, skip, contested, onehand)
+        self.carry(start, *release, one=onehand)
+        if onehand:
+            # Rotate the active palm behind the throw while the guide arm
+            # remains free. The center still follows the planned pass arc.
+            turn = np.arange(start+1, send+1)
+            u = ((turn-start)/(send-start))[:, None]
+            # Keep the ball tucked beside the ribs while a closing defender
+            # crowds the pickup. Extend only when the passer turns to the wing.
+            pocket = self.floor.xy[turn, actor]-self.ball[turn, :2]
+            self.ball[turn, :2] += .32*np.sin(np.pi*np.minimum(1., u*1.67))**2*pocket
+            rear = unit(-v)
+            self.targets[turn, actor, self.primary] = self.ball[turn] + (
+                self.court.ball_radius*unit((1.-u)*[0., 0., 1.] + u*rear))
         if release[2] > .9 and self.hands[start, actor].sum() == 1:
             # Draw the ball toward the chest during the lift from a
             # wide dribble, then extend again into the overhead throw.
@@ -381,7 +400,7 @@ class Game:
         self._trace(trace, send, end)
         self.owner[send:end] = -1
         self.event("pass", tick=send, target=int(target), velocity=v.tolist(), bounce=bounce,
-                   kind="bounce" if bounce else "skip" if skip else "lob" if release[2] > .9 else "chest",
+                   kind="onehand" if onehand else "bounce" if bounce else "skip" if skip else "lob" if release[2] > .9 else "chest",
                    inbound=bool(throw_in))
         if steal:
             self.give(steal[0])

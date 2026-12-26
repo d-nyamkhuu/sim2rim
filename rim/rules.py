@@ -267,6 +267,7 @@ def preferred_request(name):
         "screen": "pnr",
         "screen:pindown": "pindown",
         "pass:skip": "post_iso",
+        "pass:onehand": "drive_kick",
         "double_team": "post_iso",
         "backdoor_cut": "horns_split",
         "roll": "pnr",
