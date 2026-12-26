@@ -211,6 +211,9 @@ class Floor:
             perp = np.stack([-forward[:, 1], forward[:, 0]], axis=1)
             offset = (perp*gap).sum(axis=1)
             side = np.copysign(1., offset)
+            if np.all(np.abs(focus) < self.half):
+                trial = targets[nearby] + perp*(side*.36-offset)[:, None]
+                side[np.any(np.abs(trial) >= self.half, axis=1)] *= -1
             correction[sidestep] = perp[sidestep]*(side*.36-offset)[sidestep, None]
             targets[nearby] += correction
             others = nearby[nearby != chase]

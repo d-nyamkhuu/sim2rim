@@ -79,12 +79,14 @@ class ClearanceTests(unittest.TestCase):
 
         g = Game("live", 1, 3., 1., "right", "man", "nba")
         floor = g.floor
+        y = floor.half[1]
         for focus, crossing in ((np.array([0., 0.]), np.array([-.25, 0.])),
+                                (np.array([0., y-.1]), np.array([-.25, y-.15])),
                                 (np.array([floor.half[0]+.34, 0.]), np.array([0., 0.]))):
             floor.xy[0, 1] = focus - [1., 0.]
             targets, _ = floor._goals(0, g.xy[0], "rebound", -1, focus, 1, crossing)
             gap = np.linalg.norm(targets[1]-focus)
             self.assertGreaterEqual(gap, .37)
             self.assertLess(gap, .69)
-            self.assertLess(targets[1, 0], floor.half[0])
+            self.assertTrue((np.abs(targets[1]) < floor.half).all())
             self.assertGreater(np.linalg.norm(targets[1]+[.14, 0.]-crossing), .32)
