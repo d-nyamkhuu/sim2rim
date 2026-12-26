@@ -88,11 +88,21 @@ def _torso(rig, p, f, left, gait, hands, focus, defender):
     shoulders = chest + .016*h*up
     neck = chest + .071*h*unit(UP + .6*tilt)
     head = neck + .064*h*unit(UP + .2*tilt)
-    view = blur(focus-head, 20)
+    view = focus-head
     lateral, along = (view*left).sum(1), (view*f).sum(1)
-    turn = np.clip(np.arctan2(lateral, along), -1.1, 1.1)
-    turn = blur(turn, 60)[:, None]
-    pitch = np.clip(np.arctan2(view[:, 2], np.hypot(lateral, along)), -.62, .54)[:, None]
+    # Behind the shoulders a target ceases to guide gaze. Fade the turn
+    # to neutral instead of flipping between opposite yaw limits at ±pi.
+    angle = np.arctan2(lateral, along)
+    yaw = np.clip(angle, -1.1, 1.1)*smooth((np.pi-abs(angle))/.9)
+    pitch = np.clip(np.arctan2(view[:, 2], np.hypot(lateral, along)), -.62, .54)
+    # Filter angles, not distances. One distant rim sample must not pull
+    # attention faster than a nearby ball. The window bounds a complete
+    # 2.2 radian neck turn to <450 degrees per second at 120 Hz.
+    angles = np.column_stack((yaw, pitch))
+    width = 35
+    pad = np.pad(angles, ((width//2, width//2), (0, 0)), mode="edge")
+    windows = np.lib.stride_tricks.sliding_window_view(pad, width, axis=0)
+    turn, pitch = np.hsplit(blur(windows.mean(axis=-1), 12), 2)
     gaze = np.cos(turn)*f + np.sin(turn)*left
     ear = np.cross(UP, gaze)
     nose = np.cos(pitch)*gaze + np.sin(pitch)*UP

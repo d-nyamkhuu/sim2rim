@@ -151,3 +151,20 @@ class Body(unittest.TestCase):
             vz = np.diff(motion.joints[:, J["pelvis"], 2])*HZ
             self.assertLess(abs(np.diff(vz)[[89, 149]]).max(), .4)
             self.assertLess(motion.stretch.max(), 1.e-9)
+
+    def test_focus_can_cross_behind_then_switch_to_the_rim(self):
+        xy, f, ball, hands = inputs(240, 0.)
+        hands[:] = False
+        f[:] = [1., 0.]
+        focus = np.tile([-3., 0., 1.7], (len(f), 1))
+        focus[:100, 1] = np.linspace(.1, -.1, 100)
+        focus[100:165] = [.32, 0., 1.42]
+        focus[165:] = [6., 0., 3.05]
+        p = solve(1.94, xy, f, ball, hands, focus=focus).joints
+        gaze = p[:, J["nose"]] - p[:, J["head"]]
+        yaw = np.arctan2(gaze[:, 1], gaze[:, 0])
+        pitch = np.arctan2(gaze[:, 2], norm(gaze[:, :2]))
+        for angle in yaw, pitch:
+            self.assertLess(np.rad2deg(abs(np.diff(angle))).max()*HZ, 450.)
+        self.assertLess(pitch[135], -.3)
+        self.assertGreater(pitch[-1], .14)
