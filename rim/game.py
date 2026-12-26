@@ -290,6 +290,7 @@ class Game:
         hang = round(HZ*np.sqrt(2*(rise+1.12*length)/physics.GRAVITY))
         hang = max(78, hang)
         space = distance(self.xy[actor], self.xy[sides(actor)[1]]).min()
+        required = make
         if make is None:
             accuracy = np.clip(.78-.046*length+.14*(space-1.5)-.14*self.floor.fatigue[actor], .24, .89)
             make = self.aims.random() < accuracy
@@ -304,13 +305,21 @@ class Game:
             elif attempt == 0:
                 aim[:2] += self.aims.normal(0., .018, 2)
             v = physics.aim(launch, aim, hang + attempt*2)
-            arc = physics.shot(launch, v, hang+235, hoop)
+            try:
+                arc = physics.shot(launch, v, 6*HZ, hoop)
+            except ValueError as error:
+                if "Too many repeated contacts" not in str(error):
+                    raise
+                continue
             if any(e["type"] == "score" for e in arc.events) != make:
                 continue
             feasible = v
-            if np.max(abs(arc.positions[:hang+145, 0])) <= self.court.length/2-.22:
+            if np.all(np.abs(arc.positions[:hang+145, :2]) <= self.floor.half-.22):
                 break
-        self.finish_shot(release, feasible if feasible is not None else v, kind, make, restart=restart)
+        # A sampled preference is never a guarantee. For example a player
+        # behind the backboard may have no possible scoring trajectory.
+        self.finish_shot(release, feasible if feasible is not None else v,
+                         kind, required, restart=restart)
 
     def finish_shot(self, release, velocity, kind, make=None, restart=True):
         """Commit a flight through the cylinder or off the iron and recover it."""
@@ -320,7 +329,8 @@ class Game:
         trace = physics.shot(self.ball[release], velocity, 6*HZ, hoop)
         score = next((e for e in trace.events if e["type"] == "score"), None)
         if make is not None and (score is not None) != make:
-            raise ValueError("Shot failed to realize the requested result")
+            from .rules import Infeasible
+            raise Infeasible("Shot failed to realize the requested result")
         self.event("release", tick=release, kind=kind, velocity=np.asarray(velocity).tolist())
         contact = next((e["tick"] for e in trace.events if e["type"] in ("rim_hit", "board_hit", "bounce")), 0)
         result = score["tick"] if score else contact
@@ -338,7 +348,6 @@ class Game:
         eligible = (np.array([shooter]) if not restart else
                     sides(shooter)[1] if score else np.arange(10))
         path = trace.positions
-        ceiling = self.floor.half-.29
         samples = np.flatnonzero((np.arange(len(path)) > result) &
                                   (path[:, 2] > .83) & (path[:, 2] < 1.89))
         catch = None
@@ -354,9 +363,10 @@ class Game:
             k, r = np.unravel_index(cost.argmin(), cost.shape)
             who = int(eligible[r])
             horizon = int(available[k])
-            focus = np.clip(path[horizon, :2], -ceiling, ceiling)
+            focus = path[horizon, :2]
             until = release+horizon
-            self.advance(until, self.xy[shooter], "rebound", focus=focus, chase=who)
+            action = "retrieve" if score else "rebound"
+            self.advance(until, self.xy[shooter], action, focus=focus, chase=who)
             pos = path[horizon]
             offsets = pos[:2]-self.xy[eligible]
             gaps = np.linalg.norm(offsets, axis=1)

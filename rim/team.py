@@ -161,9 +161,13 @@ class Floor:
                 targets[nearest] = focus - .29*unit(focus-now[nearest])
                 outer = team[team != nearest]
                 targets[outer] = .56*targets[outer]+.44*(focus+1.7*unit(now[outer]-focus))
-        if chase >= 0:
-            targets[chase] = focus - .31*unit(focus-now[chase])
+        if action == "retrieve":
+            # Clear the lane after a score. The team conceding the basket
+            # retrieves it unopposed, including behind the end line.
+            targets[attack, 0] -= 5.5*sign
         targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
+        if chase >= 0:
+            targets[chase] = focus - .38*unit(focus-now[chase])
         if action == "inbound":
             targets[handler] = goal
         x, y = self.half
@@ -239,6 +243,8 @@ class Floor:
             gaze[handler] = unit((now[target] if action == "pass" else self.hoop(handler))-now[handler])
             if action == "inbound":
                 gaze[handler] = unit(-now[handler])
+            if chase >= 0:
+                gaze[chase] = unit(focus-now[chase])
             angle = np.arctan2(*self.facing[t].T[::-1])
             turn = (np.arctan2(*gaze.T[::-1])-angle+np.pi)%(2*np.pi)-np.pi
             delta_yaw = np.clip(turn*6., -5.8, 5.8)*dt
