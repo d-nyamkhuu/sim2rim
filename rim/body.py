@@ -99,21 +99,28 @@ def _torso(rig, p, f, left, gait, hands, focus, defender):
 
 def _cue(palm, shoulder, goal, active, ball, h):
     """Approach a moving catch and follow a release before the arm settles."""
-    for a, b in runs(active):
-        # Work shoulder-relative so the arriving hand travels with its owner.
-        for k, direction, duration in ((a, -1, .26), (b-1, 1, .36)):
-            ticks = k + direction*np.arange(1, round(HZ*duration)+1)
-            ticks = ticks[(ticks >= 0) & (ticks < len(palm))]
-            ticks = ticks[~active[ticks]]
-            u = abs(ticks-k)[:, None]/(HZ*duration)
+    if not active.any():
+        return
+    rest = palm.copy()
+    palm[active] = goal[active]
+    for a, b in runs(~active):
+        # Each free interval can only see its two adjacent contacts. Short
+        # gaps use complementary Hermite weights in shoulder-relative space.
+        gap = b-a+1 if a and b < len(palm) else np.inf
+        for k, direction, duration in ((a-1, 1, .36), (b, -1, .26)):
+            if k < 0 or k == len(palm):
+                continue
+            window = min(gap, HZ*duration)
+            steps = np.arange(1, min(b-a, int(window))+1)
+            ticks = k + direction*steps
             offset = goal[k]-shoulder[k]
             if direction > 0:
-                launch = ball[min(k+4, len(ball)-1)] - ball[k]
-                follow = .108*h*unit(launch) if norm(launch) > .025 else np.zeros(3)
-                offset = offset + follow*smooth(4*u)
-            weight = 1-smooth(u)
-            palm[ticks] += weight*(shoulder[ticks]+offset-palm[ticks])
-        palm[a:b] = goal[a:b]
+                launch = ball[min(k+4, b, len(ball)-1)] - ball[k]
+                if norm(launch) > .025:
+                    follow = .108*h*unit(launch)*smooth(gap/(HZ*.26))
+                    offset = offset + follow*smooth(steps[:, None]/(HZ*.09))
+            weight = 1-smooth(steps[:, None]/window)
+            palm[ticks] += weight*(shoulder[ticks]+offset-rest[ticks])
 
 
 def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):

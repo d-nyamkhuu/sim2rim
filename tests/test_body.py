@@ -92,3 +92,33 @@ class Body(unittest.TestCase):
                     with self.subTest(side=side, speed=speed, name=name):
                         corr = np.corrcoef(relative(name), relative("ankle"))[0, 1]
                         self.assertLess(corr, -.85)
+
+    def test_short_regrips_blend_between_neighbors(self):
+        # Move the palm 30 cm while the ball and shoulder are stationary.
+        # A one-tick dropout can only divide the jump into two 15 cm steps.
+        xy, f, ball, hands = inputs(120, 0.)
+        f[:] = [1., 0.]
+        ball[:] = [.5, 0., 1.4]
+        hands[:] = False
+        targets = np.empty((len(f), 2, 3))
+        for gap in range(1, 76):
+            end = 21+gap
+            hands[:, 0] = True
+            hands[21:end, 0] = False
+            targets[:] = [.45, .2, 1.25]
+            targets[end:, :, 2] += .3
+            body = solve(1.94, xy, f, ball, hands, targets=targets)
+            palm = body.joints[:, J["l_hand"]]
+            np.testing.assert_allclose(palm[hands[:, 0]], targets[hands[:, 0], 0])
+            speed = norm(np.diff(palm, axis=0))*HZ
+            self.assertLessEqual(speed.max(), max(4., 1.5*.30*HZ/(gap+1))+1.e-8)
+            if gap <= 30:
+                self.assertLessEqual(norm(palm[21]-palm[20]), .3/(gap+1)+1.e-8)
+        # The second approach must never reach through a short intervening
+        # grip and change an earlier gap.
+        hands[:,:] = False
+        hands[[5, 14, 24], 0] = True
+        targets[:] = [.45, .2, 1.25]
+        targets[24, 0, 2] += .3
+        palm = solve(1.94, xy, f, ball, hands, targets=targets).joints[:, J["l_hand"]]
+        np.testing.assert_allclose(palm[5:15, 2], 1.25)
