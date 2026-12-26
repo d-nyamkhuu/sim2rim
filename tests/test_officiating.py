@@ -194,3 +194,19 @@ class Officiating(unittest.TestCase):
                 throw = next(e for e in r.events if e["type"] == "pass")
                 self.assertLessEqual(tick, throw["tick"])
                 self.assertGreater(np.linalg.norm(points[J["r_hand"]] - points[J["r_shoulder"]]), 0.5)
+
+    def test_contact_actions_survive_hand_retargeting(self):
+        from sim2rim.bridge import sample
+        from rim.rules import simulate as native
+        from rim.timeline import J as joints
+
+        r = native(start="inbound", seed=15, duration=3.0)
+        baseline = sample(r, 30)
+        count = next(e for e in baseline["events"] if e["attrs"].get("kind") == "ref_count")
+        who = count["player"]
+        for frame in baseline["frames"]:
+            within = count["attrs"]["begin_tick"] <= frame["t"] * 120 <= count["attrs"]["end_tick"]
+            self.assertEqual(frame["action"][who] == "ref_count", within)
+        r.joints[:, :, [joints["l_hand"], joints["r_hand"]], 2] += 0.3
+        fitted = sample(r, 30)
+        self.assertEqual([f["action"] for f in baseline["frames"]], [f["action"] for f in fitted["frames"]])

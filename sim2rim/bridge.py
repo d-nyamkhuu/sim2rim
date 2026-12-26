@@ -397,7 +397,7 @@ def _ball(replay):
 
 def _actions(frames, events):
     """Overlay ball actions at their first recorded sample and during known preparation."""
-    mapping = {"putback": "tip_in", "alley_oop_dunk": "dunk"}
+    mapping = {"putback": "tip_in", "alley_oop_dunk": "dunk", "alley_oop_layup": "layup"}
     effects = {
         "whistle": "ref_whistle",
         "deflection": "deflect",
@@ -434,7 +434,7 @@ def _actions(frames, events):
             action = mapping.get(kind, kind)
             for frame in frames[active.pop(p, k) : k + 1]:
                 frame["action"][p] = action
-            if kind == "putback" or kind == "alley_oop_dunk":
+            if kind in ("putback", "alley_oop_dunk", "alley_oop_layup"):
                 for j in range(k - 1, -1, -1):
                     if frames[j]["ball_holder"] != p:
                         break
@@ -461,8 +461,7 @@ def _actions(frames, events):
                     frames[j]["action"][p] = action
         elif name in ("contest", "block"):
             for row in window(e["tick"] - 36, e["tick"] + 72):
-                lifted = np.max(row["joints"][p, _CONTACT[:2], 2]) > row["joints"][p, J["l_shoulder"], 2]
-                if row is f or row["airborne"][p] or lifted:
+                if abs(row["t"] * HZ - e["tick"]) <= 10 or row["airborne"][p]:
                     row["contest_targets"][p] = e["other"]
                     row["action"][p] = effects[name]
         elif name == "action" and kind == "charge_fall":
@@ -477,7 +476,9 @@ def _actions(frames, events):
             raw = (
                 kind if kind.startswith("ref_") else "ref_point" if kind == "goaltending" else "ref_whistle"
             )
-            for row in window(e["tick"] - 34, e["tick"] + 74):
+            start = e["attrs"].get("begin_tick", e["tick"] - 34)
+            stop = e["attrs"].get("end_tick", e["tick"] + 74)
+            for row in window(start, stop):
                 row["action"][p] = raw
         elif name in effects and (
             name != "catch" or f["action"][p] not in ("steal_reach", "block", "pickup")
@@ -497,13 +498,10 @@ def _actions(frames, events):
                     elif row["ball_holder"] == p:
                         row["action"][p] = effects[name]
             elif name in ("catch", "steal", "recovery", "deflection", "rebound"):
-                # The approach and absorption belong to the exchange only
-                # while a hand remains within reach of the ball.
-                for row in window(e["tick"] - 18, e["tick"] + 16):
-                    if row["ball_holder"] not in (-1, p):
-                        continue
-                    hand = row["joints"][p, _CONTACT[:2]]
-                    if np.linalg.norm(hand - row["ball_pos"], axis=1).min() < 0.36:
+                # Action timing belongs to the exchange. Retargeting a wrist
+                # during animation must not move the event to another frame.
+                for row in window(e["tick"] - 8, e["tick"] + 8):
+                    if row["ball_holder"] in (-1, p):
                         row["action"][p] = effects[name]
 
 
