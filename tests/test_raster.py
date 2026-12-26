@@ -74,7 +74,7 @@ class RasterTests(unittest.TestCase):
         from rim.raster import basket_mesh
         for shape in ("fan", "rect"):
             c = court_for("wnba", shape)
-            sphere, faces = ball_mesh(c.ball_radius)
+            sphere, _ = ball_mesh(c.ball_radius)
             np.testing.assert_allclose(np.linalg.norm(sphere, axis=1), c.ball_radius)
             frame, triangles = basket_mesh(c)
             self.assertLess(triangles.max(), len(frame))

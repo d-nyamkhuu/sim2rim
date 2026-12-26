@@ -27,6 +27,7 @@ class CourtTests(unittest.TestCase):
 
     def test_geometry_matches_production_for_all_presets(self):
         import numpy as np
+
         from rim.dimensions import court_for
         from sim2rim.core.court import get_court
         for league in COURTS:
@@ -46,10 +47,12 @@ class CourtTests(unittest.TestCase):
 
     def test_recording_uses_same_board_and_ball_as_bridge(self):
         import tempfile
-        import numpy as np
         from pathlib import Path
+
+        import numpy as np
+
         from rim.timeline import Replay
-        from sim2rim.bridge import simulate, sample
+        from sim2rim.bridge import sample, simulate
 
         with tempfile.TemporaryDirectory() as directory:
             options = dict(duration=2.8, fps=24, seed=3, court="wnba",
@@ -71,6 +74,7 @@ class CourtTests(unittest.TestCase):
 
     def test_corner_and_arc_stripe_edges(self):
         import numpy as np
+
         from rim.official import arc_distance
 
         for league in COURTS.values():

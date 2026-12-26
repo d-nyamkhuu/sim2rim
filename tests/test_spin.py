@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 
 from rim.physics import flight
-from rim.spin import rotation_track, matrices
-from rim.timeline import Replay, JOINTS
+from rim.spin import matrices, rotation_track
+from rim.timeline import JOINTS, Replay
 
 
 class SpinTests(unittest.TestCase):

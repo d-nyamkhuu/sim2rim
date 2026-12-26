@@ -1,14 +1,13 @@
 """Court measurements in metres. The floor centre is (0, 0, 0), Z points up."""
 
 from dataclasses import dataclass
-from math import sqrt
-
-
 from functools import lru_cache
+from math import sqrt
 
 import numpy as np
 
-from sim2rim.core.court import COURTS as SPECS, CourtSpec, get_court
+from sim2rim.core.court import COURTS as SPECS
+from sim2rim.core.court import CourtSpec, get_court
 
 
 @dataclass(frozen=True)

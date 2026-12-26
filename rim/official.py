@@ -13,7 +13,6 @@ def out_of_bounds(xy, court):
 
 
 def arc_distance(xy, court, sign=1):
-    """Signed three-point clearance from the shooter to the nearer line."""
     """Signed distance to the painted centreline including the straight corners."""
     values = np.asarray(xy)
     flat = values.reshape(-1, 2)
