@@ -192,3 +192,29 @@ class Body(unittest.TestCase):
             displacement = norm(p[:, J["head"]] - p[0, J["head"]])
             self.assertGreater(displacement.max(), .012)
             self.assertLess(displacement.max(), .08)
+
+    def test_wrist_load_and_follow_through_keep_contacts_and_elbow_limits(self):
+        xy, f, ball, hands = inputs(180, 0.)
+        f[:] = [1., 0.]
+        hands[:] = False
+        hands[40:101, 1] = True
+        ball[:] = [.37, -.19, 1.93]
+        ball[101:] += np.arange(1, 80)[:, None]*[.04, 0., .05]
+        goal = np.repeat(ball[:, None], 2, axis=1) - [0., 0., .12]
+        p = solve(1.94, xy, f, ball, hands, targets=goal).joints
+        shoulder, elbow, wrist, palm = (p[:, J["r_"+name]] for name in
+                                        ("shoulder", "elbow", "wrist", "hand"))
+        np.testing.assert_allclose(palm[40:101], goal[40:101, 1])
+        segments = [elbow-shoulder, wrist-elbow, palm-wrist]
+        for segment, length in zip(segments, Rig(1.94).arm):
+            np.testing.assert_allclose(norm(segment), length)
+        def angle(a, b):
+            return np.degrees(np.arccos(np.clip((a*b).sum(1)/(norm(a)*norm(b)), -1, 1)))
+        flex = angle(*segments[:2])
+        self.assertGreaterEqual(flex.min(), 7.-1.e-8)
+        self.assertLessEqual(flex.max(), 146.+1.e-8)
+        bend = angle(*segments[1:])
+        self.assertGreater(bend[80], 14.)
+        self.assertGreater(bend[115], 25.)
+        self.assertLess(bend.max(), 55.)
+        self.assertLess(abs(np.diff(bend)).max(), 9.)

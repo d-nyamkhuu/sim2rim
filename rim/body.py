@@ -149,6 +149,48 @@ def _cue(palm, shoulder, goal, active, ball, h):
             palm[ticks] += weight*(shoulder[ticks]+offset-rest[ticks])
 
 
+def _wrist_flexion(active, ball, palm, shoulder, swing, defender, height):
+    """Load the wrist under a shot and flex into the release, in degrees."""
+    neutral = 5. + 4.*swing + 4.*defender
+    if not active.any():
+        return neutral
+    # A high supporting hand cocks back. A hand on top of a bounce pushes
+    # through the ball. Smooth the load across entry to each grip.
+    radial = np.clip((palm[:, 2]-ball[:, 2])/.12, -1, 1)
+    load = blur(active*(25.*radial-4.), 24)
+    snap = np.zeros(len(active))
+    for _, end in runs(active):
+        if end == len(active):
+            continue
+        delta = ball[min(end+3, len(ball)-1)] - ball[end-1]
+        if norm(delta) < .035:
+            continue
+        ticks = np.arange(end, min(end+30, len(ball)))
+        dt = ticks-end+1
+        amount = 42. if delta[2] > .05 else 20.
+        snap[ticks] = amount*smooth(dt/12)*smooth((30-dt)/15)
+    # Let an extended arm straighten its wrist to make a distant catch.
+    spare = smooth((.369*height-norm(palm-shoulder))/(.045*height))
+    return (neutral+load)*spare + snap
+
+
+def _articulated_arm(shoulder, palm, pole, lengths, flexion):
+    """Reduce the wrist and forearm to a single chord, then recover the
+    wrist on the bend plane. Compensate elbow limits for the chord angle.
+    """
+    upper, lower, hand = lengths
+    angle = np.deg2rad(flexion)
+    chord = np.sqrt(lower**2 + hand**2 + 2*lower*hand*np.cos(angle))
+    delta = np.arcsin(hand*np.sin(angle)/chord)
+    offset = np.degrees(delta)
+    limits = (np.maximum(3., 7.-offset), 146.-offset)
+    elbow, palm, error = limb(shoulder, palm, pole, upper, chord, limits)
+    axis = unit(palm-elbow)
+    bend = unit(np.cross(axis, np.cross(shoulder-elbow, axis)))
+    wrist = elbow + lower*(np.cos(delta[:, None])*axis + np.sin(delta[:, None])*bend)
+    return elbow, wrist, palm, error
+
+
 def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
     reach = np.empty((len(p), 2))
     contest = np.zeros(len(p))
@@ -159,7 +201,6 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
             ticks = np.arange(len(p))
             contest = np.maximum(contest, smooth((ticks-a+23)/40)*smooth((b+24-ticks)/40))
     h = rig.height
-    upper, lower, hand = rig.arm
     for i, prefix in enumerate(("l_", "r_")):
         sign = 1-2*i
         outward = sign*left
@@ -185,8 +226,8 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
         # The elbow moves backward as the hand drops and forward on a
         # high finish. Keep lateral space between elbow and rib cage.
         pole = np.cross(left, direction) + .48*outward
-        elbow, palm, error = limb(shoulder, palm, pole, upper, lower+hand, (7, 146))
-        wrist = elbow + lower/(lower+hand)*(palm-elbow)
+        flex = _wrist_flexion(active, ball, palm, shoulder, swing, defender, h)
+        elbow, wrist, palm, error = _articulated_arm(shoulder, palm, pole, rig.arm, flex)
         for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):
             p[:, J[prefix+name]] = point
         reach[:, i] = error*active
