@@ -144,8 +144,10 @@ class InstanceMaskStore:
         return mask_rle(inst, vid, bbox_visible) if inst is not None else None
 
     def decode_all(self, T: int, palette: np.ndarray, gt: dict, frame_rects: list, want_ids: list[int],
-                   *, keep_in_cache: bool = False, sample_points=None, rle_ids=()) -> list:
-        """Decode every ID frame; returns per frame `(None, removed, counts, bboxes, samples)`.
+                   *, keep_in_cache: bool = False, sample_points=None, rle_ids=(), sample_people=None) -> list:
+        """Decode every ID frame; returns per frame `(support, removed, counts, bboxes, samples)`.
+
+        `support` is the optional per-person result of `sample_people(fi, inst)`.
 
         `sample_points(fi)` may return an `(N, 2)` float array of pixel positions whose mask values are returned in
         `samples` (-1 outside the image). RLEs for `rle_ids` are stored in `self.rles`. The full mask is only kept
@@ -157,7 +159,7 @@ class InstanceMaskStore:
         def _decode_one(fi: int):
             idp = os.path.join(id_dir, f"id_{fi + 1:04d}.png")
             if not os.path.exists(idp):
-                return fi, None, None, None, None, None, None
+                return fi, None, None, None, None, None, None, None
             with Image.open(idp) as im_f:
                 im = np.array(im_f.convert("RGBA"))
             coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt and np.any(gt["dist_coeffs"][fi]) else None
@@ -186,13 +188,14 @@ class InstanceMaskStore:
                 ok = (pts[:, 0] >= 0) & (pts[:, 0] < Ww) & (pts[:, 1] >= 0) & (pts[:, 1] < Hh)
                 samples = np.full(len(pts), -1, np.int16)
                 samples[ok] = inst[pts[ok, 1].astype(int), pts[ok, 0].astype(int)]
-            return fi, (inst if keep_in_cache else None), removed, counts, bboxes, rles, samples
+            support = sample_people(fi, inst) if sample_people is not None else None
+            return fi, (inst if keep_in_cache else None), removed, counts, bboxes, rles, samples, support
 
         decoded = [None] * T
-        for fi, inst, removed, counts, bboxes, rles, samples in parallel_map(_decode_one, list(range(T))):
+        for fi, inst, removed, counts, bboxes, rles, samples, support in parallel_map(_decode_one, list(range(T))):
             if counts is None:
                 continue
-            decoded[fi] = (None, removed, counts, bboxes, samples)
+            decoded[fi] = (support, removed, counts, bboxes, samples)
             self.rles[fi + 1] = rles
             if inst is not None:
                 self.cache[fi + 1] = inst
@@ -285,13 +288,33 @@ def _interactions(frames, contest_targets, pass_targets):
         row["interactions"] = [dict(kind=k, src=s, dst=d) for k, s, d in sorted(frame_edges)]
 
 
-def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
-                   held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, rect):
-    jts, r = gt["joints"][fi, k], rlf.get(f"person_{pm['pid']}", {})
-    if r.get("kp3d"):
+def _joint_support(mask, uv, ids):
+    """Look for each projected joint's owner within two pixels on either axis.
+
+    A clear ray to a nominal landmark can miss the actual skin or shoe. A
+    small neighborhood accommodates rasterization and lens resampling.
+    """
+    h, w = mask.shape
+    nearest = np.floor(np.clip(uv, [0, 0], [w - 1, h - 1])).astype(int)
+    dx, dy = np.mgrid[-2:3, -2:3].reshape(2, -1)
+    x = np.clip(nearest[..., 0, None] + dx, 0, w - 1)
+    y = np.clip(nearest[..., 1, None] + dy, 0, h - 1)
+    return (mask[y, x] == np.asarray(ids)[:, None, None]).any(axis=-1)
+
+
+def _person_joints(jts, record):
+    """Use the same evaluated rig landmarks for ID checks and pose export."""
+    if record.get("kp3d"):
         jts = jts.copy()
-        for jn, xyz in r["kp3d"].items():
-            jts[J[jn]] = xyz
+        for name, xyz in record["kp3d"].items():
+            jts[J[name]] = xyz
+    return jts
+
+
+def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
+                   held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, rect, support=None):
+    r = rlf.get(f"person_{pm['pid']}", {})
+    jts = _person_joints(gt["joints"][fi, k], r)
     uv, z = project(K, R, t, jts, coeffs)
     is_holder, action_raw = (held == pm["pid"]), meta["action_labels"][fi][k]
     o = dict(
@@ -329,6 +352,8 @@ def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
         if npx:
             o["bbox_visible"] = [float(v) for v in inst_bboxes[vid]]
     vis = np.where(on_screen, r.get("kp_vis", 2), 0)
+    if support is not None:
+        vis[(vis == 2) & ~support[k]] = 1
     if rect:
         vis = [1 if v == 2 and rect[0] <= x < rect[2] and rect[1] <= y < rect[3] else v for v, (x, y) in zip(vis, uv)]
         if inst is None and _covered(o["bbox"], rect):
@@ -457,13 +482,21 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt and np.any(gt["dist_coeffs"][fi]) else None
         return project(gt["cam_K"][fi], gt["cam_R"][fi], gt["cam_t"][fi], kp_xyz, coeffs)[0]
 
+    def _sample_people(fi, mask):
+        records = rl_frames.get(fi, {}).get("objects", {})
+        joints = np.stack([_person_joints(gt["joints"][fi, k], records.get(f"person_{pm['pid']}", {}))
+                           for k, pm in enumerate(people)])
+        coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt else None
+        uv, _ = project(gt["cam_K"][fi], gt["cam_R"][fi], gt["cam_t"][fi], joints.reshape(-1, 3), coeffs)
+        return _joint_support(mask, uv.reshape(len(people), -1, 2), [pm["pid"] + 1 for pm in people])
+
     if rl is not None and id_pass:
         os.makedirs(store.masks_dir, exist_ok=True)
         obj_ids = [pm["pid"] + 1 for pm in people] + [INST_VALUES["ball"]]
         decoded_frames = store.decode_all(
             T, _instance_palette(rl["id_colors"]), gt, frame_rects,
             obj_ids + [INST_VALUES[k] for k in ("rim_L", "rim_R", "backboard_L", "backboard_R")],
-            keep_in_cache=inst_cache is not None, sample_points=_kp_pixels, rle_ids=obj_ids)
+            keep_in_cache=inst_cache is not None, sample_points=_kp_pixels, sample_people=_sample_people if people else None, rle_ids=obj_ids)
 
     # Hoop parts that never show in the ID mask (glass backboards are excluded from the ID pass) cannot be measured:
     # they keep amodal boxes and get no `visible_pixels`, instead of reading as "fully hidden".
@@ -506,13 +539,13 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
             tracker.update(held if held >= 0 else None, gt["foot_contact"][fi, held] if held >= 0 and "foot_contact" in gt else (), fi)
             gather, pivot, steps = tracker.start, tracker.pivot, int(tracker.steps)
 
-        inst, removed_pixels, inst_counts, inst_bboxes, kp_samples = (
+        support, removed_pixels, inst_counts, inst_bboxes, kp_samples = (
             decoded_frames[fi] if decoded_frames[fi] is not None else (None, None, None, None, None))
         inst = True if inst_counts is not None else None  # record builders only need to know a mask exists
         rlfr = rl_frames.get(fi, {})
         rlf = rlfr.get("objects", {})
         rec["objects"] = [_person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
-                                         held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, fr_rect)
+                                         held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, fr_rect, support)
                           for k, pm in enumerate(people)]
         rec["ignore_regions"] = _ignore_regions(rlfr.get("sideline_people", []),
                                                 rec["objects"], K, R, t, coeffs, W, H, fr_rect)

@@ -103,7 +103,9 @@ the fields to `null, null, 0`. For older archives the exporter uses recorded vid
 when available. Without contacts the pivot is unknown and the count stays zero.
 
 Keypoint visibility follows COCO: 0 = outside the image, 1 = inside but occluded (by another object or
-self-occluded), 2 = visible.
+self-occluded), 2 = visible. With an ID pass, a visible landmark must also have a pixel
+of its own actor within two pixels on each axis of its projected position. This check uses
+the final distorted mask after score graphic occlusion. The 3D and 2D coordinates stay unchanged.
 
 Keypoint placement: body joints (elbows, wrists, hips, knees, ankles, …) are the engine's skeleton
 joints, and the skinned body's bones are posed exactly onto them. Shoulders are the exception with

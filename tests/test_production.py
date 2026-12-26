@@ -120,3 +120,33 @@ class ProductionTest(unittest.TestCase):
         for width in (-1., np.inf, np.nan):
             with self.assertRaises(ValueError):
                 fit_build(body, width)
+
+    def test_visibility_requires_pixels_of_the_correct_person(self):
+        from sim2rim.export.master import _joint_support
+
+        mask = np.full((12, 18), 250, dtype=np.uint8)
+        mask[4, 5] = 3
+        mask[4, 6] = 9
+        mask[11, 17] = 3
+        uv = np.array([[[3.8, 4.5], [8.1, 4.5], [0.1, 0.1], [17.9, 11.9]]] * 2)
+        support = _joint_support(mask, uv, [3, 9])
+        np.testing.assert_array_equal(support, [[True, False, False, True], [False, True, False, False]])
+
+    def test_visibility_preserves_ray_occlusions_and_maskless_records(self):
+        from sim2rim.core.skeleton import J
+        from sim2rim.export.master import _person_record
+
+        joints = np.zeros((1, 1, len(J), 3))
+        joints[..., 2] = 1.
+        joints[0, 0, 0, 0] = -1.  # outside the sensor
+        gt = dict(joints=joints, yaw=np.zeros((1, 1)), airborne=np.zeros((1, 1)),
+                  pos=np.zeros((1, 1, 2)), vel=np.zeros((1, 1, 2)), ball_holder=[-1])
+        person = dict(pid=0, kind="player", team=0, role="PG", number=14, height=1.93)
+        labels = dict(action_labels=[["idle"]], loco_labels=[["stand"]])
+        rays = {"person_0": {"kp_vis": [2, 1] + [2] * (len(J) - 2)}}
+        args = (0, 0, person, gt, labels, rays, np.eye(3), np.eye(3), np.zeros(3),
+                None, np.zeros(3), 20, 20, -1, -1, -1, 0, None, None, None, None, None)
+        support = np.ones((1, len(J)), dtype=bool)
+        support[0, 2] = False
+        self.assertEqual(_person_record(*args)["keypoints_vis"][:4], [0, 1, 2, 2])
+        self.assertEqual(_person_record(*args, support=support)["keypoints_vis"][:4], [0, 1, 1, 2])
