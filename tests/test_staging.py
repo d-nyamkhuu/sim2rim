@@ -74,3 +74,18 @@ class Openings(unittest.TestCase):
         )
         self.assertEqual(clip.meta["score"], [3, 0])
         self.assertEqual(clip.meta["event_attempts"], [{"seed": 1}])
+
+    def test_three_after_tip_or_opponent_score(self):
+        from rim.rules import simulate
+
+        for start, order, team in (
+            ("jump_ball", "make_three", 0),
+            ("halfcourt", "make_layup,make_three", 1),
+        ):
+            clip = simulate(
+                start, outcomes=order, duration=14.0, require_event="made:three"
+            )
+            makes = [e for e in clip.events if e["type"] == "score"]
+            self.assertEqual(makes[team]["actor"] % 2, team)
+            self.assertEqual(makes[team]["points"], 3)
+            self.assertEqual(makes[team]["outcome"], "make_three")

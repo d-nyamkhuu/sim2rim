@@ -4,7 +4,7 @@ import numpy as np
 
 from .physics import GRAVITY, aim, ballistic
 from .routes import curve, unit
-from .rules import PHASES, SETS
+from .rules import PHASES, SETS, Infeasible
 from .timeline import HZ
 
 
@@ -246,10 +246,18 @@ def finish(game, outcome):
         formation(game, p0=goal, p1=goal + [0.5, -1.35])
     else:
         here = game.floor.xy[game.floor.t, game.handler]
-        count = max(1, int(np.ceil(np.linalg.norm(here - goal) / 1.8)))
+        # Brake at the shooting spot. A steering goal alone can be missed
+        # under pressure or overshot before the shooter's last plant.
+        cycle = 15 + round(47.0 / np.sqrt(game.pace))
+        distance = np.linalg.norm(here - goal)
+        count = max(1, int(np.ceil(1.5 * distance * HZ / (5.6 * cycle))))
+        route(game, game.handler, count * cycle, goal)
         game.drive(goal, cycles=count)
     if game.floor.t < game.end:
+        first = len(game.events)
         game.shot(kind, make=verb == "make")
+        if not any(e.get("outcome") == outcome for e in game.events[first:]):
+            raise Infeasible(f"Could not reach a legal {kind} release")
 
 
 def opening(game, start, outcome):
