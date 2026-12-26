@@ -195,6 +195,15 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
     reach = np.empty((len(p), 2))
     contest = np.zeros(len(p))
     if defender.any():
+        # Smooth the perceived ball position and delay the response. Track
+        # a fast bounce with the arm instead of mirroring each collision.
+        seen = blur(ball, 54)[np.maximum(0, np.arange(len(p))-8)]
+        relative = seen-p[:, J["chest"]]
+        distance = norm(relative[:, :2])
+        nearby = smooth((4.5-distance)/3.4)
+        front = smooth(((relative*f).sum(1)+.15)/.6)
+        threat = nearby*front
+        lift = smooth((relative[:, 2]+.4)/.95)
         for a, b in runs(jump > 0):
             # Anticipate the contest from the last plant, then bring both
             # arms back into the defensive stance during the landing.
@@ -210,7 +219,15 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
         free = (.09+.054*stride+.13*swing[:, None])*f + .043*outward
         free -= (.305-.105*stride-.056*swing[:, None])*UP
         if defender.any():
-            guard = .148*f + .235*outward - (.108 + .037*swing[:, None])*UP
+            # The ball-side hand follows the gathering dribble. Keep the
+            # far hand wider to deny the passing lane. Recover both arms
+            # toward a relaxed running position when the ball moves away.
+            near_hand = smooth(.5 + (relative*outward).sum(1)/1.4)
+            pressure = threat*near_hand
+            lateral = .152 + .075*nearby - .098*pressure
+            stretch = .124 + .074*pressure + .04*swing
+            height = -.196 + .066*nearby + .205*pressure*lift + .03*swing
+            guard = stretch[:, None]*f + lateral[:, None]*outward + height[:, None]*UP
             # Reach up into the passing lane. A ball already behind the
             # defender should not rotate either arm through its socket.
             aim = unit(ball-shoulder)

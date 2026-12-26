@@ -218,3 +218,20 @@ class Body(unittest.TestCase):
         self.assertGreater(bend[115], 25.)
         self.assertLess(bend.max(), 55.)
         self.assertLess(abs(np.diff(bend)).max(), 9.)
+
+    def test_guard_tracks_ball_side_and_height_with_the_nearer_hand(self):
+        xy, f, ball, hands = inputs(240, 0.)
+        f[:] = [1., 0.]
+        hands[:] = False
+        ball[:, 0] = 1.45
+        ball[:, 1] = np.linspace(1., -1., len(f))
+        ball[:, 2] = 1.8
+        p = solve(1.94, xy, f, ball, hands, defender=True).joints
+        gap = p[:, J["l_hand"], 2]-p[:, J["r_hand"], 2]
+        self.assertGreater(gap[12], .16)
+        self.assertLess(gap[-12], -.16)
+        speed = norm(np.diff(p[:, J["l_hand"]], axis=0))*HZ
+        self.assertLess(speed.max(), 3.)
+        ball[:, 2] = .35
+        low = solve(1.94, xy, f, ball, hands, defender=True).joints
+        self.assertGreater(p[12, J["l_hand"], 2]-low[12, J["l_hand"], 2], .20)
