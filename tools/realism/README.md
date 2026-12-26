@@ -52,3 +52,14 @@ python tests/check_rig_exports.py out/game
 Use new output paths and increasing zero-based frame numbers. Omit `--pids` for everyone. The tools pose the entire clip before sampling the selected frames. Limit the sample for long clips because the body exporter keeps evaluated geometry in memory. The paired smoke test uses `SIM2RIM_BLENDER` or `blender` and checks two frames of players 0 and 2.
 
 `bodies.npz` includes rest vertices, trunk weights, dominant bones, world-space vertices, normals and bone endpoints, plus armature-space bone matrices. It covers the body mesh, excluding separate clothing, hair and shoe objects. The ROM clip command reads this file beside `gt.npz` for forearm twist checks. `bones.npz` includes bone names, parents, lengths, rest transforms and sampled armature-space transforms with scale.
+
+### Joint alignment and pitch
+
+```sh
+python tools/realism/bone_audit.py out/game/bones.npz --out out/joints.npz
+python tools/realism/pelvis_tilt.py . out/game out/game/bodies.npz
+```
+
+The bone audit compares the observed child head with the point carried by its anatomical parent. Rows ending in `@` skip one segment. Each result array contains player, frame, local gap x/y/z and total gap in cm, stretch ratio, twist and bend in degrees. Use `--out` with a new NPZ path for named numeric arrays. The original default `bones_audit.npy` stores a Python dictionary for compatibility.
+
+The pitch report fits the rest mesh to each sampled body region. Positive pitch tips forward. A region with fewer than 20 sufficiently weighted vertices returns NaN.
