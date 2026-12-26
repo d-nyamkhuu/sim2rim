@@ -113,6 +113,14 @@ class GameTests(unittest.TestCase):
         self.assertIn("steal", [e["type"] for e in g.events])
         self.assertLess(np.linalg.norm(g.ball[g.t, :2]-g.xy[1]), .7)
 
+    def test_rim_hit_resets_offensive_clock_by_competition(self):
+        for court, reset in (("nba", 14.), ("ncaa", 20.)):
+            g = Game("live", 1, 6., 1., "right", "man", court)
+            g.shot("jumper", make=False)
+            self.assertTrue(g.events[-1]["offensive"])
+            self.assertIn("rim_hit", [e["type"] for e in g.events])
+            self.assertEqual(g.shot_clock, reset)
+
     def test_invalid_inputs(self):
         for kw in (dict(scenario="unknown"), dict(duration=0), dict(court="fake"),
                    dict(pace=.2), dict(hand="either"), dict(defense="none")):

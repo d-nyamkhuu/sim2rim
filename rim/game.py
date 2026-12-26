@@ -14,7 +14,7 @@ from .dimensions import COURTS
 from .gait import blur
 from .play import plan, request
 from .possession import propose
-from .official import out_bounce
+from .official import out_bounce, shot_points
 from .rules import Infeasible
 from .routes import SCENARIOS, right, routes, unit
 from .strategy import DEFENSES, distance, evaluate, sides
@@ -365,7 +365,7 @@ class Game:
             make = self.aims.random() < accuracy
         # Sample the aim before commitment. Prefer a rebound off the iron over
         # a long airball. The flight solver alone determines the result.
-        feasible = None
+        feasible = fallback = None
         for attempt in range(20):
             aim = hoop.copy()
             if not make:
@@ -380,6 +380,7 @@ class Game:
                 if "Too many repeated contacts" not in str(error):
                     raise
                 continue
+            fallback = v
             if any(e["type"] == "score" for e in arc.events) != make:
                 continue
             feasible = v
@@ -387,8 +388,11 @@ class Game:
                 break
         # A sampled preference is never a guarantee. For example a player
         # behind the backboard may have no possible scoring trajectory.
-        self.finish_shot(release, feasible if feasible is not None else v,
-                         kind, required, restart=restart)
+        if feasible is None:
+            if required is not None or fallback is None:
+                raise Infeasible("No admissible launch within 20 shot attempts")
+            feasible = fallback
+        self.finish_shot(release, feasible, kind, required, restart=restart)
 
     def finish_shot(self, release, velocity, kind, make=None, restart=True):
         """Commit a flight through the cylinder or off the iron and recover it."""
@@ -399,15 +403,13 @@ class Game:
         score = next((e for e in trace.events if e["type"] == "score"), None)
         if make is not None and (score is not None) != make:
             raise Infeasible("Shot failed to realize the requested result")
-        x = self.floor.xy[max(0, release-23), shooter]
-        three = abs(x[1]) > self.court.corner or distance(x, hoop[:2]) > self.court.arc
+        points = 1 if kind == "free_throw" else shot_points(self, release, shooter)
         if kind in ("three", "jumper"):
-            kind = "three" if three else "jumper"
+            kind = "three" if points == 3 else "jumper"
         self.event("release", tick=release, kind=kind, velocity=np.asarray(velocity).tolist())
         contact = next((e["tick"] for e in trace.events if e["type"] in ("rim_hit", "board_hit", "bounce")), 0)
         result = score["tick"] if score else contact
         if score:
-            points = 1 if kind == "free_throw" else 2+int(three)
             self.score[shooter%2] += points
             self.event("score", tick=release+result, kind=kind, points=points,
                        team=shooter%2, score=self.score.copy(), outcome="make_"+kind)
@@ -478,8 +480,10 @@ class Game:
             self.inbound(sideline=bool(sideline))
         else:
             self.event("rebound", offensive=catch%2 == shooter%2)
-            if catch%2 == shooter%2:
-                self.shot_clock = 14.
+            rim_contact = any(e["type"] == "rim_hit" and e["tick"] <= self.t-release
+                              for e in trace.events)
+            if catch%2 == shooter%2 and rim_contact:
+                self.shot_clock = 20. if self.meta["court"] == "ncaa" else 14.
                 self.passes = self.drives = 0
 
     def play(self, opening=None):
