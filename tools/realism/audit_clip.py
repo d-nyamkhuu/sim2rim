@@ -135,7 +135,7 @@ def _measure_player(record, model, player, court, isolated, *, return_shape=Fals
     events = [
         e
         for e in json.loads(str(record["events"]))
-        if e.get("player") == player and e["type"] in ("catch", "pass", "shot", "block")
+        if e.get("player") == player and e["type"] in rp.HAND_EVENTS
     ]
     hands, faces = {}, {}
     with np.load(model) as data:

@@ -45,6 +45,36 @@ class ArmMotion(unittest.TestCase):
                 with self.subTest(start=start):
                     self.check_grip(start, model)
 
+    @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
+    def test_unowned_tips_touch_the_finger_mesh_at_impact(self):
+        with TemporaryDirectory() as root:
+            model, _ = humans.make_variant("test", out_dir=root)
+            for kind, request in (("tip", {"start": "jump_ball"}), ("deflection", {"outcomes": ["deflection"]})):
+                with self.subTest(kind=kind):
+                    self.assertIn(kind, rp.HAND_EVENTS)
+                    replay = simulate(seed=1, duration=2., hand="right", warmup=.6, **request)
+                    event = next(e for e in replay.events if e["type"] == "tip")
+                    actor, tick = event["actor"], event["tick"]
+                    height = replay.actors[actor]["height"]
+                    with np.load(model) as data:
+                        arm, rest, mesh = load_rig(data, height)
+                    radius = replay.meta["ball_radius"]
+                    # At 60 fps both tips coincide with an output sample.
+                    joints = replay.joints[::2, actor].astype(float)
+                    ball = replay.ball[::2].astype(float)
+                    side = "lr"[replay.hands[tick, actor].argmax()]
+                    self.assertTrue(replay.hands[tick, actor].any())
+                    self.assertEqual(tick % 2, 0)
+                    releases = [{"type": kind, "frame": tick//2}]
+                    sol = rp.solve_pose(rest, joints, J)
+                    curves = rp._pose_hands(arm, sol, rest, joints, J, ball, releases, 60, None,
+                                            radius, mesh, replay.owner[::2] == actor, height)
+                    R, wrist, _ = sol["hand_"+side]
+                    frames = np.array([tick//2])
+                    tf = rp._hand_transforms(R, rest, side, arm.data.bones, curves, frames)
+                    skin = rp._skin(mesh, tf) + wrist[frames, None]
+                    self.assertAlmostEqual(norm(skin-ball[frames, None]).min(), radius, delta=.001)
+
     def check_grip(self, start, model):
         replay = simulate(start=start, seed=1, duration=3., warmup=.6, hand="right")
         height = replay.actors[0]["height"]

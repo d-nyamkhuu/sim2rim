@@ -249,6 +249,9 @@ class Body(unittest.TestCase):
                 self.assertTrue(active.any())
                 palms = r.joints[t, actor, [J["l_hand"], J["r_hand"]]]
                 np.testing.assert_allclose(norm(palms[active]-r.ball[t]), r.meta["ball_radius"], atol=1e-6)
+                near = r.joints[t-5:t+6, actor, [J["l_hand"], J["r_hand"]]][:, active]
+                self.assertGreater(norm(near-r.ball[t-5:t+6, None]).min(), r.meta["ball_radius"]-.0005)
+                self.assertLess(norm(np.diff(near, n=2, axis=0)).max()*HZ, 8.)
 
     def test_clearance_reaches_around_crossing_ball_and_rechecks_charge_brace(self):
         from rim.rules import simulate

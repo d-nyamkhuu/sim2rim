@@ -431,6 +431,9 @@ def _grip_tangent(R, toward, contact, sol, side, local_fwd, wrist_axes):
     return out
 
 
+HAND_EVENTS = ("shot", "pass", "catch", "block", "tip", "deflection")
+
+
 def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, hand_mesh, possession, height=None):
     bones, curves, frames = arm.data.bones, {}, np.arange(len(joints))
     intent = np.ones(len(frames)) if possession is None else possession.astype(float)
@@ -442,11 +445,24 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
         if segment[t] == segment[t - 1]:
             intent[t] = max(intent[t], intent[t - 1] - 1 / (0.08 * fps))
     swats = {"l": np.zeros(len(frames)), "r": np.zeros(len(frames))}
+    blocks = {side: np.zeros(len(frames), bool) for side in swats}
     for ev in releases:
         t = int(ev["frame"])
-        if ev["type"] != "block" or not 0 <= t < len(frames):
+        if ev["type"] not in ("block", "tip", "deflection") or not 0 <= t < len(frames):
             continue
         side = ev.get("attrs", {}).get("hand")
+        if ev["type"] != "block":
+            # A brief tip already has a native reach. Pin only the closer
+            # hand at impact, without adding a block's overhead swing.
+            distances = {sd: np.linalg.norm(ball[t] - joints[t, J[sd + "_hand"]]) for sd in swats}
+            if side not in swats:
+                side = min(distances, key=distances.get)
+            # A sparse sample can miss the contact entirely. Do not pull
+            # the hand after a ball already well outside its grasp.
+            if distances[side] < radius + .16:
+                swats[side][t] = 1.
+                blocks[side][t] = True
+            continue
         if side not in swats:
             side = min(swats, key=lambda sd: np.linalg.norm(ball[t] - sol["hand_" + sd][1][t]))
         name = "hand_" + side
@@ -458,6 +474,7 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
             if len(ids := np.unique(vertex_ids[np.isin(bone_ids, digits) & (weights > 0.5)])):
                 offsets = verts[ids] - rest[name][1]
                 tip = offsets[np.linalg.norm(offsets, axis=1).argmax()]
+        blocks[side][t] = True
         swats[side] = np.maximum(swats[side], _block_reach(sol, rest, side, tip, ball, radius, t, fps, segment))
 
     hand_axes = {}
@@ -605,14 +622,10 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
             idx = reach[valid]
             R[idx] = _grip_limits(target[valid], shoulder[idx], elbow[idx], wrist[idx], forward, axes, sign)
             sol[name] = R, wrist, hand
-    blocks = {}
     if hand_mesh is not None:
         for side in hand_axes:
-            pinned = blocks[side] = np.zeros(len(frames), bool)        # a swat's fingertips are placed on the ball exactly
-            for ev in releases:
-                if ev["type"] == "block" and 0 <= int(ev["frame"]) < len(frames) and swats[side][int(ev["frame"])] > 0:
-                    pinned[int(ev["frame"])] = True
-            _clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment, fps, pinned, joints, J, height)
+            _clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment, fps,
+                        blocks[side], joints, J, height)
     # Split a shared grip in the plane between the keyed hands. Compute
     # both sides before either wrist is reseated, so hand order is irrelevant.
     split = None
@@ -1412,6 +1425,7 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
             # a much less mobile grip.
             error = np.linalg.norm(limited - rotation, axis=(1, 2))
             slack = mobility / (1. + (error / .12)**2)
+            slack[blocks[side]] = 1.e-8
             _blend_turns(limited, valid, slack, min(np.radians(39), 2 * _HAND_TURN_RATE / fps))
             limited[blocks[side]] = rotation[blocks[side]]
             delta = limited @ rotation.transpose(0, 2, 1)
