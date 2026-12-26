@@ -18,10 +18,14 @@ class Motion:
     support: np.ndarray
 
 
-def _lower(rig, p, root, f, left, jump, gait, defender):
+def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath):
     h = rig.height
     bob = np.cos(4*np.pi*gait.cycle)*gait.drive
-    depth = .032 + .028*defender + .011*bob + .057*gait.load
+    # Keep officials and inactive players upright. Ball handlers settle
+    # into a ready stance, while defenders sit lower over a wider base.
+    depth = .009 + .023*ready + .011*bob + .0015*breath
+    depth += defender*(.102-.075*ready)
+    depth += (.072-.026*defender)*gait.load
     pelvis = root.copy()
     pelvis[:, 2] = rig.hip + jump - h*depth
     # Interpolate between the loaded stance and the airborne arc. At the
@@ -71,15 +75,17 @@ def _lower(rig, p, root, f, left, jump, gait, defender):
     return stretch
 
 
-def _torso(rig, p, f, left, gait, hands, focus, defender):
+def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway):
     h = rig.height
     speed = norm(gait.velocity)
     accel = blur(rate(gait.velocity), 24)
     yaw = -.108*np.sin(2*np.pi*gait.cycle)*gait.drive
     yaw *= 1-.85*blur(hands.any(axis=1).astype(float), 32)
     ahead = np.cos(yaw[:, None])*f + np.sin(yaw[:, None])*left
-    lean = .1 + .1*defender + .018*np.minimum(speed, 6.) + .13*gait.load
+    lean = .05 + .05*ready + defender*(.3-.2*ready)
+    lean += .018*np.minimum(speed, 6.) + .13*gait.load
     tilt = lean[:, None]*ahead + .024*np.clip(accel, -6., 6.)
+    tilt += .031*sway[:, None]*left
     up = unit(UP + tilt)
     across = unit(np.cross(up, ahead))
     pelvis = p[:, J["pelvis"]]
@@ -241,7 +247,15 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
         targets = track(targets, (2, 3))
     gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side)
     p = np.empty((n, len(JOINTS), 3))
-    stretch = _lower(rig, p, root, f, left, jump, gait, defender)
-    _torso(rig, p, f, left, gait, hands, focus, defender)
+    # Anticipate short hand contacts and keep a stable stance across
+    # dribble gaps. Breathing and weight shifts fade out during movement.
+    active = np.pad(hands.any(1) | (jump > 0), 44)
+    nearby = np.lib.stride_tricks.sliding_window_view(active, 89).any(1)
+    ready = np.maximum(gait.drive, blur(nearby.astype(float), 48))
+    rhythm = 2*np.pi*(phase + np.arange(n)*cadence/HZ*.34)
+    breath = (1-ready)*np.sin(rhythm)
+    sway = (1-ready)*np.sin(.76*rhythm+phase)
+    stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath)
+    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway)
     reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

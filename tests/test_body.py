@@ -168,3 +168,27 @@ class Body(unittest.TestCase):
             self.assertLess(np.rad2deg(abs(np.diff(angle))).max()*HZ, 450.)
         self.assertLess(pitch[135], -.3)
         self.assertGreater(pitch[-1], .14)
+
+    def test_idle_moves_without_changing_its_position_or_foot_labels(self):
+        xy, f, ball, hands = inputs(480, 0.)
+        f[:] = [1., 0.]
+        hands[:] = False
+        ball[:] = [3., 0., 1.6]
+        for defense in (False, True):
+            m = solve(1.94, xy, f, ball, hands, defender=defense)
+            p = m.joints
+            np.testing.assert_array_equal(p[:, J["pelvis"], :2], xy)
+            self.assertTrue(m.feet.all())
+            np.testing.assert_allclose(np.ptp(p[:, J["l_heel"]], axis=0), 0., atol=1.e-9)
+            thigh = p[:, J["l_knee"]] - p[:, J["l_hip"]]
+            shin = p[:, J["l_ankle"]] - p[:, J["l_knee"]]
+            angle = np.degrees(np.arccos((thigh*shin).sum(1)/norm(thigh)/norm(shin)))
+            low, high = (66, 81) if defense else (13, 25)
+            self.assertGreater(angle.min(), low)
+            self.assertLess(angle.max(), high)
+            stance = norm(p[:, J["l_ankle"]] - p[:, J["r_ankle"]]).mean()
+            self.assertGreater(stance, .60 if defense else .29)
+            self.assertLess(stance, .71 if defense else .37)
+            displacement = norm(p[:, J["head"]] - p[0, J["head"]])
+            self.assertGreater(displacement.max(), .012)
+            self.assertLess(displacement.max(), .08)

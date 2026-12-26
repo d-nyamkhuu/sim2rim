@@ -204,7 +204,7 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side):
     shuffle = lateral*smooth((speed-.25)/.75)
     scheduled, cycle, drive, load, freq = _schedule(speed, turn_rate, shuffle, jump, phase,
                                                    cadence, rig.height, side)
-    width = .087 + .038*defender - .023*drive
+    width = .087 + .078*defender - (.023+.04*defender)*drive
     # Step length is speed divided by twice the cycle frequency. Leave
     # space between the ankles even when the nearer foot leads the stride.
     travel = across / np.maximum(freq, .5)
