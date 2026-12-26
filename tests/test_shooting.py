@@ -72,3 +72,11 @@ class ShotTests(unittest.TestCase):
                 held = (r.ball[t]-r.ball[t-1])*HZ
                 self.assertGreater(held @ velocity, .60*(velocity @ velocity))
                 self.assertFalse(r.hands[t+1, a].any())
+
+    def test_last_bounce_does_not_snap_the_elbow_at_the_gather(self):
+        for move in ("stepback_three", "onehand_dunk"):
+            with self.subTest(move=move):
+                r = simulate(start=move, seed=1, duration=3., warmup=.6, hand="right")
+                release = next(e["tick"] for e in r.events if e["type"] == "release")
+                elbow = r.joints[:release, 0, J["r_elbow"]]-r.joints[:release, 0, J["r_shoulder"]]
+                self.assertLess(norm(np.diff(elbow, axis=0)).max()*HZ, 14.)

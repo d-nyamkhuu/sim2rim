@@ -205,13 +205,13 @@ def _clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
     # Slide a supporting hand along the sphere, preserving the grip.
     grip = active & ~fixed
     surface = ball[grip] + radius*unit(desired[grip]-ball[grip], outward[grip])
-    # A brief swat has to meet the ball without a one-tick lunge.
-    # Carry the surface correction into the approach and follow-through.
+    # Propagate each surface correction across the adjacent free interval.
+    # Otherwise the last approach tick can follow the wrong side of a catch.
     correction = np.zeros_like(desired)
     correction[grip] = surface-desired[grip]
     desired[grip] = surface
-    isolated = grip & ~np.r_[False, active[:-1]] & ~np.r_[active[1:], False]
-    for t in np.flatnonzero(isolated & (norm(correction) > .001)):
+    edge = grip & ~(np.r_[False, active[:-1]] & np.r_[active[1:], False])
+    for t in np.flatnonzero(edge & (norm(correction) > .001)):
         for step in (-1, 1):
             ticks = t + step*np.arange(1, 11)
             ticks = ticks[(ticks >= 0) & (ticks < len(active))]
