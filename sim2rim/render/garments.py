@@ -325,6 +325,13 @@ def _garment_shading(p, shells, s, micro_bump=True):
         edge = sg.math("LESS_THAN", binding, 0.017 * s)
         stitch = sg.math("LESS_THAN", sg.math("ABSOLUTE", sg.math("SUBTRACT", binding, 0.013 * s)), 0.0014 * s)
         shade = sg.math("SUBTRACT", sg.math("MULTIPLY_ADD", edge, -0.21, 1), sg.math("MULTIPLY", stitch, 0.26))
+        if kind == "shorts":
+            # The open hem exposes the reverse of the same panel. Attenuate
+            # the lining's dye and sheen while retaining the knit and trim.
+            inside = sg.node("ShaderNodeNewGeometry").outputs["Backfacing"]
+            lining = sg.math("MULTIPLY_ADD", inside, -0.87, 1.0)
+            shade = sg.math("MULTIPLY", shade, lining)
+            sg.link(sg.math("MULTIPLY", lining, 0.16), sg.bsdf.inputs["Sheen Weight"])
         sg.link(sg.mix_rgba(1.0, dye, shade, blend_type="MULTIPLY"), sg.bsdf.inputs["Base Color"])
 
 
