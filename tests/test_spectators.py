@@ -4,17 +4,34 @@ import hashlib
 import os
 import tempfile
 import unittest
+from collections import deque
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
 from sim2rim.core.paths import ROOT, spectator_files
+from sim2rim.render.seating import choose_spectator
 
 CROWD = Path(ROOT, "assets", "crowd")
 
 
 class SpectatorTests(unittest.TestCase):
+    def test_neighbor_choices_are_seeded_and_handle_sparse_libraries(self):
+        def row(size, seed):
+            models = [{"id": i, "crowd_pose": f"sit{i % 3}"} for i in range(size)]
+            rng = np.random.default_rng(seed)
+            recent = deque(maxlen=4)
+            return [choose_spectator(models, [], "sit", 0, recent, rng)["id"] for _ in range(100)]
+
+        for count in (1, 2, 5, 12):
+            with self.subTest(count=count):
+                picks = row(count, 13)
+                self.assertEqual(picks, row(count, 13))
+                self.assertEqual(set(picks), set(range(count)))
+                for i, pick in enumerate(picks):
+                    self.assertNotIn(pick, picks[max(0, i - min(4, count - 1)):i])
+
     def test_two_detail_levels_keep_poses_and_contacts(self):
         poses = set()
         files = sorted(CROWD.glob("c1_*.npz"))

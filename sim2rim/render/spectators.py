@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections import deque
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -11,6 +12,7 @@ import numpy as np
 
 from sim2rim.core.paths import spectator_files
 from sim2rim.render.bl_dsl import ShaderGraph, animate, fill_mesh, set_ray_visibility
+from sim2rim.render.seating import choose_spectator
 
 
 def crowd_material(team_cols, dim: float = 1.0, team_share: float = 0.14):
@@ -190,14 +192,6 @@ def _seated_pool(protos, stand_frac, tag):
     return protos["sit"]
 
 
-def _choose_person(seated, standing, kind, stand_frac, previous, rng):
-    pool = standing if standing and (kind in ("stand", "coach") or rng.random() < stand_frac) else seated
-    if previous in pool and len(pool) > 1:
-        different_pose = [mesh for mesh in pool if mesh["crowd_pose"] != previous["crowd_pose"]]
-        pool = different_pose or [mesh for mesh in pool if mesh != previous]
-    return pool[int(rng.integers(len(pool)))]
-
-
 def _spawn_gn_instances(col, protos, pos, yaw, rng, *, kind="sit", stand_frac=0.03, tag="sp",
                         cast_shadow=False, glossy=False):
     ng, id_map = _gn_crowd_tree(protos)
@@ -208,9 +202,9 @@ def _spawn_gn_instances(col, protos, pos, yaw, rng, *, kind="sit", stand_frac=0.
     rots = np.zeros((n, 3), np.float32)
     scales = np.empty((n, 3), np.float32)
     pidx = np.empty(n, np.int32)
-    previous = None
+    recent = deque(maxlen=4)
     for k in range(n):
-        me = previous = _choose_person(seated, standing, kind, stand_frac, previous, rng)
+        me = choose_spectator(seated, standing, kind, stand_frac, recent, rng)
         pts[k], rots[k, 2], scales[k] = _placement(me, pos[k], yaw[k], rng, in_row=kind == "sit")
         pidx[k] = id_map[me.as_pointer()]
     me = bpy.data.meshes.new(f"{tag}_pts")
@@ -283,9 +277,9 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
         if (gn_n := _spawn_gn_instances(col, protos, pos, yaw, rng, kind=kind, stand_frac=stand_frac,
                                         tag=tag, cast_shadow=cast_shadow, glossy=glossy)) is not None:
             return gn_n
-    previous = None
+    recent = deque(maxlen=4)
     for k in range(n):
-        me = previous = _choose_person(seated, standing, kind, stand_frac, previous, rng)
+        me = choose_spectator(seated, standing, kind, stand_frac, recent, rng)
         ob = bpy.data.objects.new(f"{tag}_{k}", me)
         if mat_ov is not None and hasattr(ob, "material_slots") and len(ob.material_slots) > 0:
             ob.material_slots[0].link, ob.material_slots[0].material = "OBJECT", mat_ov

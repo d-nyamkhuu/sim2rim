@@ -149,3 +149,18 @@ def occupancy(s, rows, fill: float, rng):
     occupied = np.zeros(len(s), bool)
     occupied[np.argsort(rank)[:count]] = True
     return occupied
+
+
+def choose_spectator(seated, standing, kind, stand_frac, recent, rng):
+    """Avoid nearby duplicates while keeping one selection draw per occupied seat."""
+    pool = standing if standing and (kind in ("stand", "coach") or rng.random() < stand_frac) else seated
+    if recent and len(pool) > 1:
+        # The same face is easy to spot even with one empty seat between
+        # fans. Sparse custom libraries can still alternate two variants.
+        previous = recent[-1]
+        unused = [mesh for mesh in pool if mesh not in recent]
+        candidates = unused or [mesh for mesh in pool if mesh != previous]
+        pool = [mesh for mesh in candidates if mesh["crowd_pose"] != previous["crowd_pose"]] or candidates
+    mesh = pool[int(rng.integers(len(pool)))]
+    recent.append(mesh)
+    return mesh
