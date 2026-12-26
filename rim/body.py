@@ -151,7 +151,7 @@ def _cue(palm, shoulder, goal, active, ball, h):
             palm[ticks] += weight*(shoulder[ticks]+offset-rest[ticks])
 
 
-def _wrist_flexion(active, ball, palm, shoulder, swing, defender, height):
+def _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig):
     """Load the wrist under a shot and flex into the release, in degrees."""
     neutral = 5. + 4.*swing + 4.*defender
     if not active.any():
@@ -172,8 +172,29 @@ def _wrist_flexion(active, ball, palm, shoulder, swing, defender, height):
         amount = 42. if delta[2] > .05 else 20.
         snap[ticks] = amount*smooth(dt/12)*smooth((30-dt)/15)
     # Let an extended arm straighten its wrist to make a distant catch.
-    spare = smooth((.369*height-norm(palm-shoulder))/(.045*height))
-    return (neutral+load)*spare + snap
+    distance = norm(palm-shoulder)
+    spare = smooth((.369*rig.height-distance)/(.045*rig.height))
+    desired = (neutral+load)*spare + snap
+
+    # At a compact gather the wrist must fold before the elbow can hit
+    # its flexion limit. With the elbow at 146 degrees, the wrist lies
+    # on a sphere about the shoulder. The hand completes a triangle with
+    # that radius and the requested palm distance.
+    upper, lower, hand = rig.arm
+    limit = np.radians(146.)
+    wrist = np.sqrt(upper**2 + lower**2 + 2*upper*lower*np.cos(limit))
+    base = np.arctan2(upper*np.sin(limit), lower+upper*np.cos(limit))
+    cosine = (distance**2-wrist**2-hand**2)/(2*wrist*hand)
+    bound = np.maximum(-54., np.degrees(base-np.arccos(np.clip(cosine, -1., 1.))))
+    # Start the fold before contact and unwind into the release, limiting
+    # the additional wrist rotation to six degrees per tick.
+    fold = np.where(active, np.maximum(0., desired-bound), 0.)
+    if np.any(fold):
+        ticks = np.arange(len(fold))*6.
+        before = np.maximum.accumulate(fold+ticks)-ticks
+        after = np.maximum.accumulate((fold-ticks)[::-1])[::-1]+ticks
+        desired -= np.maximum(before, after)
+    return np.maximum(-54., desired)
 
 
 def _articulated_arm(shoulder, palm, pole, lengths, flexion):
@@ -250,7 +271,7 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender):
         # shoulder, even with the hand dribbling below the waist.
         back = smooth(-((palm-shoulder)*f).sum(1)/(.31*h)) * smooth(-direction[:, 2]/.28)
         pole += back[:, None]*(1.2*outward - 1.3*UP)
-        flex = _wrist_flexion(active, ball, palm, shoulder, swing, defender, h)
+        flex = _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig)
         elbow, wrist, palm, error = _articulated_arm(shoulder, palm, pole, rig.arm, flex)
         for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):
             p[:, J[prefix+name]] = point

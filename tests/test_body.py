@@ -219,6 +219,20 @@ class Body(unittest.TestCase):
         self.assertLess(bend.max(), 55.)
         self.assertLess(abs(np.diff(bend)).max(), 9.)
 
+    def test_compact_gathers_fold_the_wrist_instead_of_pushing_the_palm_through_the_ball(self):
+        from rim.rules import simulate
+        for move in ("pump_fake_drive", "stepback_three", "spin_move"):
+            with self.subTest(move=move):
+                r = simulate(start=move, hand="right", seed=1, duration=3., warmup=.6)
+                touch = r.hands[:, 0, 1]
+                shoulder, elbow, wrist, palm = (r.joints[touch, 0, J["r_"+name]]
+                                                 for name in ("shoulder", "elbow", "wrist", "hand"))
+                self.assertLess(norm(palm-shoulder).min(), .22)
+                np.testing.assert_allclose(norm(palm-r.ball[touch]), r.meta["ball_radius"], atol=1e-6)
+                for a, b, limit in ((elbow-shoulder, wrist-elbow, 146.), (wrist-elbow, palm-wrist, 55.)):
+                    cosine = (a*b).sum(1)/(norm(a)*norm(b))
+                    self.assertGreater(cosine.min(), np.cos(np.radians(limit)) - 1e-5)
+
     def test_guard_tracks_ball_side_and_height_with_the_nearer_hand(self):
         xy, f, ball, hands = inputs(240, 0.)
         f[:] = [1., 0.]
