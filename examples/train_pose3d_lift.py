@@ -47,7 +47,7 @@ def load_pose_pairs(data_root: Path, split: str, *, max_samples: int | None = No
                     if not obj.get("in_view") or obj.get("visible_pixels") == 0:
                         continue
                     vis = np.asarray(obj["keypoints_vis"], dtype=np.float32)
-                    if (vis > 0).sum() < 12:
+                    if vis[ROOT_IDX] <= 0 or (vis > 0).sum() < 12:
                         continue
                     kp2d = np.asarray(obj["keypoints_2d"], dtype=np.float32).reshape(NUM_JOINTS, 2)
                     kp3d_w = np.asarray(obj["keypoints_3d"], dtype=np.float32).reshape(NUM_JOINTS, 3)

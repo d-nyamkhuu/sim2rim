@@ -187,3 +187,13 @@ class TransferTest(unittest.TestCase):
             self.assertEqual(report["results"]["mixed"]["group"]["first"]["frames"], 2)
             detections = (args.out / "detections.jsonl").read_text().splitlines()
             self.assertEqual(len(detections), 9)
+
+    def test_nested_and_direct_held_out_synthetic_paths_are_excluded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            clip = root / "job/clips/test/clip"
+            (clip / "labels").mkdir(parents=True)
+            (clip / "labels/master.jsonl").touch()
+            for path in (root, clip):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "No usable"):
+                    list(t.synthetic_frames(path, []))

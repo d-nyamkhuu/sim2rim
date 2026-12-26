@@ -86,3 +86,38 @@ class TrainingExampleTest(unittest.TestCase):
                 self.assertNotEqual(cfg["train"], cfg["val"])
                 self.assertEqual(len(cfg.get("flip_idx", [])), count)
                 self.assertEqual(len(list((path.parent / cfg["train"]).glob("*.jpg"))), 2)
+
+    def test_pose_lifting_skips_unavailable_root(self):
+        from examples.train_pose3d_lift import load_pose_pairs
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            clip = root / "clips/train/offscreen"
+            (clip / "labels").mkdir(parents=True)
+            (clip / "scene.json").write_text('{"seed":1}')
+            person = dict(in_view=True, keypoints_vis=[0] + [2] * 28, keypoints_2d=[0] * 58, keypoints_3d=[0] * 87)
+            row = dict(camera=dict(R=np.eye(3).tolist(), t=[0, 0, 0]), objects=[person])
+            (clip / "labels/master.jsonl").write_text(json.dumps(row))
+            self.assertEqual(len(load_pose_pairs(root, "train")[0]), 0)
+
+    @unittest.skipUnless(find_spec("torch"), "requires PyTorch")
+    def test_tracknet_saturated_half_precision_loss_and_gradients(self):
+        import torch
+        from examples.train_tracknet import weighted_bce
+
+        logits = torch.tensor([-100, -20, 20, 100], dtype=torch.float16, requires_grad=True)
+        loss = weighted_bce(logits, torch.tensor([0., 1., 0., 1.]))
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(torch.isfinite(logits.grad).all())
+        self.assertGreater(abs(logits.grad[1]), 0)
+
+    def test_spawn_worker_serialization(self):
+        import pickle
+        from examples.train_action_spotting import AVACropDataset, EventWindowDataset
+        from examples.train_segmentation import Sim2RimInstanceDataset, CourtLineDataset, collate_instances
+        from examples.train_tracknet import TrackNetDataset
+
+        for item in (AVACropDataset([], 31), EventWindowDataset([]), Sim2RimInstanceDataset([]),
+                     CourtLineDataset([], (64, 32)), TrackNetDataset([], 64, 32), collate_instances):
+            self.assertEqual(type(pickle.loads(pickle.dumps(item))), type(item))

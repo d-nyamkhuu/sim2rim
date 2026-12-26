@@ -131,40 +131,66 @@ def discover_event_windows(
     return windows
 
 
+class AVACropDataset:
+    def __init__(self, samples: list[dict], num_classes: int, size: int = 224) -> None:
+        self.samples = samples
+        self.num_classes = num_classes
+        self.size = size
+        self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
+        self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int):
+        import torch
+
+        item = self.samples[idx]
+        img = Image.open(item["image_path"]).convert("RGB")
+        w, h = img.size
+        x1, y1, x2, y2 = item["box_norm"]
+        crop = img.crop((
+            max(0, int(x1 * w)),
+            max(0, int(y1 * h)),
+            min(w, max(int(x1 * w) + 4, int(x2 * w))),
+            min(h, max(int(y1 * h) + 4, int(y2 * h))),
+        )).resize((self.size, self.size), Image.BILINEAR)
+        arr = (np.asarray(crop, dtype=np.float32).transpose(2, 0, 1) / 255.0 - self.mean) / self.std
+        y = np.zeros(self.num_classes, dtype=np.float32)
+        for aid in item["actions"]:
+            if 0 <= aid < self.num_classes:
+                y[aid] = 1.0
+        return torch.from_numpy(arr), torch.from_numpy(y)
+
+class EventWindowDataset:
+    def __init__(self, windows: list[dict], size: int = 112) -> None:
+        self.windows = windows
+        self.size = size
+        self.mean = np.array([0.43216, 0.394666, 0.37645], dtype=np.float32)[:, None, None, None]
+        self.std = np.array([0.22803, 0.22145, 0.216989], dtype=np.float32)[:, None, None, None]
+
+    def __len__(self) -> int:
+        return len(self.windows)
+
+    def __getitem__(self, idx: int):
+        import torch
+
+        w = self.windows[idx]
+        frames = [
+            np.asarray(Image.open(fp).convert("RGB").resize((self.size, self.size), Image.BILINEAR), dtype=np.float32) / 255.0
+            for fp in w["frame_paths"]
+        ]
+        # (T, H, W, C) -> (C, T, H, W)
+        clip = np.stack(frames, axis=0).transpose(3, 0, 1, 2)
+        clip = (clip - self.mean) / self.std
+        return torch.from_numpy(clip), torch.from_numpy(w["target"])
+
 def train_ava(args: argparse.Namespace) -> None:
     import torch
     import torch.nn as nn
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models import ResNet18_Weights, resnet18
 
-    class AVACropDataset(Dataset):
-        def __init__(self, samples: list[dict], num_classes: int, size: int = 224) -> None:
-            self.samples = samples
-            self.num_classes = num_classes
-            self.size = size
-            self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
-            self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
-
-        def __len__(self) -> int:
-            return len(self.samples)
-
-        def __getitem__(self, idx: int):
-            item = self.samples[idx]
-            img = Image.open(item["image_path"]).convert("RGB")
-            w, h = img.size
-            x1, y1, x2, y2 = item["box_norm"]
-            crop = img.crop((
-                max(0, int(x1 * w)),
-                max(0, int(y1 * h)),
-                min(w, max(int(x1 * w) + 4, int(x2 * w))),
-                min(h, max(int(y1 * h) + 4, int(y2 * h))),
-            )).resize((self.size, self.size), Image.BILINEAR)
-            arr = (np.asarray(crop, dtype=np.float32).transpose(2, 0, 1) / 255.0 - self.mean) / self.std
-            y = np.zeros(self.num_classes, dtype=np.float32)
-            for aid in item["actions"]:
-                if 0 <= aid < self.num_classes:
-                    y[aid] = 1.0
-            return torch.from_numpy(arr), torch.from_numpy(y)
 
     train_s, n_cls = discover_ava_samples(args.data, "train")
     val_s, n_cls_v = discover_ava_samples(args.data, "val")
@@ -217,29 +243,9 @@ def train_ava(args: argparse.Namespace) -> None:
 def train_events(args: argparse.Namespace) -> None:
     import torch
     import torch.nn as nn
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models.video import R3D_18_Weights, r3d_18
 
-    class EventWindowDataset(Dataset):
-        def __init__(self, windows: list[dict], size: int = 112) -> None:
-            self.windows = windows
-            self.size = size
-            self.mean = np.array([0.43216, 0.394666, 0.37645], dtype=np.float32)[:, None, None, None]
-            self.std = np.array([0.22803, 0.22145, 0.216989], dtype=np.float32)[:, None, None, None]
-
-        def __len__(self) -> int:
-            return len(self.windows)
-
-        def __getitem__(self, idx: int):
-            w = self.windows[idx]
-            frames = [
-                np.asarray(Image.open(fp).convert("RGB").resize((self.size, self.size), Image.BILINEAR), dtype=np.float32) / 255.0
-                for fp in w["frame_paths"]
-            ]
-            # (T, H, W, C) -> (C, T, H, W)
-            clip = np.stack(frames, axis=0).transpose(3, 0, 1, 2)
-            clip = (clip - self.mean) / self.std
-            return torch.from_numpy(clip), torch.from_numpy(w["target"])
 
     train_w = discover_event_windows(args.data, "train")
     val_w = discover_event_windows(args.data, "val")

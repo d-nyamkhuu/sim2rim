@@ -145,9 +145,11 @@ def synthetic_frames(root, ledger):
         root = root / "clips"
     if any((root / part).is_dir() for part in ("train", "val", "test")):
         root = root / "train"
-    if root.parent.name == "clips" and root.name in ("val", "test"):
-        raise ValueError("Synthetic training cannot use a held-out partition")
     for master in sorted(root.rglob("labels/master.jsonl")):
+        # Root can be above several bulk jobs, inside a view, or a symlink to another split.
+        if any(part.parent.name == "clips" and part.name in ("val", "test")
+               for path in (master.absolute(), master.resolve()) for part in path.parents):
+            continue
         clip = master.parents[1]
         scene = json.loads((clip / "scene.json").read_text())
         gpu, seconds = render_cost(clip)

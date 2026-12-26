@@ -83,55 +83,83 @@ def discover_court_line_samples(data_root: Path, split: str) -> list[tuple[Path,
     return pairs
 
 
+class Sim2RimInstanceDataset:
+    def __init__(self, samples: list[dict]) -> None:
+        self.samples = samples
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int):
+        import torch
+        from pycocotools import mask as mask_utils
+
+        item = self.samples[idx]
+        img = np.asarray(Image.open(item["image_path"]).convert("RGB"), dtype=np.float32) / 255.0
+        img_t = torch.from_numpy(img).permute(2, 0, 1)
+
+        h_im, w_im = item["height"], item["width"]
+        boxes, labels, masks = [], [], []
+        for ann in item["annotations"]:
+            x, y, w, h = ann["bbox"]
+            rle = ann["segmentation"]
+            if isinstance(rle["counts"], list):
+                rle = mask_utils.frPyObjects(rle, h_im, w_im)
+            elif isinstance(rle["counts"], str):
+                rle = {"size": rle["size"], "counts": rle["counts"].encode("utf-8")}
+            m = mask_utils.decode(rle)
+            if m.sum() == 0:
+                continue
+            boxes.append([x, y, x + w, y + h])
+            labels.append(int(ann["category_id"]))  # 1..5 (0 = background)
+            masks.append(m.astype(np.uint8))
+
+        if not boxes:
+            target = {
+                "boxes": torch.zeros((0, 4), dtype=torch.float32),
+                "labels": torch.zeros((0,), dtype=torch.int64),
+                "masks": torch.zeros((0, h_im, w_im), dtype=torch.uint8),
+            }
+        else:
+            target = {
+                "boxes": torch.tensor(boxes, dtype=torch.float32),
+                "labels": torch.tensor(labels, dtype=torch.int64),
+                "masks": torch.from_numpy(np.stack(masks, axis=0)),
+            }
+        return img_t, target
+
+class CourtLineDataset:
+    def __init__(self, pairs: list[tuple[Path, Path]], size: tuple[int, int]) -> None:
+        self.pairs = pairs
+        self.w, self.h = size
+        self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
+        self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def __getitem__(self, idx: int):
+        import torch
+
+        img_p, mask_p = self.pairs[idx]
+        img = Image.open(img_p).convert("RGB").resize((self.w, self.h), Image.BILINEAR)
+        mask = Image.open(mask_p).convert("L").resize((self.w, self.h), Image.NEAREST)
+        arr = np.asarray(img, dtype=np.float32).transpose(2, 0, 1) / 255.0
+        arr = (arr - self.mean) / self.std
+        m = (np.asarray(mask, dtype=np.uint8) > 127).astype(np.float32)[None, ...]
+        return torch.from_numpy(arr), torch.from_numpy(m)
+
+def collate_instances(batch):
+    return tuple(zip(*batch))
+
+
 def train_instance(args: argparse.Namespace) -> None:
-    from pycocotools import mask as mask_utils
     import torch
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models.detection import MaskRCNN_ResNet50_FPN_V2_Weights, maskrcnn_resnet50_fpn_v2
     from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
     from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
 
-    class Sim2RimInstanceDataset(Dataset):
-        def __init__(self, samples: list[dict]) -> None:
-            self.samples = samples
-
-        def __len__(self) -> int:
-            return len(self.samples)
-
-        def __getitem__(self, idx: int):
-            item = self.samples[idx]
-            img = np.asarray(Image.open(item["image_path"]).convert("RGB"), dtype=np.float32) / 255.0
-            img_t = torch.from_numpy(img).permute(2, 0, 1)
-
-            h_im, w_im = item["height"], item["width"]
-            boxes, labels, masks = [], [], []
-            for ann in item["annotations"]:
-                x, y, w, h = ann["bbox"]
-                rle = ann["segmentation"]
-                if isinstance(rle["counts"], list):
-                    rle = mask_utils.frPyObjects(rle, h_im, w_im)
-                elif isinstance(rle["counts"], str):
-                    rle = {"size": rle["size"], "counts": rle["counts"].encode("utf-8")}
-                m = mask_utils.decode(rle)
-                if m.sum() == 0:
-                    continue
-                boxes.append([x, y, x + w, y + h])
-                labels.append(int(ann["category_id"]))  # 1..5 (0 = background)
-                masks.append(m.astype(np.uint8))
-
-            if not boxes:
-                target = {
-                    "boxes": torch.zeros((0, 4), dtype=torch.float32),
-                    "labels": torch.zeros((0,), dtype=torch.int64),
-                    "masks": torch.zeros((0, h_im, w_im), dtype=torch.uint8),
-                }
-            else:
-                target = {
-                    "boxes": torch.tensor(boxes, dtype=torch.float32),
-                    "labels": torch.tensor(labels, dtype=torch.int64),
-                    "masks": torch.from_numpy(np.stack(masks, axis=0)),
-                }
-            return img_t, target
 
     train_samples = discover_instance_samples(args.data, "train")
     if not train_samples:
@@ -145,7 +173,7 @@ def train_instance(args: argparse.Namespace) -> None:
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.workers,
-        collate_fn=lambda batch: tuple(zip(*batch)),
+        collate_fn=collate_instances,
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
@@ -188,27 +216,9 @@ def train_instance(args: argparse.Namespace) -> None:
 def train_court_lines(args: argparse.Namespace) -> None:
     import torch
     import torch.nn as nn
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models.segmentation import DeepLabV3_ResNet50_Weights, deeplabv3_resnet50
 
-    class CourtLineDataset(Dataset):
-        def __init__(self, pairs: list[tuple[Path, Path]], size: tuple[int, int]) -> None:
-            self.pairs = pairs
-            self.w, self.h = size
-            self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
-            self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
-
-        def __len__(self) -> int:
-            return len(self.pairs)
-
-        def __getitem__(self, idx: int):
-            img_p, mask_p = self.pairs[idx]
-            img = Image.open(img_p).convert("RGB").resize((self.w, self.h), Image.BILINEAR)
-            mask = Image.open(mask_p).convert("L").resize((self.w, self.h), Image.NEAREST)
-            arr = np.asarray(img, dtype=np.float32).transpose(2, 0, 1) / 255.0
-            arr = (arr - self.mean) / self.std
-            m = (np.asarray(mask, dtype=np.uint8) > 127).astype(np.float32)[None, ...]
-            return torch.from_numpy(arr), torch.from_numpy(m)
 
     train_pairs = discover_court_line_samples(args.data, "train")
     val_pairs = discover_court_line_samples(args.data, "val")
