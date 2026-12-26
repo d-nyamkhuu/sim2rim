@@ -67,6 +67,26 @@ class DatasetJobs(unittest.TestCase):
             result = run_bulk(replace(self.spec, splits={"train": (8, 1)}), progress=lambda _: None)
         self.assertEqual((result["succeeded"], result["failed"]), (0, 1))
 
+    def test_event_retry_tracks_seed_when_remote_results_are_out_of_order(self):
+        calls = []
+
+        class Unordered:
+            def run_clips(self, jobs, progress):
+                results = []
+                for cfg, directory in jobs:
+                    calls.append((cfg.seed, cfg.max_event_attempts))
+                    if cfg.seed == 1 and cfg.max_event_attempts == 8:
+                        results.append((directory, "EventNotFound: block"))
+                    else:
+                        _fake_rendered_clip(cfg, directory)
+                        results.append((directory, None))
+                return results[::-1]
+
+        spec = replace(self.spec, event_mix={"block": 1.0}, merge=False, hf_export=False)
+        result = run_bulk(spec, backend=Unordered(), progress=lambda _: None)
+        self.assertEqual(calls, [(1, 8), (2, 8), (10, 8), (1, 32)])
+        self.assertEqual(result["succeeded"], 3)
+
     def test_flat_dataset_order_does_not_depend_on_resume(self):
         with patch("sim2rim.pipeline.generate_clip", _fake_rendered_clip):
             def generate(seed, count):

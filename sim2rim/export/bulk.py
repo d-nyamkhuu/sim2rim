@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
+from fractions import Fraction
 import hashlib
 import json
 import math
@@ -15,6 +16,8 @@ from pathlib import Path
 import shutil
 
 import numpy as np
+
+from rim.timeline import HZ
 
 from ..backends import get_backend
 from ..camera import CAMERA_TYPES
@@ -344,7 +347,11 @@ def summarize_plan(rows: list[dict]) -> dict:
         dur, fps = float(c["duration"]), float(c["fps"])
         total_views += nv
         total_sec += dur * nv
-        total_frames += int(round(dur * fps)) * nv
+        # Game rounds the duration to ticks. Replay.sample includes every
+        # frame whose start lies before that endpoint, even at fractional FPS.
+        ticks = max(1, round(dur * HZ))
+        rate = Fraction(str(fps)).limit_denominator(1_000_000)
+        total_frames += math.ceil(ticks * rate / HZ) * nv
         sp = splits.setdefault(r["split"], dict(clips=0, views=0, seed_min=r["seed"], seed_max=r["seed"], _sec=0.0))
         sp["clips"] += 1
         sp["views"] += nv
@@ -618,20 +625,17 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
             opts.setdefault("retries", spec.retries)
             runner = backend if hasattr(backend, "run_clips") else get_backend(backend, **opts)
             run_kw = {"phase": spec.phase} if spec.phase != "all" else {}
-            results = runner.run_clips([(cfg, cdir) for _, cfg, cdir in pending], progress=progress, **run_kw)
+            by_dir = dict(runner.run_clips([(cfg, cdir) for _, cfg, cdir in pending], progress=progress, **run_kw))
             # A stratified rare-event clip whose candidate search ran dry would silently shrink its event quota:
             # retry those once with a 4x deeper search (a matched clip is identical whatever the attempt budget).
             if spec.phase in ("all", "prepare"):
-                starved = [(i, replace(cfg, max_event_attempts=cfg.max_event_attempts * 4))
-                           for i, ((_, cfg, _), (_, err)) in enumerate(zip(pending, results))
-                           if err is not None and err.startswith("EventNotFound") and cfg.required_event]
+                starved = [(replace(cfg, max_event_attempts=cfg.max_event_attempts * 4), cdir)
+                           for _, cfg, cdir in pending
+                           if cfg.required_event and (by_dir.get(cdir) or "").startswith("EventNotFound")]
                 if starved:
                     progress(f"[sim2rim/bulk] retrying {len(starved)} rare-event clip(s) with a deeper candidate search")
-                    retry = runner.run_clips([(cfg, pending[i][2]) for i, cfg in starved], progress=progress, **run_kw)
-                    for (i, _), res in zip(starved, retry):
-                        results[i] = res
+                    by_dir.update(runner.run_clips(starved, progress=progress, **run_kw))
             fail_path = root / "failures.jsonl"
-            by_dir = dict(results)
             for row, cfg, cdir in pending:
                 err = by_dir.get(cdir, "Backend did not report a result")
                 if err is None and not is_phase_done(cdir, spec.phase, cfg):

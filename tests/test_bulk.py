@@ -128,6 +128,11 @@ class BulkGenerationTests(unittest.TestCase):
         self.assertEqual(len(mv_rows), 600)
         self.assertEqual(summarize_plan(mv_rows)["total_hours"], 10.0)
 
+    def test_summary_uses_native_clock_and_first_sample_of_partial_frames(self):
+        base = ClipConfig(duration=.1, fps=24, cameras=["director", "baseline_low"])
+        rows = plan_bulk(BulkSpec(out_dir="unused", n_clips=1, base=base))
+        self.assertEqual(summarize_plan(rows)["total_frames"], 6)
+
     def test_explicit_splits_validation_and_json_roundtrip(self):
         splits = parse_splits("train=0:3600,val=100000:450,test=200000:450")
         self.assertEqual(splits, dict(train=(0, 3600), val=(100000, 450), test=(200000, 450)))
