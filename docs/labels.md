@@ -38,11 +38,11 @@ Use the same replay, view, frame rate, resolution and distortion coefficients fo
 
 | Format | Output |
 | --- | --- |
-| `coco` | `coco.json` with person and basketball boxes, 17-point person poses, track IDs and optional segmentations |
+| `coco` | `coco.json` with person and basketball boxes, 17-point person poses, track IDs and optional segmentations. Use `person_keypoints.json` for person-only keypoint evaluation |
 | `yolo` | Normalized class and centre boxes under `labels/` |
-| `pose` | Normalized 17-point person poses under `pose/` in COCO order |
+| `pose` | Normalized 17-point person poses under `pose/labels/` in COCO order |
 | `mot` | `gt/gt.txt` and `seqinfo.ini` with one-based frame, person ID and image coordinates |
-| `tracknet` | `tracknet.csv` with ball centre and visibility 0 absent, 1 visible or 2 occluded |
+| `tracknet` | `tracknet.csv` with integer zero-based frame and pixel indices, visibility 1 for visible centres and 0 otherwise. Corresponding images use `tracknet/0.png` etc. |
 | `court` | `court.json` with shared world coordinates, frame calibration and projected landmarks |
 | `events` | `events.json` preserving the sampled event records |
 | `actions` | `actions.json` with half-open possession, foot plant and hand contact intervals split at camera cuts recorded in the replay |
@@ -50,6 +50,6 @@ Use the same replay, view, frame rate, resolution and distortion coefficients fo
 | `masks` | `masks.json` keyed by frame and actor, requires `masks=True` |
 | `crops` | Visible RGB regions grouped by track and numbered by frame, requires matching video |
 
-COCO, YOLO and MOT omit empty boxes. Detection class 0 denotes people, including officials, and class 1 denotes the ball in YOLO. COCO adds one to those class IDs. MOT uses person class 1 throughout. COCO and MOT tracks add one to the master actor ID.
+YOLO `data.yaml` files refer to the same single clip for training and validation. Replace those entries with disjoint match sets before evaluating models. COCO, YOLO and MOT omit empty boxes. Detection class 0 denotes people, including officials, and class 1 denotes the ball in YOLO. COCO adds one to those class IDs. MOT uses person class 1 throughout. COCO and MOT tracks add one to the master actor ID.
 
 Court measurements follow [NBA Rule 1](https://official.nba.com/rule-no-1-court-dimensions-equipment/), [WNBA Rule 1](https://cdn.wnba.com/sites/4/2025/04/2025-WNBA-Official-Rule-Book.pdf), the [NCAA court diagram](https://ncaaorg.s3.amazonaws.com/championships/sports/basketball/rules/men/PRXBB_CourtDiagram.pdf) and [FIBA Article 2](https://assets.fiba.basketball/image/upload/documents-corporate-fiba-official-rules-2024-v10a.pdf).

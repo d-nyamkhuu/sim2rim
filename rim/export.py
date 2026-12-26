@@ -2,6 +2,8 @@
 
 import csv
 import json
+import os
+import shutil
 from pathlib import Path
 
 from .timeline import HZ, J
@@ -61,11 +63,23 @@ def _coco(master, root):
                            num_keypoints=sum(v > 0 for x, y, v in points))
             annotations.append(row)
     yield _json(root/"coco.json", dict(categories=categories, images=images, annotations=annotations))
+    people = [row for row in annotations if row["category_id"] == 1]
+    yield _json(root/"person_keypoints.json", dict(categories=categories[:1], images=images,
+                                                   annotations=people))
 
 
 def _yolo(master, root, pose):
     width, height = master["width"], master["height"]
-    label_dir = root/("pose" if pose else "labels")
+    if pose:
+        root = root/"pose"
+    label_dir = root/"labels"
+    config = "train: images\nval: images\nnames:\n  0: person\n"
+    if pose:
+        config += ("kpt_shape: [17, 3]\n"
+                   "flip_idx: [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]\n")
+    else:
+        config += "  1: basketball\n"
+    yield _text(root/"data.yaml", config)
     names = ["person"] if pose else ["person", "basketball"]
     yield _text(label_dir/"classes.txt", "\n".join(names) + "\n")
     for n, frame in enumerate(master["frames"], 1):
@@ -102,11 +116,9 @@ def _tracknet(master, root):
     with path.open("w", newline="", encoding="utf-8") as output:
         rows = csv.writer(output)
         rows.writerow(["Frame", "Visibility", "X", "Y"])
-        for n, frame in enumerate(master["frames"], 1):
+        for n, frame in enumerate(master["frames"]):
             x, y, visible = frame["ball"]["keypoints"][0]
-            # TrackNet's convention uses 1 for a visible ball, 2 for occlusion.
-            rows.writerow([f"{n:06d}.png", (0, 2, 1)[visible], x if visible else 0,
-                           y if visible else 0])
+            rows.writerow([n, 1, int(x), int(y)] if visible == 2 else [n, 0, 0, 0])
     yield path
 
 
@@ -182,4 +194,19 @@ def export(master, destination, formats=("coco",), *, video=None):
             paths.append(_json(root/"masks.json", [dict(frame=f["frame"],
                 players={str(p["id"]): p["mask"] for p in f["players"]},
                 ball=f["ball"]["mask"]) for f in master["frames"]]))
+    if video is not None:
+        for n in range(len(master["frames"])):
+            source = root/"images"/f"{n+1:06d}.png"
+            aliases = []
+            if "pose" in formats:
+                aliases.append(root/"pose"/"images"/source.name)
+            if "tracknet" in formats:
+                aliases.append(root/"tracknet"/f"{n}.png")
+            for path in aliases:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(source, path)
+                except OSError:
+                    shutil.copyfile(source, path)
+                paths.append(path)
     return paths
