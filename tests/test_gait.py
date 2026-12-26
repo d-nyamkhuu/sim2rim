@@ -123,3 +123,12 @@ class Footwork(unittest.TestCase):
             separation = body.joints[:, J["l_ankle"], 1]-body.joints[:, J["r_ankle"], 1]
             self.assertGreater(separation.min(), .12)
             self.assertLess(body.stretch.max(), 1e-10)
+
+    def test_no_extra_hop_on_set_jumps(self):
+        t = np.arange(360)/HZ
+        jump = np.maximum(0., 4.905*(t-1)*(1.5-t))
+        for speed in (0., .4, 1.4):
+            gait = self.run_path(0., speed=speed, jump=jump)
+            self.assertTrue(gait.feet[jump == 0].any(axis=1).all())
+            if not speed:
+                self.assertTrue(gait.feet[jump == 0].all())

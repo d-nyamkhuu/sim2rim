@@ -98,9 +98,17 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
             ground = (distance >= 0) & (jump == 0)
             plant = ground & (distance < hold)
             lead = push if direction < 0 else 1-push
-            feet[ground & (distance >= hold) & (distance < hold+9), lead] = False
             if speed_at_plant < 1.6:
-                feet[ground & (distance >= hold) & (distance < hold+12), 1-lead] = False
+                # A set jump requires no extra gathering steps from rest.
+                # When moving, transfer weight to the opposite foot before
+                # moving either shoe into its final two-foot stance.
+                if speed_at_plant > .25 or turn_rate[contact] > .4:
+                    for foot, offset in ((lead, hold), (1-lead, hold+12)):
+                        swing = ground & (distance >= offset) & (distance < offset+12)
+                        feet[swing, foot] = False
+                        feet[swing, 1-foot] = True
+            else:
+                feet[ground & (distance >= hold) & (distance < hold+9), lead] = False
             feet[plant, lead] = True
             feet[plant, 1-lead] = speed_at_plant < 1.6
             # Maximum load shortly before push-off and after impact.
