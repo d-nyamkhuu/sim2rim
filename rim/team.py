@@ -143,7 +143,7 @@ class Floor:
         targets = now.copy()
         targets[attack] = hoop+sign*shape
         targets[handler] = goal
-        if action == "pass":
+        if action in ("pass", "throw_in"):
             targets[target] = now[target]+.22*self.velocity[target]
         if action == "drive" and distance(hoop, ball) < 10:
             off = attack[attack != handler]
@@ -168,7 +168,7 @@ class Floor:
         targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
         if chase >= 0:
             targets[chase] = focus - .38*unit(focus-now[chase])
-        if action == "inbound":
+        if action in ("inbound", "throw_in"):
             targets[handler] = goal
         x, y = self.half
         # End-line officials move along the baseline. During transition one
@@ -240,7 +240,7 @@ class Floor:
             gaze[defense] = unit(.8*gaze[defense] + .2*unit(now[handler]-now[defense]))
             travel = unit(next_v)
             gaze = unit((1.-.78*carry)*gaze + .78*carry*travel)
-            gaze[handler] = unit((now[target] if action == "pass" else self.hoop(handler))-now[handler])
+            gaze[handler] = unit((now[target] if action in ("pass", "throw_in") else self.hoop(handler))-now[handler])
             if action == "inbound":
                 gaze[handler] = unit(-now[handler])
             if chase >= 0:

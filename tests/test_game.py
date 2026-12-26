@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from rim.diagnostics import ownership, palm_distance
-from rim.game import simulate
+from rim.diagnostics import audit, ownership, palm_distance
+from rim.game import Game, simulate
 from rim.timeline import HZ, J
 
 
@@ -22,6 +22,11 @@ class GameTests(unittest.TestCase):
         self.assertLess(names.index("release"), names.index("score"))
         self.assertLess(names.index("score"), names.index("inbound"))
         self.assertIn("catch", names[names.index("inbound"):])
+        throw = next(e for e in r.events if e.get("inbound"))
+        x = r.joints[throw["tick"], throw["actor"], J["pelvis"], 0]
+        self.assertGreater(abs(x), 14.3256)
+        self.assertIn("net", names)
+        self.assertEqual(audit(r)["flight_delta_mps"]["over_005_mps_ticks"], [])
 
     def test_continuity_through_changes_of_possession(self):
         r = simulate("live", 1, 22.)
@@ -51,6 +56,26 @@ class GameTests(unittest.TestCase):
         self.assertEqual(a.events, b.events)
         np.testing.assert_array_equal(a.joints, b.joints)
         self.assertEqual(a.meta["defense"], "zone_23")
+
+    def test_short_clock_and_dead_ball(self):
+        game = Game("live", 4, 5., 1., "left", "switch", "nba")
+        game.shot_clock = .34
+        game.shot()
+        events = [e["type"] for e in game.events]
+        self.assertNotIn("release", events)
+        self.assertIn("violation", events)
+        self.assertEqual(game.handler%2, 1)
+        self.assertEqual(game.shot_clock, 24.)
+        clock = game.game_clock
+        game.shot("free_throw", make=True, restart=False)
+        self.assertEqual(game.game_clock, clock)
+
+    def test_late_clock_releases_in_time(self):
+        def opening(g):
+            g.shot_clock = 1.43
+        r = simulate("live", 12, 1.5, opening=opening)
+        release = next(e for e in r.events if e["type"] == "release")
+        self.assertLess(release["tick"], 1.43*HZ)
 
     def test_invalid_inputs(self):
         for kw in (dict(scenario="unknown"), dict(duration=0), dict(court="fake"),

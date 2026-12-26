@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from .routes import right, unit
+from .timeline import HZ
 
 
 DEFENSES = ("man", "switch", "press", "trap", "zone_23", "zone_32")
@@ -68,7 +69,9 @@ def evaluate(xy, velocity, handler, hoop, clock, fatigue, stream, *,
     shot = (.55 + 1.04*close + .57*(1.-pressure) - range_cost
             - .25*fatigue[handler] + .15*passes + .085*drives + 1.6*urgency)
     offer("shoot", handler, hoop, shot, open_space, open_space)
-    if clock < 1.32:
+    # Reserve the preparation and launch interval even after a two-cycle
+    # drive, or the longest permitted pass, at normal pace.
+    if clock <= (2*(15+47)+69)/HZ:
         return options
 
     for sign in (-1, 1):
@@ -81,6 +84,8 @@ def evaluate(xy, velocity, handler, hoop, clock, fatigue, stream, *,
 
     for mate in home[home != handler]:
         reach = distance(xy[mate], here)
+        if clock <= (42+69)/HZ + np.clip(reach/12.8, .29, 1.25) + .01:
+            continue
         lead = min(.55, reach/16.)
         goal = xy[mate] + lead*velocity[mate]
         space = distance(markers, goal).min()

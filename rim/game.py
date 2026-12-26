@@ -168,6 +168,7 @@ class Game:
         self.hands[self.t, actor] = True
         if actor%2 != previous%2:
             self.shot_clock = self.reset_clock
+            self.floor.marks = np.argsort(self.floor.marks)
             self.possession += 1
             self.drives = self.passes = 0
             self.previous = -1
@@ -219,7 +220,8 @@ class Game:
         length = float(distance(self.xy[actor], self.xy[target]))
         end = send + round(HZ*np.clip(length/12.8, .29, 1.25))
         origin = self.xy[actor].copy()
-        self.advance(send, origin, "pass", paused=inbound, target=target)
+        throw_in = inbound and np.any(np.abs(origin) > self.floor.half)
+        self.advance(send, origin, "throw_in" if throw_in else "pass", paused=inbound, target=target)
         self.carry(start, .53, 0., .72)
         self.advance(end, origin, "pass", paused=inbound, target=target)
         target_point = self.grip(target, end, .48, 0., .71)
@@ -229,7 +231,7 @@ class Game:
         self._trace(trace, send, end)
         self.owner[send:end] = -1
         self.event("pass", tick=send, target=int(target), velocity=v.tolist(), bounce=bounce,
-                   kind="bounce" if bounce else "chest")
+                   kind="bounce" if bounce else "chest", inbound=bool(throw_in))
         self.give(target)
         self.event("catch")
         self.passes += 1
@@ -250,6 +252,11 @@ class Game:
         start = self.t
         ticks = round(HZ*(.78+distance(spot, self.xy[actor])/4.3))
         self.advance(start+ticks, spot, "inbound", paused=True)
+        axis = int(sideline)
+        for _ in range(8):
+            if abs(self.xy[actor, axis]) >= self.floor.half[axis]+.32:
+                break
+            self.advance(self.t+15, spot, "inbound", paused=True)
         self.carry(start)
         receivers = np.arange(actor%2, 10, 2)
         receivers = receivers[receivers != actor]
@@ -261,6 +268,20 @@ class Game:
         actor = self.handler
         start = self.t
         release = start + round(69/np.sqrt(self.pace))
+        paused = kind == "free_throw"
+        if not paused and (release-start)/HZ >= min(self.game_clock, self.shot_clock):
+            if self.game_clock <= self.shot_clock:
+                self.hold(round(self.game_clock*HZ))
+                self.event("buzzer", actor=-1, kind="period_end")
+                if self.end > self.t:
+                    self.hold(self.end-self.t, paused=True)
+            else:
+                self.hold(round(self.shot_clock*HZ))
+                self.event("buzzer", actor=-1, kind="shot_clock")
+                self.event("violation", kind="shot_clock_violation")
+                self.event("turnover", kind="shot_clock_violation")
+                self.inbound(team=1-actor%2, sideline=True)
+            return
         takeoff, land = release-23, release+38
         hoop = self.rim()
         target = self.xy[actor].copy()
@@ -276,9 +297,9 @@ class Game:
                 delay = int(self.floor.delay[guard//2])
                 self.floor.jump[ticks+delay, guard] = .78*self.floor.jump[ticks, actor]
                 self.event("contest", guard, takeoff+delay)
-        self.advance(takeoff, target, "shoot")
+        self.advance(takeoff, target, "shoot", paused=paused)
         self.carry(start, .37, .07, .74)
-        self.advance(release, target, "shoot")
+        self.advance(release, target, "shoot", paused=paused)
         self.carry(takeoff, .38, .14, 1.052)
         self.hands[release-9:release+1, actor, 1-self.primary] = False
         finish = slice(release-14, release+1)
@@ -331,12 +352,14 @@ class Game:
         if make is not None and (score is not None) != make:
             from .rules import Infeasible
             raise Infeasible("Shot failed to realize the requested result")
+        x = self.floor.xy[max(0, release-23), shooter]
+        three = abs(x[1]) > self.court.corner or distance(x, hoop[:2]) > self.court.arc
+        if kind in ("three", "jumper"):
+            kind = "three" if three else "jumper"
         self.event("release", tick=release, kind=kind, velocity=np.asarray(velocity).tolist())
         contact = next((e["tick"] for e in trace.events if e["type"] in ("rim_hit", "board_hit", "bounce")), 0)
         result = score["tick"] if score else contact
         if score:
-            x = self.floor.xy[max(0, release-23), shooter]
-            three = abs(x[1]) > self.court.corner or distance(x, hoop[:2]) > self.court.arc
             points = 1 if kind == "free_throw" else 2+int(three)
             self.score[shooter%2] += points
             self.event("score", tick=release+result, kind=kind, points=points,
@@ -366,7 +389,8 @@ class Game:
             focus = path[horizon, :2]
             until = release+horizon
             action = "retrieve" if score else "rebound"
-            self.advance(until, self.xy[shooter], action, focus=focus, chase=who)
+            self.advance(until, self.xy[shooter], action, focus=focus, chase=who,
+                         paused=kind == "free_throw")
             pos = path[horizon]
             offsets = pos[:2]-self.xy[eligible]
             gaps = np.linalg.norm(offsets, axis=1)
