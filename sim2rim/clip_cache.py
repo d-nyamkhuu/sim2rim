@@ -74,8 +74,11 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None):
         "upstream": keys["world"], "views": [_content(v / "gt.npz") for v in views], "code": _sources("camera.py"),
         "scenes": scenes, "rig": json.loads((root / "multiview.json").read_text()) if len(views) > 1 else None,
     })
+    keys["prepared"] = stage_key("prepared", {
+        "upstream": keys["cameras"], "archive": _content(root / WORLD_FILE),
+    })
     keys["render"] = stage_key("render", {
-        "upstream": keys["cameras"], "config": fingerprint, "world": _content(root / WORLD_FILE),
+        "upstream": keys["prepared"], "config": fingerprint,
         "code": _sources("render/*.py", "export/post.py"),
     })
     keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py")})

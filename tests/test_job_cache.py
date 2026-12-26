@@ -66,6 +66,24 @@ class JobTests(unittest.TestCase):
         (self.root / "multiview.json").write_text(json.dumps({"views": []}))
         self.assertFalse(is_clip_done(self.root, self.cfg))
 
+    def test_damaged_shared_archive_cannot_be_resumed(self):
+        self.run_phase("prepare")
+        self.run_phase("cpu-build")
+        (self.root / "world.npz").write_bytes(b"truncated")
+        self.assertFalse(is_phase_done(self.root, "prepare", self.cfg))
+        with self.assertRaisesRegex(ValueError, "matching inputs"):
+            self.run_phase("render")
+
+    def test_malformed_stage_keys_are_cache_misses(self):
+        self.run_phase("prepare")
+        path = self.root / "_PREPARED.json"
+        meta = json.loads(path.read_text())
+        meta["stage_keys"] = []
+        path.write_text(json.dumps(meta))
+        self.assertFalse(is_phase_done(self.root, "prepare", self.cfg))
+        with self.assertRaisesRegex(ValueError, "matching inputs"):
+            self.run_phase("render")
+
     def test_changed_scene_invalidates_preparation(self):
         self.run_phase("prepare")
         path = Path(view_dirs(self.root)[1], "scene.json")
