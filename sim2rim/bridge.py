@@ -465,6 +465,9 @@ def _actions(frames, events):
                 if row is f or row["airborne"][p] or lifted:
                     row["contest_targets"][p] = e["other"]
                     row["action"][p] = effects[name]
+        elif name == "action" and kind == "charge_fall":
+            for row in window(e["tick"], e["attrs"]["end_tick"]):
+                row["action"][p] = "charge_fall"
         elif name == "violation" and kind == "goaltending":
             for row in window(e["tick"] - 60, e["tick"] + 60):
                 if row["airborne"][p]:

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from . import official
+from . import charge, official
 from .physics import GRAVITY, aim, ballistic, flight
 from .routes import unit
 from .rules import CALLS, OUTCOMES, Infeasible
@@ -40,7 +40,12 @@ def _turnover(game, reason, actor, tick, **details):
     game.event("turnover", actor, tick, kind="offensive_foul" if offensive else reason)
     _stop_clock(game, tick)
     if game.t < game.end:
-        game.hold(30, paused=True)
+        wait = tick + charge.DURATION - game.t if reason == "tov_charge" else 30
+        game.hold(wait, paused=True)
+        if reason == "tov_charge":
+            game.floor.defend[tick : game.t + 1, details["opponent"]] = 0.
+        if game.t >= game.end:
+            return
         game.inbound(team=1 - game.handler % 2, sideline=True)
 
 
@@ -164,6 +169,8 @@ def _contact(g, reason):
     if hit is None:
         raise Infeasible("No illegal contact")
     at, gap, speed = hit
+    if reason == "tov_charge":
+        charge.recoil(g, at + start, opponent, offender)
     _turnover(
         g, reason, offender, at + start, opponent=opponent, gap=gap, closing_speed=speed
     )

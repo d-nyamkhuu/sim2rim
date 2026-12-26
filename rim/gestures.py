@@ -112,6 +112,10 @@ def apply(r):
     for event in list(r.events):
         if event["type"] == "whistle":
             _signal(r, event)
+        elif event["type"] == "action" and event.get("kind") == "charge_fall":
+            from .charge import pose
+
+            pose(r, event)
         elif event["type"] == "handshake":
             _greet(r, event)
     r.events.sort(key=lambda e: e["tick"])

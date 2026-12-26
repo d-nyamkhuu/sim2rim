@@ -7,6 +7,7 @@ import numpy as np
 from sim2rim import simulate
 from sim2rim.broadcast import display_timeline
 from sim2rim.core.skeleton import J
+from sim2rim.export.master import ACTION_MAP
 from sim2rim.sim.events import event_selector, matching_event
 
 
@@ -134,3 +135,41 @@ class Officiating(unittest.TestCase):
                     self.assertLess(x[-1], 0.0)
                     self.assertLess(fs[fi]["ball_pos"][0] * fs[fi]["attack_side"], 0.0)
                     self.assertTrue(all(f["ball_holder"] == actor for f in fs[: fi + 1]))
+
+    def test_charge_fall_floor_slide_recovery_and_joint_limits(self):
+        r = simulate(start="tov_charge", seed=15, fps=24, duration=5.4)
+        fs = r["frames"]
+        call = matching_event(r["events"], event_selector("tov_charge"))
+        driver, defender = call["player"], call["other"]
+        turnover = next(e for e in r["events"] if e["type"] == "turnover")
+        self.assertEqual(turnover["attrs"]["kind"], "offensive_foul")
+        action = next(e for e in r["events"] if e["attrs"].get("kind") == "charge_fall")
+        self.assertEqual((action["player"], action["other"], action["frame"]), (defender, driver, call["frame"]))
+        actions = np.array([f["action"] for f in fs])
+        joints = np.stack([f["joints"] for f in fs])
+        self.assertGreaterEqual(joints[:, :, J["pelvis"], 2][actions != "charge_fall"].min(), 0.60)
+        fall = np.flatnonzero(actions[:, defender] == "charge_fall")
+        self.assertLessEqual(abs(fall[0] - call["frame"]), 1)
+        self.assertEqual(len(fall), fall[-1] - fall[0] + 1)
+        pose = joints[fall, defender]
+        pelvis = pose[:, J["pelvis"]]
+        self.assertTrue(0.14 <= pelvis[:, 2].min() < 0.45)
+        self.assertGreater(pelvis[-1, 2], 0.85)
+        self.assertGreaterEqual(pose[..., 2].min(), 0.0)
+        away = pelvis[0, :2] - fs[fall[0]]["pos"][driver]
+        displacement = (pelvis[:, :2] - pelvis[0, :2]) @ (away / np.linalg.norm(away))
+        self.assertTrue(0.60 <= displacement[-1] <= 0.90)
+        self.assertLess(np.abs(np.diff(displacement)).max(), 0.09)
+        delta = np.diff(joints[fall[0] - 1 : fall[-1] + 2, defender], axis=0)
+        self.assertLess(np.linalg.norm(delta[:, J["head"]], axis=-1).max(), 0.22)
+        self.assertLess(np.linalg.norm(delta[:, [J["l_hand"], J["r_hand"]]], axis=-1).max(), 0.38)
+        for side in ("l", "r"):
+            sh, el, wr, heel, toe = [pose[:, J[side + "_" + j]] for j in ("shoulder", "elbow", "wrist", "heel", "toe")]
+            foot = toe - heel
+            yaw = np.array([fs[i]["yaw"][defender] for i in fall])
+            twist = (np.arctan2(foot[:, 1], foot[:, 0]) - yaw + np.pi) % (2 * np.pi) - np.pi
+            self.assertLessEqual(np.degrees(abs(twist)).max(), 45.0)
+            a, b = sh - el, wr - el
+            cos = (a * b).sum(1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
+            self.assertLessEqual(np.degrees(np.arccos(cos.min())), 172.0)
+        self.assertEqual(ACTION_MAP["charge_fall"], "defend")
