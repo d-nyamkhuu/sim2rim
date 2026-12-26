@@ -18,6 +18,31 @@ from tools.realism.audit_clip import load_rig
 
 
 class ArmMotion(unittest.TestCase):
+    def test_elbow_swivel_preserves_lengths_across_extension_and_roll_fade(self):
+        # Elbow at the apex of two equal segments. Sweep through the
+        # 15..25 degree fade used when first aiming the palm, then go
+        # nearly straight, where a large swivel costs very little motion.
+        half = np.radians(np.r_[np.linspace(30., 1., 146), .05, 0.]) / 2
+        c, s, z = np.cos(half), np.sin(half), np.zeros_like(half)
+        shoulder = np.zeros((len(c), 3))
+        elbow = .3 * np.column_stack((c, s, z))
+        wrist = .6 * np.column_stack((c, z, z))
+        fore = unit(wrist - elbow)
+        up = np.column_stack((-s, -c, z))
+        for sign in (-1., 1.):
+            for angle in (-86., 91.):
+                with self.subTest(sign=sign, angle=angle):
+                    turn = rp._axis_rotation(fore, np.full(len(c), sign * np.radians(angle)))
+                    thumb = np.einsum("tij,tj->ti", turn, up)
+                    pole = rp._fit_elbow_roll(shoulder, elbow, wrist, thumb, fore, sign, np.zeros(len(c)), 30)
+                    np.testing.assert_allclose(norm(pole - shoulder), .3, atol=1.e-10)
+                    np.testing.assert_allclose(norm(pole - wrist), .3, atol=1.e-10)
+                    np.testing.assert_array_equal(pole[-1], elbow[-1])
+                    self.assertLess(norm(np.diff(pole - elbow, axis=0)).max(), .001)
+                    corrected = rp._thumb_roll(shoulder, pole, wrist, thumb, sign)[0]
+                    target = -80. if angle < 0 else 85.
+                    np.testing.assert_allclose(np.degrees(corrected[:-1]), target, atol=.11)
+
     def test_unobserved_tail_does_not_pin_an_early_tip_or_block(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -64,9 +89,9 @@ class ArmMotion(unittest.TestCase):
         with TemporaryDirectory() as root:
             model, _ = humans.make_variant("test", muscle=.70, height=1.,
                                            race={"african": 1., "asian": 0., "caucasian": 0.}, out_dir=root)
-            for start in ("stepback_three", "pump_fake_drive", "spin_move"):
+            for start in ("stepback_three", "pump_fake_drive", "spin_move", "behind_back_drive", "halfcourt"):
                 with self.subTest(start=start):
-                    self.check_grip(start, model)
+                    self.check_grip(start, model, 8 if start == "halfcourt" else 0)
 
     @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
     def test_unowned_tips_touch_the_finger_mesh_at_impact(self):
@@ -98,15 +123,17 @@ class ArmMotion(unittest.TestCase):
                     skin = rp._skin(mesh, tf) + wrist[frames, None]
                     self.assertAlmostEqual(norm(skin-ball[frames, None]).min(), radius, delta=.001)
 
-    def check_grip(self, start, model):
-        replay = simulate(start=start, seed=1, duration=3., warmup=.6, hand="right")
-        height = replay.actors[0]["height"]
+    def check_grip(self, start, model, actor):
+        # Player 8's right wrist at tick 704 in the halfcourt catch
+        # used to reach 93 degrees after the final skin clearance.
+        replay = simulate(start=start, seed=1, duration=6. if start == "halfcourt" else 3., warmup=.6, hand="right")
+        height = replay.actors[actor]["height"]
         court = get_court("nba")
-        joints = replay.joints[::4, 0].astype(float)
+        joints = replay.joints[::4, actor].astype(float)
         ball = replay.ball[::4].astype(float)
-        possession = replay.owner[::4] == 0
+        possession = replay.owner[::4] == actor
         events = [{"frame": round(e["tick"]/4), "type": "shot"} for e in replay.events
-                  if e["actor"] == 0 and e["type"] == "release"]
+                  if e["actor"] == actor and e["type"] == "release"]
         with np.load(model) as data:
             arm, rest, mesh = load_rig(data, height)
         sol = rp.solve_pose(rest, joints, J)
@@ -123,8 +150,9 @@ class ArmMotion(unittest.TestCase):
             wrist_angle = np.arccos(np.clip(np.sum(axis * (D @ unit(forward)), axis=1), -1., 1.))
             self.assertLess(np.degrees(bend).max(), 150.)
             self.assertLess(np.degrees(wrist_angle).max(), 55.)
-            self.assertLess(np.degrees(np.abs(roll[bend >= np.radians(25)])).max(), 95.)
-            frames = np.flatnonzero(replay.hands[::4, 0, i])
+            self.assertGreaterEqual(np.degrees(roll).min(), -80.)
+            self.assertLessEqual(np.degrees(roll).max(), 85.)
+            frames = np.flatnonzero(replay.hands[::4, actor, i])
             self.assertTrue(len(frames))
             # Contact alone could be made with the back of the hand.
             normal = unit(np.cross(forward, across))

@@ -265,6 +265,84 @@ def _thumb_roll(shoulder, elbow, wrist, thumb, sign):
     return tw, np.arccos(np.clip((up * fo).sum(-1), -1.0, 1.0)), fo
 
 
+def _fit_elbow_roll(shoulder, elbow, wrist, thumb, fingers, sign, segment, fps, obstacles=None):
+    """Recover residual forearm roll by swivelling the elbow, keeping the entire hand fixed.
+
+    The final grip fit and the discrete elbow path can each leave the other
+    slightly outside its limits. The hinge plane turns with the elbow around
+    the shoulder-wrist line. Each allowed roll boundary is a plane through
+    the forearm, so we can solve for its nearest crossing with the thumb
+    direction without rotating the palm or estimating an angular gradient.
+    """
+    roll, _, fore = _thumb_roll(shoulder, elbow, wrist, thumb, sign)
+    # Allow for single-precision bone positions on the evaluated armature.
+    lo, hi = -_TWIST[0] + np.radians(.1), _TWIST[1] - np.radians(.1)
+    i = np.flatnonzero((roll < lo) | (roll > hi))
+    if not len(i):
+        return elbow
+    line = _nrm(wrist - shoulder)
+    hinge = np.cross(fore, shoulder - elbow)
+    ref = _nrm(np.cross(hinge[i], fore[i]))
+    limit = np.where(roll[i] < lo, lo, hi)
+    normal = ref - (sign / np.tan(limit))[:, None] * np.cross(fore[i], ref)
+    # Rodrigues' formula gives dot(rotated normal, thumb) = a cos(t) + b sin(t) + c.
+    parallel = line[i] * np.sum(line[i] * normal, axis=1, keepdims=True)
+    a = np.sum((normal - parallel) * thumb[i], axis=1)
+    b = np.sum(np.cross(line[i], normal) * thumb[i], axis=1)
+    c = np.sum(parallel * thumb[i], axis=1)
+    phase = np.arctan2(b, a)
+    width = np.arccos(np.clip(-c / np.maximum(np.hypot(a, b), 1.e-10), -1., 1.))
+    swivel = phase - np.copysign(width, phase)
+    # Near extension the same large swivel costs very little elbow travel.
+    # Bound the forearm swing to eight degrees and never reverse the pole.
+    sine = np.linalg.norm(np.cross(line, fore), axis=1)
+    bound = 2 * np.arcsin(np.minimum(np.sqrt(.5), np.sin(np.radians(4.)) / np.maximum(sine, 1.e-10)))
+    radius = sine * np.linalg.norm(wrist - elbow, axis=1)
+    travel = np.zeros(len(roll))
+    travel[i] = radius[i] * np.clip(swivel, -bound[i], bound[i])
+    # Ease the signed arc length, not the ill-conditioned angle at near
+    # extension. Keep the required correction at each offending key.
+    for direction in (-1, 1):
+        for t in range(1, len(travel)):
+            prev, nxt = (t-1, t) if direction > 0 else (-t, -t-1)
+            if (segment[prev] == segment[nxt] and travel[prev]*travel[nxt] >= 0.
+                    and abs(travel[prev]) > abs(travel[nxt]) + .54 / fps):
+                travel[nxt] = travel[prev] - np.copysign(.54 / fps, travel[prev])
+    i = np.flatnonzero((travel != 0.) & (radius > 1.e-7))
+    if not len(i):
+        return elbow
+    sh, el, wr, fo = (x[i] for x in (shoulder, elbow, wrist, fore))
+    angle = np.clip(travel[i] / radius[i], -bound[i], bound[i])
+    # Choose the largest safe fraction if the full correction would undo
+    # the previous skull/torso clearance or force a bent wrist past its stop.
+    theta = angle[:, None, None] * np.array([1., .75, .5, .25])[None, :, None]
+    offset = el - sh
+    offset -= line[i] * np.sum(line[i] * offset, axis=1, keepdims=True)
+    poles = (el[:, None] + offset[:, None] * (np.cos(theta) - 1.)
+             + np.cross(line[i], offset)[:, None] * np.sin(theta))
+    new_roll, _, axis = _thumb_roll(sh[:, None], poles, wr[:, None], thumb[i, None], sign)
+    excess = lambda t: np.maximum(t - hi, lo - t)
+    valid = excess(new_roll) <= np.maximum(1.e-8, excess(roll[i, None]))
+    bend = np.minimum(np.cos(np.radians(55)), np.sum(fo * fingers[i], 1))
+    valid &= np.sum(axis * fingers[i, None], axis=2) >= bend[:, None]
+    if obstacles is not None:
+        skull, pelvis, neck, height = obstacles
+        headroom = np.minimum(.092 * height, np.linalg.norm(el - skull[i], axis=1))
+        valid &= np.linalg.norm(poles - skull[i, None], axis=2) >= headroom[:, None]
+        # Keep clear of the torso core. The wider radius in the elbow
+        # path score also accounts for the upper arm and garment.
+        spine = neck[i] - pelvis[i]
+        along = np.sum((poles - pelvis[i, None])*spine[:, None], axis=2)
+        along /= np.maximum(np.sum(spine*spine, axis=1, keepdims=True), 1.e-10)
+        nearest = pelvis[i, None] + np.clip(along, 0., 1.)[..., None]*spine[:, None]
+        clearance = np.minimum(.075 * height, _seg_dist(el, pelvis[i], neck[i]))
+        valid &= np.linalg.norm(poles - nearest, axis=2) >= clearance[:, None]
+    out = elbow.copy()
+    ok = valid.any(axis=1)
+    out[i[ok]] = poles[ok, valid[ok].argmax(axis=1)]
+    return out
+
+
 def _limit_twist(R, local_across, shoulder, elbow, wrist, sign, segment, fps):
     """Turn a hand (or forearm) bone about the forearm so the forearm twist stays within _TWIST. Nothing else
     limited it: the palm aim, ball fit and ball clearance could turn the hand 130-180 deg from thumb-up, past what a
@@ -709,9 +787,16 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
         torso = _nrm(joints[:, J["neck"]] - joints[:, J["chest"]])
         front = _frame(torso, sol["upperarm_l"][1] - sol["upperarm_r"][1])[:, :, 2]
         skull = sol["head"][1] + height * (.016 * torso + .012 * front)
-        for side in hand_axes:
+        for side, (forward, (_, across), _) in hand_axes.items():
             near = np.linalg.norm(sol["hand_" + side][1] - ball, axis=1) < radius + .15
             _protect_raised_elbow(sol, side, skull, height, grip[side] & near, segment, fps)
+            rotation, wr, _ = sol["hand_" + side]
+            _, sh, el = sol["upperarm_" + side]
+            obstacles = skull, sol["pelvis"][1], sol["neck_01"][1], height
+            pole = _fit_elbow_roll(sh, el, wr, rotation @ across, rotation @ forward,
+                                   1. if side == "r" else -1., segment, fps, obstacles)
+            if pole is not el:
+                _place_arm(sol, side, pole, wr, rotation)
     return curves
 
 
