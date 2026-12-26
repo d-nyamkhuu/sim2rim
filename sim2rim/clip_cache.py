@@ -45,11 +45,15 @@ def clip_keys(clip_dir, fingerprint, formats):
     views = [Path(v) for v in view_dirs(root)]
     scenes = [json.loads((v / "scene.json").read_text()) for v in views]
     for scene in scenes:
-        scene.pop("clip_config", None)  # content settings are in fingerprint, formats have their own key
+        # The postprocessor and exporters read these settings directly. Ignore
+        # machine-local paths and output format selections when moving a clip.
+        config = scene.get("clip_config", {})
+        for key in ("blender_cmd", "cache_dir", "motion_catalog", "formats"):
+            config.pop(key, None)
     scene = scenes[0]
     keys = dict(scene.get("replay_metadata", {}).get("stage_keys", {}))
     inputs = {}
-    for token in set(_assets(scene)):
+    for token in set(_assets(scenes)):
         path = Path(resolve_path(token, root, current_assets_dir()))
         if path.is_file():
             inputs[token] = _content(path)
@@ -62,9 +66,10 @@ def clip_keys(clip_dir, fingerprint, formats):
     })
     keys["cameras"] = stage_key("cameras", {
         "upstream": keys["world"], "views": [_content(v / "gt.npz") for v in views], "code": _sources("camera.py"),
+        "scenes": scenes, "rig": json.loads((root / "multiview.json").read_text()) if len(views) > 1 else None,
     })
     keys["render"] = stage_key("render", {
-        "upstream": keys["cameras"], "config": fingerprint, "scenes": scenes, "world": _content(root / WORLD_FILE),
+        "upstream": keys["cameras"], "config": fingerprint, "world": _content(root / WORLD_FILE),
         "code": _sources("render/*.py", "export/post.py"),
     })
     keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py")})
@@ -77,9 +82,49 @@ def clip_keys(clip_dir, fingerprint, formats):
 def stage_matches(clip_dir, marker, stage):
     """Treat missing or damaged inputs as misses. Legacy markers retain their previous behavior."""
     if "stage_keys" not in marker:
-        return True
+        return not (clip_root_dir(clip_dir) / WORLD_FILE).exists()
     try:
         current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"])
         return current[stage] == marker["stage_keys"][stage]
-    except (OSError, KeyError, ValueError, TypeError):
+    except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError):
+        return False
+
+
+def product_key(clip_dir, product):
+    """Hash actual stage outputs, independently of their locations on a worker.
+
+    Image links are relative and can deliberately dangle after --drop-frames
+    or in simulation-only exports. Their targets are checked separately.
+    """
+    root = Path(clip_dir)
+    files = {}
+    for view in view_dirs(root):
+        folder = Path(view)
+        paths = []
+        if product == "finished":
+            paths.extend(folder / name for name in ("video.mp4", "overlay.mp4", "master.jsonl", "cameras.json"))
+            paths.extend((folder / "labels").rglob("*"))
+        if product in ("render", "finished"):
+            paths.extend((folder / "frames").glob("rgb_*.jpg"))
+            paths.append(folder / "frames/.post.json")
+        if product == "render":
+            paths.extend((folder / "frames_id").glob("id_*.png"))
+        if product in ("build", "render"):
+            paths.append(folder / "render_labels.json")
+        for path in paths:
+            if path.is_symlink():
+                files[path.relative_to(root).as_posix()] = str(path.readlink())
+            elif path.is_file():
+                files[path.relative_to(root).as_posix()] = _content(path)
+    if product == "build":
+        files["scene.blend"] = _content(root / "scene.blend")
+    return stage_key(product, files)
+
+
+def products_match(clip_dir, marker, product):
+    if "product_key" not in marker:
+        return "stage_keys" not in marker
+    try:
+        return marker["product_key"] == product_key(clip_dir, product)
+    except (OSError, KeyError, TypeError, ValueError):
         return False

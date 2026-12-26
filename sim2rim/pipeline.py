@@ -21,7 +21,7 @@ import numpy as np
 from .assets import textures as tx
 from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
-from .clip_cache import clip_keys, stage_matches
+from .clip_cache import clip_keys, product_key, products_match, stage_matches
 from .core.geom import kelvin_rgb, srgb_to_linear as srgb2lin
 from .core.paths import ASSETS_DIR, PKG_DIR, portabilize_scene
 from .core.rng import C, I, SeedStreams, U, sample_spec
@@ -694,7 +694,8 @@ def _read_marker(clip_dir: str, marker_name: str) -> dict | None:
     if not os.path.isfile(marker):
         return None
     try:
-        return json.loads(Path(marker).read_text())
+        meta = json.loads(Path(marker).read_text())
+        return meta if isinstance(meta, dict) else None
     except (OSError, ValueError):
         return None
 
@@ -712,6 +713,10 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
                    fingerprint=config_fingerprint(cfg), finished_at=round(time.time(), 3))
     if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats):
         payload["stage_keys"] = keys
+        if marker_name == DONE_MARKER:
+            payload["product_key"] = product_key(clip_dir, "finished")
+        elif cfg.render and marker_name in (CPU_READY_MARKER, RENDERED_MARKER):
+            payload["product_key"] = product_key(clip_dir, "build" if marker_name == CPU_READY_MARKER else "render")
     if extra:
         payload.update(extra)
     return _write_marker(clip_dir, marker_name, payload)
@@ -727,16 +732,18 @@ def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None) -> bool:
     meta = _read_marker(clip_dir, DONE_MARKER)
     if meta is None:
         return False
-    if cfg is not None:
-        if not _marker_matches_cfg(meta, cfg):
-            return False
-        if not stage_matches(clip_dir, meta, "export"):
-            return False
-        if not cfg.video_only and not set(cfg.formats) <= set(meta.get("formats") or ()):
-            return False
+    if not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "export"):
+        return False
+    if not products_match(clip_dir, meta, "finished"):
+        return False
+    if cfg and not cfg.video_only and not set(cfg.formats) <= set(meta.get("formats") or ()):
+        return False
     video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
     render = cfg.render if cfg is not None else bool(meta.get("render", True))
-    views = view_dirs(clip_dir)
+    try:
+        views = view_dirs(clip_dir)
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
     if not views:
         return False
     for v in views:
@@ -760,7 +767,10 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
     # additional output formats were requested after the raw passes were pruned.
     if is_clip_done(clip_dir, replace(cfg, formats=[]) if cfg else None):
         return True
-    views = view_dirs(clip_dir)
+    try:
+        views = view_dirs(clip_dir)
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
     if not views:
         return False
     if phase == "prepare":
@@ -772,26 +782,42 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
         meta = _read_marker(clip_dir, CPU_READY_MARKER)
         if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render"):
             return False
-        if not os.path.isfile(os.path.join(clip_dir, "scene.blend")):
-            return False
-        video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
-        return video_only or all(os.path.isfile(os.path.join(v, "render_labels.json")) for v in views)
+        if not meta.get("render", True):
+            return True
+        return products_match(clip_dir, meta, "build") and Path(clip_dir, "scene.blend").is_file() and (
+            meta.get("video_only") or all(Path(v, "render_labels.json").is_file() for v in views))
     if phase == "render":
         meta = _read_marker(clip_dir, RENDERED_MARKER)
         if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render"):
             return False
-        video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
-        want_id = (cfg.id_pass if cfg is not None else bool(meta.get("id_pass", True))) and not video_only
-        for v in views:
-            fdir = os.path.join(v, "frames")
-            if not (os.path.isdir(fdir) and any(fn.startswith("rgb_") and fn.endswith(".jpg") for fn in os.listdir(fdir))):
-                return False
-            if want_id:
-                idir = os.path.join(v, "frames_id")
-                if not (os.path.isdir(idir) and any(fn.startswith("id_") and fn.endswith(".png") for fn in os.listdir(idir))):
-                    return False
-        return True
+        if not meta.get("render", True):
+            return True
+        return products_match(clip_dir, meta, "render") and _complete_passes(
+            views, meta.get("video_only", False), meta.get("id_pass", True))
     return False
+
+
+def _complete_passes(views, video_only, id_pass):
+    """Require every expected frame and ray record before accepting a render."""
+    try:
+        for view in views:
+            folder = Path(view)
+            count = json.loads((folder / "scene.json").read_text())["n_frames"]
+            if count <= 0:
+                return False
+            for sub, stem, ext in (("frames", "rgb", "jpg"), ("frames_id", "id", "png")):
+                if sub == "frames_id" and (video_only or not id_pass):
+                    continue
+                images = {p.name for p in (folder / sub).glob(f"{stem}_*.{ext}") if p.is_file() and p.stat().st_size}
+                if images != {f"{stem}_{i + 1:04d}.{ext}" for i in range(count)}:
+                    return False
+            if not video_only:
+                rows = json.loads((folder / "render_labels.json").read_text())["frames"]
+                if [row.get("frame", i) for i, row in enumerate(rows)] != list(range(count)):
+                    return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+    return True
 
 
 def _require_prepared(clip_dir: str, phase: str) -> list[str]:
@@ -806,11 +832,9 @@ def _extend_exports(cfg: ClipConfig, out_dir, *, write: bool) -> bool:
     old = _read_marker(out_dir, DONE_MARKER)
     if cfg.video_only or not old or not old.get("stage_keys") or not _marker_matches_cfg(old, cfg):
         return False
+    if not is_clip_done(out_dir) or set(cfg.formats) == set(old["formats"]):
+        return False
     added = sorted(set(cfg.formats) - set(old["formats"]))
-    if set(cfg.formats) == set(old["formats"]) or not is_clip_done(out_dir):
-        return False
-    if not stage_matches(out_dir, old, "export"):
-        return False
     views = view_dirs(out_dir)
     saved = json.loads(Path(views[0], "scene.json").read_text())["clip_config"]
     if any(saved.get(k) != getattr(cfg, k) for k in ("save_blend", "keep_frames", "overlay", "prune_intermediates")):
@@ -891,16 +915,7 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
             from .export.post import postprocess_frames
             for view in views:
                 postprocess_frames(view)
-        for view in views:
-            finish_clip(cfg, view)
-        if len(views) > 1:
-            if cfg.prune_intermediates:
-                if os.path.isdir(ad := os.path.join(clip_dir, "assets")):
-                    shutil.rmtree(ad)
-                for fn in ("scene.blend", "scene.blend1", "blender_build.log"):
-                    if os.path.exists(p := os.path.join(clip_dir, fn)):
-                        os.remove(p)
-            mark_clip_done(clip_dir, cfg)
+        finish_clip(cfg, clip_dir)
         progress(f"[sim2rim] finish done in {time.time() - t_start:.1f}s → {clip_dir}")
         return os.path.realpath(clip_dir)
 
@@ -929,16 +944,7 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
             from .export.post import postprocess_frames
             for view in views:
                 postprocess_frames(view)
-        for view in views:
-            finish_clip(cfg, view)
-        if len(views) > 1:
-            if cfg.prune_intermediates:
-                if os.path.isdir(ad := os.path.join(clip_dir, "assets")):
-                    shutil.rmtree(ad)
-                for fn in ("scene.blend", "scene.blend1", "blender_build.log"):
-                    if os.path.exists(p := os.path.join(clip_dir, fn)):
-                        os.remove(p)
-            mark_clip_done(clip_dir, cfg)
+        finish_clip(cfg, clip_dir)
     clip_dir = os.path.realpath(out_dir)
     progress(f"[sim2rim] clip done in {time.time() - t_start:.1f}s → {clip_dir}")
     return clip_dir
@@ -956,14 +962,14 @@ def clean_render_outputs(clip_dir):
 def finish_clip(cfg: ClipConfig, clip_dir: str):
     """Label exports (+ video and overlay when rendered) from scene.json / gt.npz / render outputs."""
     if (Path(clip_dir) / "multiview.json").is_file():
-        for folder in view_dirs(clip_dir):
-            finish_clip(cfg, folder)
         if cfg.prune_intermediates:
             if os.path.isdir(ad := os.path.join(clip_dir, "assets")):
                 shutil.rmtree(ad)
             for fn in ("scene.blend", "scene.blend1", "blender_build.log"):
                 if os.path.exists(p := os.path.join(clip_dir, fn)):
                     os.remove(p)
+        for folder in view_dirs(clip_dir):
+            finish_clip(cfg, folder)
         mark_clip_done(clip_dir, cfg)
         return
     if cfg.video_only:
