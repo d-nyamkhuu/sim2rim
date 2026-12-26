@@ -24,7 +24,7 @@ class SpectatorTests(unittest.TestCase):
             recent = deque(maxlen=4)
             return [choose_spectator(models, [], "sit", 0, recent, rng)["id"] for _ in range(100)]
 
-        for count in (1, 2, 5, 12):
+        for count in (1, 2, 3, 4, 5, 12):
             with self.subTest(count=count):
                 picks = row(count, 13)
                 self.assertEqual(picks, row(count, 13))

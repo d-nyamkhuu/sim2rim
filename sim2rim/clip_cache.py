@@ -41,7 +41,7 @@ def _assets(value):
         yield value
 
 
-def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True):
+def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True, env=None):
     """Keys are portable across clip moves. Missing legacy archives use the historical marker."""
     root = clip_root_dir(clip_dir)
     if not (root / WORLD_FILE).is_file():
@@ -89,8 +89,19 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
         # The arena discovers prototypes at build time, outside scene.json.
         # Hash the effective library, including sparse or legacy overrides,
         # without coupling the keys to a particular worker's filesystem.
-        crowd = spectator_files(assets_dir=render_assets_dir.get())
-        render_inputs["spectators"] = {p.name: _content(p) for p in crowd}
+        assets = (env or {}).get("SIM2RIM_ASSETS_DIR", render_assets_dir.get())
+        if assets is None:
+            assets = current_assets_dir()
+        recorded = (shared_assets or {}).get("@assets/crowd")
+        # Finish/merge hosts may lack the external library entirely. An
+        # available directory, even an empty one, is a new inventory.
+        if recorded and assets and not Path(assets, "crowd").is_dir():
+            inventory = recorded
+        else:
+            inventory = {p.name: _content(p) for p in spectator_files(assets_dir=assets)}
+        render_inputs["spectators"] = inventory
+        if shared_assets is not None:
+            shared_assets["@assets/crowd"] = inventory
     keys["render"] = stage_key("render", render_inputs)
     keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py")})
     keys["export"] = stage_key("export", {
@@ -99,14 +110,14 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
     return keys
 
 
-def stage_matches(clip_dir, marker, stage, *, offline=False):
+def stage_matches(clip_dir, marker, stage, *, offline=False, env=None):
     """Treat missing or damaged inputs as misses. Legacy markers retain their previous behavior."""
     if "stage_keys" not in marker:
         return not (clip_root_dir(clip_dir) / WORLD_FILE).exists()
     try:
         shared = dict(marker.get("shared_assets", {})) if offline else None
         render = marker.get("render", True) and stage in ("render", "master", "export")
-        current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"], shared_assets=shared, render=render)
+        current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"], shared_assets=shared, render=render, env=env)
         return current[stage] == marker["stage_keys"][stage]
     except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError):
         return False

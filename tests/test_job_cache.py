@@ -32,7 +32,7 @@ class JobTests(unittest.TestCase):
         return generate_clip(cfg or self.cfg, self.root, progress=lambda _: None, phase=phase)
 
     def test_spectator_inventory_invalidates_render_only(self):
-        from sim2rim.clip_cache import clip_keys
+        from sim2rim.clip_cache import clip_keys, stage_matches
         from sim2rim.core.paths import clip_root_dir
 
         cfg = replace(self.cfg, render=True, video_only=True)
@@ -56,9 +56,15 @@ class JobTests(unittest.TestCase):
             generate_clip(cfg, self.root, progress=lambda _: None, env=override, phase="cpu-build")
         # The per-job override must be reflected in the marker and then reset.
         self.assertFalse(is_phase_done(self.root, "cpu-build", cfg))
+        self.assertTrue(is_phase_done(self.root, "cpu-build", cfg, env=override))
         with patch.dict(os.environ, override):
             self.assertTrue(is_phase_done(self.root, "cpu-build", cfg))
             original = keys()
+            marker = json.loads((self.root / "_CPU_READY.json").read_text())
+            crowd.rename(custom / "unmounted")
+            self.assertTrue(stage_matches(self.root, marker, "render", offline=True))
+            self.assertFalse(stage_matches(self.root, marker, "render"))
+            (custom / "unmounted").rename(crowd)
             for name, data in (("c1_00.npz", b"other"), ("c1_02.npz", b"extra")):
                 with self.subTest(name=name):
                     path = crowd / name

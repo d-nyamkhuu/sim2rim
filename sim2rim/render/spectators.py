@@ -74,7 +74,7 @@ def _fits_seat(vertices) -> bool:
 @lru_cache(maxsize=1)
 def _cached_proto_specs(archives) -> list[dict]:
     specs = []
-    for p, _mtime, _size in archives:
+    for p, _version in archives:
         with np.load(p) as d:
             pose = str(d["pose"])
             # Earlier external asset roots used unscaled, single-level people.
@@ -110,7 +110,7 @@ def load_protos(root: str, mat) -> dict:
     archives = []
     for path in files:
         stat = path.stat()
-        archives.append((path, stat.st_mtime_ns, stat.st_size))
+        archives.append((path, (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))
     for sp in _cached_proto_specs(tuple(archives)):
         me = bpy.data.meshes.new(sp["name"])
         fill_mesh(me, sp["V"], counts=sp["counts"], loop_verts=sp["lv"])

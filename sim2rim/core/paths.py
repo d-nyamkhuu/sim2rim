@@ -39,7 +39,9 @@ _LEGACY_CROWD_SHA256 = "7a067b450ea7c129c9f21b21d08e642c05cc117fb47b8ed58d86b23d
 def spectator_files(root: str = ROOT, *, assets_dir: str | None = None) -> tuple[Path, ...]:
     """Prefer a custom crowd, upgrading only an exact copy of the old stock library."""
     bundled = _DEFAULT_ASSETS / "crowd"
-    assets = (assets_dir or current_assets_dir()) if root == ROOT else Path(root, "assets")
+    assets = current_assets_dir() if assets_dir is None else assets_dir or _DEFAULT_ASSETS
+    if root != ROOT:
+        assets = Path(root, "assets")
     local = Path(assets) / "crowd"
     files = tuple(sorted(local.glob("c*.npz")))
     if local == bundled or root != ROOT:

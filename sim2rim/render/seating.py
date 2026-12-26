@@ -158,8 +158,9 @@ def choose_spectator(seated, standing, kind, stand_frac, recent, rng):
         # The same face is easy to spot even with one empty seat between
         # fans. Sparse custom libraries can still alternate two variants.
         previous = recent[-1]
-        unused = [mesh for mesh in pool if mesh not in recent]
-        candidates = unused or [mesh for mesh in pool if mesh != previous]
+        # With fewer than five choices, use the longest gap possible.
+        history = list(recent)[1 - len(pool):]
+        candidates = [mesh for mesh in pool if mesh not in history]
         pool = [mesh for mesh in candidates if mesh["crowd_pose"] != previous["crowd_pose"]] or candidates
     mesh = pool[int(rng.integers(len(pool)))]
     recent.append(mesh)

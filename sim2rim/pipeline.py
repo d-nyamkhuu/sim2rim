@@ -743,6 +743,9 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
             upstream = _read_marker(root, name)
             if upstream and upstream.get("fingerprint") == payload["fingerprint"]:
                 shared.update(upstream.get("shared_assets", {}))
+                if name == PREPARED_MARKER:
+                    # A fresh Blender render discovers its own spectator set.
+                    shared.pop("@assets/crowd", None)
                 break
     if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats, shared_assets=shared, render=cfg.render):
         payload["stage_keys"] = keys
@@ -762,14 +765,14 @@ def mark_clip_done(clip_dir: str, cfg: ClipConfig) -> str:
     return mark_phase_done(clip_dir, DONE_MARKER, cfg)
 
 
-def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None) -> bool:
+def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None, *, env: dict | None = None) -> bool:
     """True when `clip_dir` has a valid completion marker and expected output artifacts."""
     meta = _read_marker(clip_dir, DONE_MARKER)
     if meta is None:
         return False
     if cfg and "storage" in meta and meta["storage"] != _storage(cfg):
         return False
-    if not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "export", offline=True):
+    if not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "export", offline=True, env=env):
         return False
     if not products_match(clip_dir, meta, "finished"):
         return False
@@ -794,15 +797,15 @@ def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None) -> bool:
     return True
 
 
-def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> bool:
+def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None, *, env: dict | None = None) -> bool:
     """True when `clip_dir` has already completed `phase` for `cfg`."""
     if phase not in PHASES:
         raise ValueError(f"Unknown phase {phase!r}; expected one of {', '.join(PHASES)}")
     if phase in ("all", "finish"):
-        return is_clip_done(clip_dir, cfg)
+        return is_clip_done(clip_dir, cfg, env=env)
     # A finished clip has already passed the upstream phases even when
     # additional output formats were requested after the raw passes were pruned.
-    if is_clip_done(clip_dir, replace(cfg, formats=[]) if cfg else None):
+    if is_clip_done(clip_dir, replace(cfg, formats=[]) if cfg else None, env=env):
         return not cfg or not _needs_rgb(clip_dir, cfg)
     try:
         views = view_dirs(clip_dir)
@@ -817,7 +820,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
         return all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views)
     if phase == "cpu-build":
         meta = _read_marker(clip_dir, CPU_READY_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render"):
+        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render", env=env):
             return False
         if not meta.get("render", True):
             return True
@@ -825,7 +828,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
             meta.get("video_only") or all(Path(v, "render_labels.json").is_file() for v in views))
     if phase == "render":
         meta = _read_marker(clip_dir, RENDERED_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render", offline=True):
+        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render", offline=True, env=env):
             return False
         if not meta.get("render", True):
             return True
