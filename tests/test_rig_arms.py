@@ -1,0 +1,79 @@
+"""Check articulated hands using the same hinge and rest axes as the pose audit."""
+import unittest
+from importlib.util import find_spec
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+if not (find_spec("scipy") and find_spec("trimesh")):
+    raise unittest.SkipTest("requires the production extra")
+
+from rim.anatomy import norm, unit
+from rim.rules import simulate
+from rim.timeline import J
+from sim2rim.assets import humans
+from sim2rim.core.court import get_court
+from sim2rim.render import rig_pose as rp
+from tools.realism.audit_clip import load_rig
+
+
+class ArmMotion(unittest.TestCase):
+    def test_mirrored_free_wrist_corrections_reduce_the_same_anatomical_roll(self):
+        # With the elbow bent 90 degrees, thumb-up points back towards
+        # the shoulder. The same anatomical turn has opposite world signs.
+        n = 8
+        elbow = np.zeros((n, 3))
+        shoulder = elbow + [0., 0., .3]
+        wrist = elbow + [.3, 0., 0.]
+        forward, palm, thumb = np.eye(3)
+        free = np.ones(n, bool)
+        for sign in (-1., 1.):
+            with self.subTest(sign=sign):
+                R = rp._axis_rotation(unit(wrist-elbow), np.full(n, sign*np.radians(120)))
+                corrected = rp._relax_free_wrist(R, shoulder, elbow, wrist,
+                                                 (forward, (palm, thumb), None), sign, free, free[1:], 30)
+                roll, _, _ = rp._forearm_twist(corrected, thumb, shoulder, elbow, wrist, sign)
+                self.assertGreater(np.degrees(roll).min(), 80.)
+                self.assertLess(np.degrees(roll).max(), 95.)
+
+    @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
+    def test_seated_grip_keeps_wrist_elbow_and_roll_in_range(self):
+        with TemporaryDirectory() as root:
+            model, _ = humans.make_variant("test", muscle=.70, height=1.,
+                                           race={"african": 1., "asian": 0., "caucasian": 0.}, out_dir=root)
+            for start in ("stepback_three", "pump_fake_drive", "spin_move"):
+                with self.subTest(start=start):
+                    self.check_grip(start, model)
+
+    def check_grip(self, start, model):
+        replay = simulate(start=start, seed=1, duration=3., warmup=.6, hand="right")
+        height = replay.actors[0]["height"]
+        court = get_court("nba")
+        joints = replay.joints[::4, 0].astype(float)
+        ball = replay.ball[::4].astype(float)
+        possession = replay.owner[::4] == 0
+        events = [{"frame": round(e["tick"]/4), "type": "shot"} for e in replay.events
+                  if e["actor"] == 0 and e["type"] == "release"]
+        with np.load(model) as data:
+            arm, rest, mesh = load_rig(data, height)
+        sol = rp.solve_pose(rest, joints, J)
+        curves = rp._pose_hands(arm, sol, rest, joints, J, ball, events, 30, None,
+                                court.ball_radius, mesh, possession, height)
+        bones = arm.data.bones
+        for i, side in enumerate("lr"):
+            R, wrist, _ = sol["hand_"+side]
+            _, shoulder, elbow = sol["upperarm_"+side]
+            across = bones["index_01_"+side].head_local - bones["pinky_01_"+side].head_local
+            forward = bones["middle_01_"+side].head_local - rest["hand_"+side][1]
+            D = R @ rest["hand_"+side][0].T
+            roll, bend, axis = rp._forearm_twist(D, unit(across), shoulder, elbow, wrist, 2*i-1)
+            wrist_angle = np.arccos(np.clip(np.sum(axis * (D @ unit(forward)), axis=1), -1., 1.))
+            self.assertLess(np.degrees(bend).max(), 150.)
+            self.assertLess(np.degrees(wrist_angle).max(), 55.)
+            self.assertLess(np.degrees(np.abs(roll[bend >= np.radians(25)])).max(), 95.)
+            frames = np.flatnonzero(replay.hands[::4, 0, i])
+            self.assertTrue(len(frames))
+            tf = rp._hand_transforms(R, rest, side, bones, curves, frames)
+            skin = rp._skin(mesh, tf) + wrist[frames, None]
+            gap = norm(skin - ball[frames, None]).min(axis=1) - court.ball_radius
+            self.assertLess(abs(gap).max(), .003)

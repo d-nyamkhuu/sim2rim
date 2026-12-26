@@ -253,12 +253,16 @@ def _forearm_twist(R, local_across, shoulder, elbow, wrist, sign):
     thumb-side axis (local_across, pinky -> index knuckle in bone coordinates) against the elbow's hinge plane, about
     the forearm. 0 = thumb toward the shoulder side of the plane (thumb-up with the elbow bent), > 0 = supination.
     sign = 1 right arm, -1 left. Returns (twist rad, elbow flexion rad, forearm direction)."""
+    return _thumb_roll(shoulder, elbow, wrist, R @ local_across, sign)
+
+
+def _thumb_roll(shoulder, elbow, wrist, thumb, sign):
+    """Measure one or more elbow candidates per frame in the same hinge convention."""
     up, fo = _nrm(elbow - shoulder), _nrm(wrist - elbow)
-    ref = _nrm(-up - fo * (-up * fo).sum(1, keepdims=True))
-    ac = np.einsum("tij,j->ti", R, local_across)
-    ac = _nrm(ac - fo * (ac * fo).sum(1, keepdims=True))
-    tw = np.arctan2(sign * (np.cross(ref, ac) * fo).sum(1), (ref * ac).sum(1))
-    return tw, np.arccos(np.clip((up * fo).sum(1), -1.0, 1.0)), fo
+    ref = _nrm(-up + fo * (up * fo).sum(-1, keepdims=True))
+    ac = _nrm(thumb - fo * (thumb * fo).sum(-1, keepdims=True))
+    tw = np.arctan2(sign * (np.cross(ref, ac) * fo).sum(-1), (ref * ac).sum(-1))
+    return tw, np.arccos(np.clip((up * fo).sum(-1), -1.0, 1.0)), fo
 
 
 def _limit_twist(R, local_across, shoulder, elbow, wrist, sign, segment, fps):
@@ -1008,7 +1012,7 @@ def _hand_body_planes(sol, wrist, skin, side, height):
     return planes
 
 
-def _clear_arm_bend(sol, shoulder, elbow, wrist, head, height, valid, fps, side, fingers=None):
+def _clear_arm_bend(sol, shoulder, elbow, wrist, head, height, valid, fps, side, fingers=None, thumb=None):
     """Choose a continuous elbow swivel on the two-bone IK circle.
 
     A reachable hand target may have two plausible bend directions, one
@@ -1041,8 +1045,13 @@ def _clear_arm_bend(sol, shoulder, elbow, wrist, head, height, valid, fps, side,
     direction = _nrm(wrist - elbow)
     fast = valid & (np.sum(direction[1:] * direction[:-1], axis=1) < .68)
     folded = fingers is not None and np.any(np.sum(direction * fingers, 1) < .55)
+    sign = 1. if side == "r" else -1.
     if not folded and not fast.any() and not (obstruction(elbow[:, None]) > .001).any():
-        return elbow
+        if thumb is None:
+            return elbow
+        roll, bend, _ = _thumb_roll(shoulder, elbow, wrist, thumb, sign)
+        if not np.any((bend > np.radians(20)) & ((roll > _TWIST[1]) | (roll < -_TWIST[0]))):
+            return elbow
     angles = np.arange(36) * (np.pi / 18)
     poles = (pivot[:, None] + offset[:, None] * np.cos(angles)[None, :, None] +
              np.cross(line, offset)[:, None] * np.sin(angles)[None, :, None])
@@ -1053,7 +1062,14 @@ def _clear_arm_bend(sol, shoulder, elbow, wrist, head, height, valid, fps, side,
     cost = (depth * 22.)**2 + scale**2 + 1.5 * np.minimum(outward + .02, 0.)**2
     if fingers is not None:
         cosine = np.einsum("tki,ti->tk", _nrm(wrist[:, None] - poles), fingers)
-        cost += 1.2 * np.maximum(.62 - cosine, 0.)**2
+        cost += 3.2 * np.maximum(.62 - cosine, 0.)**2
+    if thumb is not None:
+        # Forearm roll depends on the elbow plane. Swivelling the elbow
+        # about the shoulder-wrist line can recover a natural thumb angle
+        # without moving the hand or any of its contacts.
+        roll, bend, _ = _thumb_roll(shoulder[:, None], poles, wrist[:, None], thumb[:, None], sign)
+        excess = roll - np.clip(roll, -_TWIST[0], _TWIST[1])
+        cost += np.clip((np.degrees(bend) - 15.) / 10., 0., 1.) * 2. * excess**2
     relative = poles - shoulder[:, None]
     edges = np.empty_like(cost, dtype=int)
     for i in np.flatnonzero(valid):
@@ -1150,7 +1166,7 @@ def _relax_free_wrist(rotation, shoulder, elbow, wrist, axes, sign, free, valid,
         return rotation
     limited = _limit_wrist(rotation, forward, forearm, palm, across)
     roll = np.where(rolled, np.clip(twist, -_TWIST[0], _TWIST[1]) - twist, 0.)
-    limited = _axis_rotation(forearm, np.clip(roll, -.54, .54)) @ limited
+    limited = _axis_rotation(forearm, sign * np.clip(roll, -.54, .54)) @ limited
     offset = Rotation.from_matrix(limited @ rotation.transpose(0, 2, 1)).as_rotvec()
     offset[~need] = 0.
     # Spread the correction into neighbouring free frames. Keep the original
@@ -1316,8 +1332,13 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
             correction = _axis_rotation(_nrm(np.cross(normal, toward)), delta)
             rotation[approaching] = correction[approaching] @ rotation[approaching]
         _blend_turns(rotation, valid, mobility, min(np.radians(39), 2 * _HAND_TURN_RATE / fps))
-        span = np.linalg.norm(shoulder - elbow, axis=1) + np.linalg.norm(elbow - wrist, axis=1)
-        reach[side] = shoulder, span
+        # Project the wrist onto both bounds of the arm's reachable shell.
+        # At a chest-high catch the inner bound prevents the elbow folding
+        # shut as the finger surfaces settle onto the sphere.
+        upper = np.linalg.norm(shoulder - elbow, axis=1)
+        lower = np.linalg.norm(wrist - elbow, axis=1)
+        minimum = np.sqrt(upper**2 + lower**2 + 2 * upper * lower * np.cos(np.radians(149)))
+        reach[side] = shoulder, upper + lower, minimum
         skin = _skin(mesh, _hand_transforms(rotation, rest, side, bones, curves, np.arange(len(wrist))))
         if not skin.shape[1]:
             return
@@ -1370,13 +1391,44 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
         _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, radius, valid, fps, height)
         if _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, refine=True):
             _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, radius, valid, fps, height)
+    # Skin clearance can change both the elbow plane and the wrist angle.
+    # Refit from that pose, then seat the rotated finger surfaces again.
+    for _ in range(3):
+        changed = False
+        for side, (rotation, target, skin, mobility, forward, palm) in hands.items():
+            fwd, axes, _ = hand_axes[side]
+            shoulder, elbow = sol["upperarm_" + side][1:]
+            wrist = sol["hand_" + side][1]
+            el, wr = _grip_ik(shoulder, elbow, wrist, target)
+            el = _clear_arm_bend(sol, shoulder, el, wr, head, height, valid, fps, side,
+                                 forward, rotation @ axes[1])
+            limited = _grip_limits(rotation, shoulder, el, wr, fwd, axes, 1 if side == "r" else -1)
+            limited[blocks[side]] = rotation[blocks[side]]
+            if np.max(np.abs(limited - rotation)) < .004:
+                continue
+            changed = True
+            # Spend angular travel on neighbours with spare wrist motion.
+            # A free frame at its limit cannot absorb the entire turn to
+            # a much less mobile grip.
+            error = np.linalg.norm(limited - rotation, axis=(1, 2))
+            slack = mobility / (1. + (error / .12)**2)
+            _blend_turns(limited, valid, slack, min(np.radians(39), 2 * _HAND_TURN_RATE / fps))
+            limited[blocks[side]] = rotation[blocks[side]]
+            delta = limited @ rotation.transpose(0, 2, 1)
+            skin[:] = skin @ delta.transpose(0, 2, 1)
+            rotation[:] = limited
+            forward[:] = rotation @ fwd
+            palm[:] = rotation @ axes[0]
+        if not changed:
+            break
+        _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, radius, valid, fps, height)
     # Rebuild from the original bend plane, preserving both bone lengths.
     for side, (rotation, target, *_) in hands.items():
         shoulder, elbow = sol["upperarm_" + side][1:]
         wrist = sol["hand_" + side][1]
         el, wr = _grip_ik(shoulder, elbow, wrist, target)
         el = _clear_arm_bend(sol, shoulder, el, wr, head, height, valid, fps, side,
-                             rotation @ hand_axes[side][0])
+                             rotation @ hand_axes[side][0], rotation @ hand_axes[side][1][1])
         _place_arm(sol, side, el, wr, rotation)
         _open_folded_grip(sol, side, ball, radius, segment, fps, held[side], hand_axes[side][0])
         rotation, wr, _ = sol["hand_" + side]
@@ -1474,9 +1526,10 @@ def _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, rad
                 block = blocks[side][close]
                 adjust = radius + np.where(block, 0., margin) - dist
                 wrist[close] += ray * np.where(grip | block, adjust, np.maximum(0., adjust))[:, None]
-            shoulder, span = reach[side]
+            shoulder, span, minimum_reach = reach[side]
             offset = wrist - shoulder
-            wrist -= _nrm(offset) * np.maximum(0., np.linalg.norm(offset, axis=1) - span * 0.9995)[:, None]
+            d = np.linalg.norm(offset, axis=1)
+            wrist += _nrm(offset) * (np.clip(d, minimum_reach, span * .9995) - d)[:, None]
         overlap = minimum - np.sum((left[near] - right[near]) * normal, axis=1)
         move = normal * np.maximum(0., overlap)[:, None]
         left[near] += share[:, None] * move
