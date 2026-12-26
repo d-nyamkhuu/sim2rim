@@ -820,10 +820,16 @@ def _complete_passes(views, video_only, id_pass):
     return True
 
 
-def _require_prepared(clip_dir: str, phase: str) -> list[str]:
+def _require_prepared(clip_dir: str, phase: str, cfg: ClipConfig) -> list[str]:
     views = view_dirs(clip_dir)
     if not views or not all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views):
         raise FileNotFoundError(f"phase={phase!r} requires a prepared clip at {clip_dir} (run --phase prepare first)")
+    for name in (PREPARED_MARKER, CPU_READY_MARKER, RENDERED_MARKER, DONE_MARKER):
+        if Path(clip_dir, name).exists():
+            marker = _read_marker(clip_dir, name)
+            if not marker or not _marker_matches_cfg(marker, cfg) or not stage_matches(clip_dir, marker, "cameras"):
+                raise ValueError(f"phase={phase!r} requires matching inputs and settings. Run --phase prepare again.")
+            break
     return views
 
 
@@ -843,11 +849,12 @@ def _extend_exports(cfg: ClipConfig, out_dir, *, write: bool) -> bool:
         return True
     from .export.formats import export_from_master
     combined = replace(cfg, formats=[*old["formats"], *added])
-    for folder in views:
-        export_from_master(folder, added, rendered=cfg.render, id_pass=cfg.id_pass)
-        mark_clip_done(folder, combined)
-    if len(views) > 1:
-        mark_clip_done(out_dir, combined)
+    with staged_clip(out_dir, reuse=True) as stage:
+        for folder in view_dirs(stage):
+            export_from_master(folder, added, rendered=cfg.render, id_pass=cfg.id_pass)
+            mark_clip_done(folder, combined)
+        if len(views) > 1:
+            mark_clip_done(stage, combined)
     return True
 
 
@@ -862,6 +869,9 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
     env = dict(env or {})
     eff_env = {**os.environ, **env}
 
+    if phase == "finish" and cfg.render and is_clip_done(out_dir, cfg):
+        progress(f"[sim2rim] already finished → {out_dir}")
+        return os.path.realpath(out_dir)
     if _extend_exports(cfg, out_dir, write=phase in ("all", "finish")):
         progress(f"[sim2rim] reused saved master records → {out_dir}")
         return os.path.realpath(out_dir)
@@ -874,50 +884,63 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
         progress(f"[sim2rim] prepare done in {time.time() - t_start:.1f}s → {clip_dir}")
         return clip_dir
 
-    if phase == "cpu-build":
-        clip_dir = os.path.abspath(out_dir)
-        views = _require_prepared(clip_dir, phase)
-        if cfg.render:
-            t0 = time.time()
+    if phase in ("cpu-build", "render", "finish"):
+        _require_prepared(out_dir, phase, cfg)
+        discard = {"video.mp4", "overlay.mp4", "labels", "master.jsonl", "cameras.json", DONE_MARKER}
+        if phase != "finish":
+            discard.update(("frames", "frames_id", RENDERED_MARKER))
+        if phase == "cpu-build":
+            discard.update(("scene.blend", "render_labels.json", CPU_READY_MARKER))
+        with staged_clip(out_dir, reuse=True, discard=discard) as clip_dir:
+            views = view_dirs(clip_dir)
             view_kw = {"views": views} if len(views) > 1 else {}
-            stage = "build" if cfg.video_only else "build_labels"
-            run_blender(cfg, views[0], stage=stage, log_path=os.path.join(clip_dir, "blender_build.log"),
-                        env={**env, "SIM2RIM_DEVICE": "cpu"}, **view_kw)
-            progress(f"[sim2rim] cpu-build ({stage}) done in {time.time() - t0:.1f}s")
-        mark_phase_done(clip_dir, CPU_READY_MARKER, cfg, extra=dict(has_blend=cfg.render, has_labels=cfg.render and not cfg.video_only))
-        return os.path.realpath(clip_dir)
-
-    if phase == "render":
-        clip_dir = os.path.abspath(out_dir)
-        views = _require_prepared(clip_dir, phase)
-        if cfg.render:
-            t0 = time.time()
-            view_kw = {"views": views} if len(views) > 1 else {}
-            blend = os.path.join(clip_dir, "scene.blend")
-            load_blend = blend if os.path.isfile(blend) else None
-            have_labels = cfg.video_only or all(os.path.isfile(os.path.join(v, "render_labels.json")) for v in views)
-            if cfg.video_only:
-                stage = "rgb"
-            elif have_labels:
-                stage = "rgb_id" if cfg.id_pass else "rgb"
+            if phase == "cpu-build":
+                if cfg.render:
+                    stage = "build" if cfg.video_only else "build_labels"
+                    run_blender(cfg, views[0], stage=stage, log_path=os.path.join(clip_dir, "blender_build.log"),
+                                env={**env, "SIM2RIM_DEVICE": "cpu"}, **view_kw)
+                    if not cfg.video_only and not all(Path(v, "render_labels.json").is_file() for v in views):
+                        raise RuntimeError("CPU build did not produce all requested ray labels")
+                mark_phase_done(clip_dir, CPU_READY_MARKER, cfg, extra=dict(
+                    has_blend=cfg.render, has_labels=cfg.render and not cfg.video_only))
+            elif phase == "render":
+                if cfg.render:
+                    # An interrupted or stale build must never supply the labels
+                    # or geometry for a fresh render.
+                    built = is_phase_done(clip_dir, "cpu-build", cfg)
+                    if not built:
+                        Path(clip_dir, "scene.blend").unlink(missing_ok=True)
+                        Path(clip_dir, CPU_READY_MARKER).unlink(missing_ok=True)
+                        for view in views:
+                            Path(view, "render_labels.json").unlink(missing_ok=True)
+                    if cfg.video_only:
+                        stage = "rgb"
+                    elif built:
+                        stage = "rgb_id" if cfg.id_pass else "rgb"
+                    else:
+                        stage = "all" if cfg.id_pass else "rgb_labels"
+                    run_blender(cfg, views[0], stage=stage, log_path=os.path.join(views[0], "blender_rgb.log"),
+                                env=env or None, load_blend=os.path.abspath(Path(out_dir, "scene.blend")) if built else None,
+                                **view_kw)
+                    if not _complete_passes(views, cfg.video_only, cfg.id_pass):
+                        raise RuntimeError("Render did not produce all requested frames and labels")
+                mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra=dict(renderer=cfg.renderer, id_pass=cfg.id_pass))
             else:
-                stage = "all" if cfg.id_pass else "rgb_labels"
-            run_blender(cfg, views[0], stage=stage, log_path=os.path.join(views[0], "blender_rgb.log"),
-                        env=env or None, load_blend=load_blend, **view_kw)
-            progress(f"[sim2rim] render ({stage}{', blend' if load_blend else ''}) done in {time.time() - t0:.1f}s")
-        mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra=dict(renderer=cfg.renderer, id_pass=cfg.id_pass))
-        return os.path.realpath(clip_dir)
-
-    if phase == "finish":
-        clip_dir = os.path.abspath(out_dir)
-        views = _require_prepared(clip_dir, phase)
-        if cfg.render:
-            from .export.post import postprocess_frames
-            for view in views:
-                postprocess_frames(view)
-        finish_clip(cfg, clip_dir)
-        progress(f"[sim2rim] finish done in {time.time() - t_start:.1f}s → {clip_dir}")
-        return os.path.realpath(clip_dir)
+                if cfg.render:
+                    # Direct Blender runs outside the orchestrator have no
+                    # render marker. Both paths still require complete passes.
+                    if Path(clip_dir, RENDERED_MARKER).exists():
+                        ready = is_phase_done(clip_dir, "render", cfg)
+                    else:
+                        ready = _complete_passes(views, cfg.video_only, cfg.id_pass)
+                    if not ready:
+                        raise ValueError("Missing or changed render passes. Run --phase render again.")
+                    from .export.post import postprocess_frames
+                    for view in views:
+                        postprocess_frames(view)
+                finish_clip(cfg, clip_dir)
+        progress(f"[sim2rim] {phase} done in {time.time() - t_start:.1f}s → {out_dir}")
+        return os.path.realpath(out_dir)
 
     with staged_clip(out_dir) as clip_dir:
         prepare_clip(cfg, clip_dir, progress)
@@ -940,6 +963,8 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
                     lbl_f.result()
             else:
                 run_blender(cfg, views[0], stage=stage, env=env or None, **view_kw)
+            if not _complete_passes(views, cfg.video_only, cfg.id_pass):
+                raise RuntimeError("Render did not produce all requested frames and labels")
             progress(f"[sim2rim] blender done in {time.time() - t0:.1f}s")
             from .export.post import postprocess_frames
             for view in views:

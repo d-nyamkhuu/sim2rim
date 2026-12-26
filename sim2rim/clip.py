@@ -55,13 +55,27 @@ def _publication_lock(parent: Path):
 
 
 @contextmanager
-def staged_clip(out_dir: str | os.PathLike):
+def staged_clip(out_dir: str | os.PathLike, *, reuse=False, discard=()):
     """Build in isolation, retaining the clip basename used by MOT, COCO and symlinks."""
     dest = Path(out_dir).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".sim2rim-", dir=dest.parent) as work:
         stage = Path(work) / "new" / dest.name
         stage.mkdir(parents=True)
+        if reuse:
+            # Start a downstream phase from the preceding snapshot. The worker
+            # can rewrite any file in place without changing the published clip.
+            generated = _CLIP_OUTPUTS | {"multiview.json", "views"}
+            views = {Path(v) for v in view_dirs(dest)}
+
+            def ignore(directory, names):
+                folder = Path(directory)
+                excluded = set(names) - generated if folder == dest else set()
+                if folder == dest or folder in views:
+                    excluded.update(set(names).intersection(discard))
+                return excluded
+
+            shutil.copytree(dest, stage, symlinks=True, dirs_exist_ok=True, ignore=ignore)
         yield str(stage)
         for path in (Path(view) / rel for view in view_dirs(stage) for rel in ("scene.json", "labels/clip.json")):
             if path.exists():
