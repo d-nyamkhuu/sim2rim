@@ -241,7 +241,10 @@ def _waist_panel(verts, skin, weights, names, hip_z, scale, jersey, body):
     band *= np.clip((height + 0.16) / 0.14, 0, 1)
     band = band ** 2 * (3 - 2 * band)
     rear = np.clip((y / scale + 0.060) / 0.14, 0, 1)
-    share = band * (0.38 + 0.55 * rear)
+    # Keep the overlapping front edges on the same bone while a knee
+    # rises. Hand control back to the thigh below the waist.
+    belt = np.clip((height + 0.085) / 0.095, 0, 1)
+    share = band * (0.38 + 0.55 * (rear + (1 - rear) * belt))
     for side in ("l", "r"):
         thigh = names.index("thigh_" + side)
         transfer = weights[:, thigh] * share

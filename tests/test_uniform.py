@@ -96,6 +96,20 @@ class UniformTests(unittest.TestCase):
             if not jersey:
                 np.testing.assert_allclose(shell[2], skin[2])
 
+    def test_front_hem_stays_with_the_waist_when_a_knee_rises(self):
+        body = np.array([[0.18, 0, 1.1], [0, 0.10, 1.1], [0, -0.15, 1.1]])
+        skin = np.array([[0.10, -0.13, 1.12], [0.10, -0.13, 1.0]])
+        for jersey in (False, True):
+            shell = skin.copy()
+            weights = np.tile([0.5, 0.5, 0.], (len(skin), 1))
+            _waist_panel(shell, skin, weights, ["pelvis", "thigh_l", "thigh_r"], 1.1, 1, jersey, body)
+            # A quarter turn about the lateral axis pulls the overlapping top
+            # edge less than a centimetre while the leg panel travels freely.
+            travel = weights[:, 1] * abs(shell[:, 2] - 1.1 + shell[:, 1])
+            self.assertLess(travel[0], 0.010)
+            if not jersey:
+                self.assertGreater(weights[1, 1], 0.35)
+
     def test_bending_thigh_pulls_gradually_below_the_belt(self):
         depth = np.linspace(-0.04, 0.24, 15)
         verts = np.array([[x, 0.10, 1.1 - d] for d in depth for x in (-0.05, 0.05)])
