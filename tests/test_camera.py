@@ -1,0 +1,53 @@
+import unittest
+
+import numpy as np
+
+from rim.camera import Camera, VIEWS, camera_track
+from tests.test_timeline import fixture
+
+
+class CameraTests(unittest.TestCase):
+    def test_sensor_geometry(self):
+        replay = fixture()
+        replay.joints /= 100
+        replay.ball /= 100
+        for view in VIEWS:
+            with self.subTest(view=view):
+                track = camera_track(replay, 24, view, 320, 180)
+                self.assertEqual(len(track), 24)
+                camera = track[5]
+                # Independently project via Blender camera-space -Z and physical sensor.
+                world = np.array([.62, .34, 1.7, 1.])
+                x, y, z, _ = np.linalg.solve(camera.blender_matrix, world)
+                uv = np.array([160., 90.]) + np.array([x, -y]) * camera.lens * 320 / (-36*z)
+                pixels, depth = camera.project(world[:3])
+                np.testing.assert_allclose(uv, pixels, atol=1e-8)
+                self.assertAlmostEqual(depth, -z)
+                cal = camera.metadata()
+                ray = cal["R"] @ world[:3] + cal["t"]
+                np.testing.assert_allclose(np.array(cal["K"]) @ ray / depth, [*uv, 1.])
+
+    def test_director_and_cuts(self):
+        replay = fixture()
+        views = camera_track(replay, 24, "director", 320, 180)
+        self.assertEqual([v.shot for v in views[:3]], ["broadcast", "broadcast", "side"])
+        replay.ball[10:] += 10000
+        later = camera_track(replay, 24, "director", 320, 180)
+        self.assertEqual(views[1].metadata(), later[1].metadata())
+        with self.assertRaises(ValueError):
+            camera_track(replay, 24, "invalid", 320, 180)
+
+    def test_distortion_and_rendered_marker(self):
+        lens = (.28, -.015, .001, -.002, .001)
+        camera = Camera(160, 90, np.zeros(3), np.eye(3), 30., lens)
+        point = np.array([.36, -.12, 1.])
+        uv, _ = camera.project(point)
+        expected = camera.center + point[:2] * camera.focal
+        np.testing.assert_allclose(camera.undistort(uv), expected, atol=1e-4)
+        y, x = np.indices((90, 160)) + .5
+        marker = np.exp(-((x-expected[0])**2 + (y-expected[1])**2)/4.)
+        result = camera.distort_image(marker[:, :, None])[:, :, 0]
+        centroid = np.array([(result*x).sum(), (result*y).sum()]) / result.sum()
+        np.testing.assert_allclose(uv, centroid, atol=.12)
+        with self.assertRaises(ValueError):
+            Camera(160, 90, np.zeros(3), np.eye(3), 30., lens[:4])

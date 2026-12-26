@@ -1,0 +1,181 @@
+"""Square-pixel calibrated views shared between Blender and data consumers."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .dimensions import COURTS
+from .timeline import HZ, Replay
+
+# Eye directions in court coordinates, horizontal aim follows the play.
+_DIRECTIONS = {
+    "broadcast": (-.42, -1., .62), "side": (.48, -1., .23),
+    "reverse": (.42, 1., .62), "baseline": (1., -.31, .3),
+    "baseline_reverse": (-1., .31, .3), "corner": (.91, -1., .54),
+    "corner_reverse": (-.91, 1., .54), "overhead": (0., 0., 1.),
+    "wide": (0., -1., .95), "rail": (0., -1., .17),
+    "follow": (-.55, -1., .41), "high": (.1, 1., 1.48),
+    "endline": (1., .08, 1.06),
+}
+VIEWS = (*_DIRECTIONS, "director")
+ZERO = (0.,) * 5
+
+
+def _distort(xy, coefficients):
+    k1, k2, p1, p2, k3 = coefficients
+    x, y = np.moveaxis(xy, -1, 0)
+    r2 = x*x + y*y
+    scale = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+    return np.stack((x*scale + 2*p1*x*y + p2*(r2 + 2*x*x),
+                     y*scale + 2*p2*x*y + p1*(r2 + 2*y*y)), axis=-1)
+
+
+@dataclass(frozen=True)
+class Camera:
+    """R maps world to right/down/forward axes. Pixel centres start at (0.5, 0.5)."""
+
+    width: int
+    height: int
+    eye: np.ndarray
+    rotation: np.ndarray
+    lens: float  # mm on a horizontal 36 mm sensor
+    distortion: tuple = ZERO
+    shot: str = "custom"
+
+    def __post_init__(self):
+        if any(type(v) is not int or v <= 0 for v in (self.width, self.height)):
+            raise ValueError("Invalid image size")
+        if (not np.isfinite(self.lens) or self.lens <= 0 or self.eye.shape != (3,)
+                or not np.isfinite(self.eye).all() or self.rotation.shape != (3, 3)
+                or not np.allclose(self.rotation @ self.rotation.T, np.eye(3), atol=1e-7)
+                or not np.isclose(np.linalg.det(self.rotation), 1)
+                or np.shape(self.distortion) != (5,) or not np.isfinite(self.distortion).all()):
+            raise ValueError("Invalid calibration")
+
+    @property
+    def focal(self):
+        return self.width * self.lens / 36
+
+    @property
+    def center(self):
+        return np.array((self.width / 2, self.height / 2))
+
+    @property
+    def blender_matrix(self):
+        matrix = np.eye(4)
+        matrix[:3, :3] = self.rotation.T * (1., -1., -1.)
+        matrix[:3, 3] = self.eye
+        return matrix
+
+    def metadata(self):
+        f = self.focal
+        cx, cy = self.center
+        return dict(K=[[f, 0., cx], [0., f, cy], [0., 0., 1.]],
+                    R=self.rotation.tolist(), t=(-self.rotation @ self.eye).tolist(),
+                    distortion=list(self.distortion), shot=self.shot)
+
+    def project(self, xyz):
+        """Return continuous pixel coordinates and signed axial depth in metres."""
+        local = (np.asarray(xyz) - self.eye) @ self.rotation.T
+        depth = local[..., 2]
+        xy = local[..., :2] / np.where(depth > 0, depth, 1.)[..., None]
+        if any(self.distortion):
+            xy = _distort(xy, self.distortion)
+        return np.where((depth > 0)[..., None], self.center + self.focal * xy, 0.), depth
+
+    def undistort(self, uv):
+        """Invert the calibrated lens model at measured pixels."""
+        if not any(self.distortion):
+            return np.asarray(uv)
+        measured = (np.asarray(uv) - self.center) / self.focal
+        xy = measured.copy()
+        for _ in range(20):
+            residual = measured - _distort(xy, self.distortion)
+            if np.all(np.abs(residual) * self.focal < 1e-5):
+                return xy * self.focal + self.center
+            xy += residual
+        raise ValueError("Distortion is not invertible in this field of view")
+
+    def distort_image(self, image):
+        """Inverse-map a pinhole RGB render with bilinear sampling and a black border."""
+        if image.shape[:2] != (self.height, self.width) or image.ndim != 3:
+            raise ValueError("Image dimensions must match the calibration")
+        if not any(self.distortion):
+            return image
+        out = np.empty_like(image)
+        for row in range(0, self.height, 128):
+            target = out[row:row+128]
+            y, x = np.indices(target.shape[:2])
+            uv = self.undistort(np.stack((x, y+row), axis=-1) + .5) - .5
+            x, y = np.moveaxis(uv, -1, 0)
+            i, j = np.floor(uv).astype(int).transpose(2, 0, 1)
+            rgb = np.zeros(target.shape, float)
+            for a, b in ((i, j), (i+1, j), (i, j+1), (i+1, j+1)):
+                valid = (a >= 0) & (a < self.width) & (b >= 0) & (b < self.height)
+                weight = (1 - abs(x-a)) * (1 - abs(y-b))
+                rgb[valid] += weight[valid, None] * image[b[valid], a[valid]]
+            target[:] = np.rint(rgb) if image.dtype.kind in "iu" else rgb
+        return out
+
+
+def _shot(points, fps, name, width, height, distortion, scenario, rim):
+    direction = np.array(_DIRECTIONS[name])
+    direction /= np.linalg.norm(direction)
+    right = np.cross([0, 0, 1], direction)
+    if name == "overhead":
+        right = np.array((1., 0., 0.))
+    right /= np.linalg.norm(right)
+    rotation = np.stack([right, np.cross(right, direction), -direction])
+    span = None
+    if name == "follow" or (scenario == "outlet" and name == "side"):
+        target = points[:, -1].copy()
+        target[:, 2] = np.maximum(target[:, 2] * .65, 1.35)
+        span = 8.2
+    elif name == "wide":
+        target = np.broadcast_to((0., 0., 1.), (len(points), 3))
+        span = max(41., width / height * 21.)
+    else:
+        if scenario == "layup":
+            basket = np.broadcast_to((rim[0], 0., rim[2]+.60), (len(points), 1, 3))
+            points = np.concatenate([points, basket], axis=1)
+        lo, hi = points.min(1), points.max(1)
+        if scenario != "outlet":
+            lo[:] = lo.min(0)
+            hi[:] = hi.max(0)
+        target = (lo + hi) / 2
+    half = max(1, round(fps * .32))
+    window = np.hanning(2 * half + 1)
+    target = np.stack([np.convolve(np.pad(axis, half, mode="edge"),
+                                   window/window.sum(), "valid") for axis in target.T], axis=-1)
+    lens = 56.
+    if span is None:
+        local = (points - target[:, None]) @ rotation.T
+        bounds = np.maximum(abs(local[..., 0]), abs(local[..., 1]) * width / height)
+        extent = np.max(2 * bounds - local[..., 2] * 36/lens)
+        span = max(6.2, extent * 1.12 + 1.) * (1.08 if name == "broadcast" else 1.)
+    offset = direction * (span * lens / 36)
+    return [Camera(width, height, center+offset, rotation, lens, distortion, name)
+            for center in target]
+
+
+def camera_track(replay: Replay, fps, view, width, height, *, distortion=ZERO, samples=None):
+    """Plan shots independently within each cut, shared by rasterization and labels."""
+    if view not in VIEWS:
+        raise ValueError(f"Unknown camera {view!r}")
+    if samples is None:
+        samples = replay.sample(fps)
+    time = samples["time"]
+    points = np.concatenate((samples["joints"].reshape(len(time), -1, 3),
+                             samples["ball"][:, None]), axis=1)
+    cuts = set(np.searchsorted(time, np.array(replay.meta.get("cuts", []))/HZ))
+    shots = ("broadcast", "side", "corner", "high") if view == "director" else (view,)
+    if view == "director":
+        cuts.update(np.searchsorted(time, np.arange(3., time[-1], 3.)))
+    boundaries = sorted(cuts | {0, len(time)})
+    court = COURTS[replay.meta.get("court", "nba")]
+    track = []
+    for number, (start, stop) in enumerate(zip(boundaries, boundaries[1:])):
+        track.extend(_shot(points[start:stop], fps, shots[number % len(shots)],
+                           width, height, tuple(map(float, distortion)), replay.meta["scenario"],
+                           replay.meta.get("rim", court.rim)))
+    return track
