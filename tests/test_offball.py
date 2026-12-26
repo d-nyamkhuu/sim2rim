@@ -155,6 +155,11 @@ class OffBallTests(unittest.TestCase):
             gap = recording.joints[span, guard, J["pelvis"]]-recording.joints[span, cutter, J["pelvis"]]
             self.assertGreater(norm(gap[:, :2]).min(), .70)
         np.testing.assert_allclose(short.joints[:, pair], full.joints[:len(short), pair], atol=1.e-5)
+        # The preceding plant can already see the rejected path.
+        game.end = start-1
+        before = game.replay()
+        self.assertFalse(any(e.get("kind") == "box_out" for e in before.events))
+        np.testing.assert_allclose(before.joints[:, pair], full.joints[:start, pair], atol=1.e-5)
 
     def test_clap_joins_then_separates_both_palms_twice(self):
         r, e, pose = self.action("clap")

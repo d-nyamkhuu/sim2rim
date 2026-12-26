@@ -773,8 +773,10 @@ class Game:
         # A visible tuck needs the complete bounce, including subsequent
         # footfalls. Cropping in mid-flight must not change its launch.
         # Fit both sides of a seal through separation, even if only
-        # the approach or the first part of the brace will be visible.
-        through = max([n]+[end+1 for start, end, _, _ in floor.boxouts if start < n])
+        # the preceding plant is visible. That plant already depends
+        # on whether the upcoming pressure route gets rejected.
+        through = max([n]+[end+1 for start, end, _, _ in floor.boxouts
+                           if start < n+FOLD_TICKS])
         preview = max([through]+[end+1 for start, _, end, _, _ in self.dribbles if start < n])
         margin = HZ if through > n else POSE_MARGIN
         # Include a two-hand catch if the trailing arm already starts
@@ -817,7 +819,7 @@ class Game:
                         events, self.actors, meta)
         rejected = []
         for box in floor.boxouts:
-            if box[0] < n and not offball.box_out(record, self, box, n) and box[0] in floor.braces:
+            if box[0] < through and not offball.box_out(record, self, box, n) and box[0] in floor.braces:
                 rejected.append(box)
         if rejected:
             # Each retry removes at least one pressure route. Recompute
