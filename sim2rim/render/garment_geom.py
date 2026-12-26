@@ -195,10 +195,34 @@ def _bridge_hollows(verts, polys, direction, amount):
         verts += (0.65 * amount * np.maximum(((W @ verts - verts) * direction).sum(1), 0))[:, None] * direction
 
 
-def _jersey_offset(z, normals, hip_z, chest_z, scale, fit):
-    waist = np.clip((chest_z - z) / (chest_z - hip_z), 0, 1)
-    return scale * (0.008 + 0.006 * waist + fit * np.sin(np.pi * waist) * (
-        0.004 + 0.001 * np.cos(6 * np.arctan2(normals[:, 1], normals[:, 0]))) + 0.003 * (1 - waist) * abs(normals[:, 0]))
+def _jersey_offset(verts, hip_z, chest_z, scale, fit):
+    """Loose body panel with a gathered lower edge. Coordinates are in rest metres."""
+    x, y, z = verts.T / scale
+    z = z - hip_z / scale
+    angle = np.arctan2(y + 0.02, x)
+    depth = np.clip(1 - z / ((chest_z - hip_z) / scale), 0, 1)
+    # Inclined compression folds collect above the waistband. Keep the
+    # number panel quieter and give each cut its own pleat pattern.
+    phase = 4.5 * fit + 1.8 * np.sin(2 * angle + z * 8)
+    pleats = np.cos(8 * angle + phase + z * 6) + 0.5 * np.sin(5 * angle - phase)
+    crease = z - 0.064 + 0.019 * np.sin(3 * angle + fit) + 0.04 * x
+    gather = np.exp(-(crease / 0.074) ** 2) * (0.008 + 0.009 * np.cos(68 * crease))
+    release = np.clip(z / 0.065, 0, 1)
+    slack = 0.014 + 0.018 * depth + gather + (0.003 + 0.005 * depth) * pleats
+    return scale * (0.011 + 0.009 * depth + (0.5 + 0.5 * fit) * slack * (0.5 + 0.5 * release))
+
+
+def _cloth_lag(points, fps, cuts):
+    """Velocity relative to a short trailing mean, reset across play discontinuities."""
+    vel = np.diff(points, axis=0, prepend=points[:1]) * fps
+    lag = np.zeros_like(vel, dtype=float)
+    decay = np.exp(-1.0 / (0.105 * fps))
+    for i in range(1, len(points)):
+        # Two samples are needed for the first velocity in each play.
+        if i == 1 or (cuts is not None and (cuts[i] or cuts[i - 1])):
+            continue
+        lag[i] = decay * (lag[i - 1] + vel[i - 1] - vel[i])
+    return lag
 
 
 def _drape_jersey(verts, skin, normals, polys, clearance, hip_z, chest_z, tree):
@@ -264,13 +288,10 @@ def _tailor_openings(verts, weights, ease, polys, uvs, fabric_faces, chest_z):
     return np.array(cut_v), np.array(cut_w), np.array(cut_e), faces, loops, np.array(skin)
 
 
-def _neckline_distance(verts, polys, chest_z):
-    edges = _boundary_edges(polys)
-    edges = edges[np.all(verts[edges, 2] > chest_z, axis=1)]
-    seed = set(edges[np.prod(verts[edges, 0], axis=1) <= 0].ravel())
-    neck = np.concatenate([c for c in trimesh.graph.connected_components(edges) if seed.intersection(c)]) if seed else np.zeros(0, int)
-    dist = np.full(len(verts), np.ptp(verts[:, 2]))
-    for a, b in edges[np.isin(edges, neck).any(1)]:
+def _binding_distance(verts, polys):
+    """Rest distance to the cut, including armholes and irregular hems."""
+    dist = np.full(len(verts), 0.10)
+    for a, b in _boundary_edges(polys):
         e = verts[b] - verts[a]
         t = np.clip(((verts - verts[a]) @ e) / max(e @ e, 1e-12), 0, 1)
         dist = np.minimum(dist, np.linalg.norm(verts - verts[a] - t[:, None] * e, axis=1))
@@ -307,6 +328,10 @@ def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, kn
         if mid.any():
             sec = skin[mid, :2] - (center + (skin[mid, 2:3] - mean_z) * axis)
             gap += 0.72 * np.maximum((radial[leg, :2] @ sec.T).max(1) - np.linalg.norm(skin[leg, :2] - centers, axis=1), 0)
+        # Loose panels break into long, oblique flutes around each thigh.
+        angle = np.arctan2(radial[leg, 1], sign * radial[leg, 0])
+        phase = 4 * fit + sign * depth[leg] * 2.7
+        gap += scale * (0.011 * np.cos(5 * angle + phase) + 0.007 * np.sin(3 * angle - phase))
         gap = np.minimum(gap * (1 - 0.50 * inward ** 2), np.maximum(abs(skin[leg, 0]) - 0.005 * scale, 0) / np.maximum(inward, 1e-9))
         verts[leg] += t[:, None] * (skin[leg] + radial[leg] * gap[:, None] - verts[leg])
         tuck[leg] = np.minimum(0.011 * scale, 0.48 * gap)
@@ -314,6 +339,11 @@ def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, kn
         closest = loop[np.argmax(radial[near] @ radial[loop].T, axis=1)]
         verts[near, 2] += np.clip(1 - (skin[near, 2] - skin[closest, 2]) / (0.10 * scale), 0, 1) * (mean_z - skin[closest, 2])
     _bridge_hollows(verts, polys, radial, np.clip(depth * 2, 0, 1))
+    # Span the centre back instead of tracing the anatomical cleft.
+    across = np.zeros_like(verts)
+    across[:, 1] = np.sign(skin[:, 1] + 0.015 * scale)
+    bridge = np.clip(1 - abs(skin[:, 0]) / (0.15 * scale), 0, 1) * np.clip(2.6 - depth * 6, 0, 1)
+    _bridge_hollows(verts, polys, across, bridge)
     lower = depth >= 0.45
     sign = np.sign(skin[lower, 0])
     verts[lower, 0] = sign * np.maximum(sign * verts[lower, 0], 0.005 * scale)
@@ -497,7 +527,7 @@ def _face_landmarks(V, d, names):
 __all__ = [
     "_Regions", "_body_geometry", "_boundary_edges", "_bridge_hollows", "_cuff_planes",
     "_drape_jersey", "_face_landmarks", "_fit_shell_edges", "_flare_shorts", "_jersey_offset",
-    "_neckline_distance", "_nrm", "_poly_edges", "_round_shell_edges", "_sew_uniform",
+    "_binding_distance", "_cloth_lag", "_nrm", "_poly_edges", "_round_shell_edges", "_sew_uniform",
     "_shell_geometry", "_shoe_weights", "_shorts_weights", "_sock_cuff_faces", "_tailor_openings",
     "_triangulate", "_unit", "_vertex_normals",
 ]

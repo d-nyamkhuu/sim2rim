@@ -77,8 +77,8 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
     knee_z = 0.5 * float(R.heads["calf_l"][2] + R.heads["calf_r"][2])
     fit = float(p.get("kit_fit", 1.0))
     shorts_fit = fit * np.random.default_rng([seed, p["pid"], 704]).uniform(0.83, 1.17)
-    reg = {"jersey": (d["reg_jersey"], _jersey_offset(zv, N, hip_z, chest_z, s, fit), materials["jersey"]),
-           "shorts": (shorts_f, (0.005 + 0.010 * np.clip((hip_z - zv) / (0.12 * s), 0, 1)) * s, materials["shorts"])}
+    reg = {"jersey": (d["reg_jersey"], _jersey_offset(V, hip_z, chest_z, s, fit), materials["jersey"]),
+           "shorts": (shorts_f, (0.013 + 0.014 * np.clip((hip_z - zv) / (0.10 * s), 0, 1)) * s, materials["shorts"])}
     if shoes_ob is None:
         reg["shoes"] = (d["reg_shoes"], 0.010 * s, materials["shoe"])
     cuff_bones = {"socks": ["calf_l", "calf_r"]}
@@ -112,7 +112,7 @@ def build_human(p, J, joints, materials, col, animate_fn, decal_mat_fn=None, see
         )
         if nm == "jersey":
             skin_patch = patch
-        shells.append(_shell(f"p{p['pid']}_{nm}", geom, names, mat, col, chest_z if nm == "jersey" else None))
+        shells.append(_shell(f"p{p['pid']}_{nm}", geom, names, mat, col))
         if nm == "shoes":
             sole_mesh = shells[-1]
         if nm in ("jersey", "shorts"):

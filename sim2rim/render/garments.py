@@ -15,7 +15,7 @@ from sim2rim.core.paths import resolve_asset_tex
 from sim2rim.render.bl_dsl import (
     ShaderGraph, add_batched_weights, bind_vertex_weights, fill_mesh, get_verts, link_shape_key_action,
 )
-from sim2rim.render.garment_geom import _compact_vertices, _neckline_distance, _nrm, _shoe_weights, _sock_cuff_faces
+from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _compact_vertices, _nrm, _shoe_weights, _sock_cuff_faces
 
 _CAP_UNDER = ("short01", "short02", "short04", "cortu_short_messy_hair")
 _CARD_ROUGH = {"hair": 0.55, "eyebrows": 0.7, "eyelashes": 0.6}
@@ -152,7 +152,7 @@ def _merge_skinned(name, obs, arm, col, *, tag_decal=False):
     return [new_ob]
 
 
-def _shell(name, geometry, names, mat, col, chest_z=None):
+def _shell(name, geometry, names, mat, col):
     verts, weights, seam_ease, polys, fu = geometry
     me = bpy.data.meshes.new(name)
     fill_mesh(me, verts, polys)
@@ -160,8 +160,9 @@ def _shell(name, geometry, names, mat, col, chest_z=None):
     me.shade_smooth()
     me.materials.append(mat)
     me.attributes.new("rest_co", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", verts.astype(np.float32).ravel())
-    if chest_z is not None:
-        me.attributes.new("neckline_distance", "FLOAT", "POINT").data.foreach_set("value", _neckline_distance(verts, polys, chest_z).astype(np.float32))
+    if name.endswith(("_jersey", "_shorts")):
+        edge_dist = _binding_distance(verts, polys)
+        me.attributes.new("binding", "FLOAT", "POINT").data.foreach_set("value", edge_dist.astype(np.float32))
     if seam_ease is not None:
         me.attributes.new("seam_ease", "FLOAT", "POINT").data.foreach_set("value", seam_ease.astype(np.float32))
     ob = bpy.data.objects.new(name, me)
@@ -192,9 +193,9 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
         comp = (1 + (thigh * up).sum(1)) * 2
         if kind == "jersey":
             slope = height - ((R.heads["upperarm_" + side][2] - hip) / H - 0.07) - 0.50 * (x - 0.08)
-            fold("Arm raise " + side, 0.0045 * flank * np.exp(-(slope / 0.057) ** 2) * np.cos(95 * slope), (1 + (upper * up).sum(1)) * 0.6)
+            fold("Arm raise " + side, 0.007 * flank * np.exp(-(slope / 0.057) ** 2) * np.cos(95 * slope), (1 + (upper * up).sum(1)) * 0.6)
             waist = height - 0.038 + 0.30 * (x - 0.08)
-            fold("Waist " + side, 0.002 * flank * np.exp(-(waist / 0.043) ** 2) * np.cos(110 * waist), comp)
+            fold("Waist " + side, 0.006 * flank * np.exp(-(waist / 0.043) ** 2) * np.cos(110 * waist), comp)
         else:
             crease = height + 0.055 - 0.40 * (x - 0.07)
             fold("Hip flex " + side, 0.005 * flank * np.exp(-(crease / 0.059) ** 2) * np.cos(94 * crease), comp)
@@ -212,22 +213,33 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
             curves[(key.path_from_id("value"), 0)] = np.clip((1 - (thigh * shin).sum(1) - 0.40) / 0.85, 0, 1)
 
     pelvis = joints[:, J["pelvis"]]
-    vel = np.diff(pelvis, axis=0, prepend=pelvis[:1]) * fps
-    delayed, decay = np.zeros_like(vel), math.exp(-1.0 / (0.12 * fps))
-    for i in range(1, len(joints)):
-        if cuts is not None and cuts[i]:
-            vel[i] = 0
-        else:
-            delayed[i] = decay * delayed[i - 1] + (1 - decay) * vel[i]
-    lag = delayed - vel
+    lag = _cloth_lag(pelvis, fps, cuts)
     left = _nrm(joints[:, J["l_shoulder"]] - joints[:, J["r_shoulder"]])
-    hem = np.clip((height.max() - height) / max(np.ptp(height), 1e-6), 0, 1) ** 3
-    amp = (0.0015 if kind == "jersey" else 0.014) * H * fit
-    for label, axis, rest_ax in (("Lateral", left, [1.0, 0.0, 0.0]), ("Forward", _nrm(np.cross(left, up)), [0.0, -1.0, 0.0])):
-        key = ob.shape_key_add(name=label + " hem motion", from_mix=False)
+    hem = np.clip((height.max() - height) / max(np.ptp(height), 1e-6), 0, 1) ** 2
+    # The waistband stays anchored while slack rolls up on takeoff and
+    # settles on landing. Shorts respond to the swing of each leg as well.
+    if kind == "jersey":
+        hem *= np.clip((height + 0.005) / 0.036, 0, 1)
+        lag += 0.40 * _cloth_lag(joints[:, J["neck"]] - pelvis, fps, cuts)
+    amp = (0.010 if kind == "jersey" else 0.012) * H * fit
+
+    def shift(label, mask, direction, drive):
+        key = ob.shape_key_add(name=label, from_mix=False)
         key.slider_min = -1
-        key.data.foreach_set("co", (rest + amp * (hem * ease)[:, None] * np.asarray(rest_ax)).astype(np.float32).ravel())
-        curves[(key.path_from_id("value"), 0)] = np.tanh((lag * axis).sum(1) / 1.6)
+        delta = (amp * mask * ease)[:, None] * np.asarray(direction)
+        key.data.foreach_set("co", (rest + delta).astype(np.float32).ravel())
+        curves[(key.path_from_id("value"), 0)] = np.tanh(drive)
+
+    forward = _nrm(np.cross(left, up))
+    shift("Lateral hem motion", hem, [1, 0, 0], (lag * left).sum(1) / 1.7)
+    shift("Forward hem motion", hem, [0, -1, 0], (lag * forward).sum(1) / 1.7)
+    if kind == "jersey":
+        roll = np.sin(120 * height + 14 * lateral)
+        shift("Waist roll", hem, normals * (0.47 * roll[:, None]) + [0, 0, 0.8], (lag * up).sum(1) / 1.25)
+    else:
+        for side, sign in (("l", 1), ("r", -1)):
+            swing = _cloth_lag(joints[:, J[side + "_knee"]] - pelvis, fps, cuts)
+            shift("Leg swing " + side, hem * (sign * lateral > 0), [0, -0.72, 0.33], (swing * forward).sum(1) / 1.5)
     animate(ob.data.shape_keys, extra=curves)
 
 
@@ -242,7 +254,7 @@ def _garment_shading(p, shells, s, micro_bump=True):
             V = V[np.unique(np.concatenate([f.vertices[:] for f in ob.data.polygons if f.material_index == 0]))]
         sg = ShaderGraph(ob.data.materials[0])
         base, att = tuple(sg.bsdf.inputs["Base Color"].default_value), sg.node("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name="rest_co")
-        sg.bsdf.inputs["Sheen Weight"].default_value = 0.28
+        sg.bsdf.inputs["Sheen Weight"].default_value = 0.16
         if "Sheen Roughness" in sg.bsdf.inputs:
             sg.bsdf.inputs["Sheen Roughness"].default_value = 0.45
         if micro_bump:
@@ -260,6 +272,7 @@ def _garment_shading(p, shells, s, micro_bump=True):
             sg.link(rmap.outputs[0], sg.bsdf.inputs["Roughness"])
         sep = sg.node("ShaderNodeSeparateXYZ")
         sg.link(att.outputs["Vector"], sep.inputs[0])
+        binding = sg.node("ShaderNodeAttribute", attribute_name="binding").outputs["Fac"]
         if p.get("kind") == "referee":
             fac, accent = sg.math("GREATER_THAN", sg.math("FRACT", sg.math("DIVIDE", sep.outputs["X"], 0.075 * s)), 0.5), (0.008, 0.008, 0.008, 1.0)
         else:
@@ -268,7 +281,7 @@ def _garment_shading(p, shells, s, micro_bump=True):
             if kind == "jersey":
                 band = V[np.abs(V[:, 2] - np.percentile(V[:, 2], 60)) < 0.06]
                 side_x = float(np.abs(band[:, 0]).max()) * 0.86 if len(band) else 0.2
-                collar = sg.math("LESS_THAN", sg.node("ShaderNodeAttribute", attribute_name="neckline_distance").outputs["Fac"], 0.012 * s)
+                collar = sg.math("LESS_THAN", binding, 0.012 * s)
                 if style == "plain":
                     fac = collar
                 elif style == "pinstripe":
@@ -285,7 +298,11 @@ def _garment_shading(p, shells, s, micro_bump=True):
                 side_x = float(np.abs(V[:, 0]).max()) * 0.88
                 fac = (sg.math("GREATER_THAN", zz, 1e6) if style == "plain" else sg.math("LESS_THAN", zz, z0 + 0.035 * s) if style == "hem"
                        else sg.math("GREATER_THAN", zz, z1 - 0.05 * s) if style == "waist" else sg.math("GREATER_THAN", ax, side_x))
-        sg.link(sg.mix_rgba(fac, base, accent), sg.bsdf.inputs["Base Color"])
+        dye = sg.mix_rgba(fac, base, accent)
+        edge = sg.math("LESS_THAN", binding, 0.017 * s)
+        stitch = sg.math("LESS_THAN", sg.math("ABSOLUTE", sg.math("SUBTRACT", binding, 0.013 * s)), 0.0014 * s)
+        shade = sg.math("SUBTRACT", sg.math("MULTIPLY_ADD", edge, -0.21, 1), sg.math("MULTIPLY", stitch, 0.26))
+        sg.link(sg.mix_rgba(1.0, dye, shade, blend_type="MULTIPLY"), sg.bsdf.inputs["Base Color"])
 
 
 def _mpfb_extras(p, d, s, materials, col):
