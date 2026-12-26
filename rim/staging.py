@@ -141,7 +141,7 @@ def _tip(game, start):
     game.event("possession", team=0, number=0)
 
 
-def free_throw(game):
+def free_throw(game, *, make=True):
     key = game.court.length / 2 - game.court.free_throw
     formation(
         game,
@@ -160,7 +160,7 @@ def free_throw(game):
         route(game, j, 140, game.floor.xy[0, j], game.rim()[:2])
     game.event("free_throw")
     game.hold(62, paused=True)
-    stopped_shot(game, "free_throw")
+    game.shot("free_throw", make=make)
 
 
 def finish(game, outcome):

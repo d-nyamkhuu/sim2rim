@@ -230,8 +230,64 @@ def _direct(game, start, outcome):
     return staging.opening(game, start, outcome)
 
 
+def preferred_request(name):
+    """Plan a compatible signal or phase only if the caller left the opening open."""
+    if name in OUTCOMES:
+        return "halfcourt", name
+    start = {
+        "referee_signal:timeout": "timeout",
+        "referee_signal:goaltending": "goaltending",
+        "referee_signal:ref_whistle": "double_dribble",
+        "jump_ball": "jump_ball",
+        "period_start": "tipoff",
+        "tip": "jump_ball",
+        "timeout": "timeout",
+        "timeout_end": "timeout",
+        "handshake": "game_end",
+        "warmup": "pregame_warmup",
+        "period_end": "period_end",
+        "game_end": "game_end",
+        "break": "break",
+        "pass:bounce": "inbound",
+        "inbound": "inbound",
+        "stepback": "stepback_three",
+        "free_throw": "free_throw",
+        "made:free_throw": "free_throw",
+        "missed:free_throw": "free_throw",
+        "pass:handoff": "dho",
+        "handoff": "dho",
+        "post_up": "post_iso",
+        "screen": "pnr",
+        "screen:pindown": "pindown",
+        "pass:skip": "post_iso",
+        "double_team": "post_iso",
+        "backdoor_cut": "horns_split",
+        "roll": "pnr",
+    }.get(name, "halfcourt")
+    outcome = {
+        "referee_signal": "tov_travel",
+        "referee_signal:ref_travel": "tov_travel",
+        "referee_signal:ref_charge": "tov_charge",
+        "referee_signal:ref_point": "tov_step_out",
+        "referee_signal:ref_foul": "foul_reach",
+        "steal": "steal_pass",
+        "steal:pass": "steal_pass",
+        "steal:dribble": "steal_dribble",
+        "pass:lob": "alley_oop",
+        "foul": "foul_reach",
+        "turnover": "tov_travel",
+        "whistle": "foul_reach",
+        "out_of_bounds": "tov_bad_pass_oob",
+        "rebound": "miss_jumper",
+    }.get(name)
+    return start, outcome
+
+
+_UNSET = object()
+
+
 def simulate(
-    start="halfcourt",
+    start=_UNSET,
     seed=1,
     *,
     outcomes=None,
@@ -257,9 +313,13 @@ def simulate(
         raise ValueError(f"Unknown outcomes {sorted(unknown)}")
     if weights is not None:
         sample_outcome(seed, weights)
+    required = _names(require_event)
+    if start is _UNSET:
+        start = None if required else "halfcourt"
+    if start in (None, "random") and required:
+        start = preferred_request(required[0])[0]
     if start not in (*STARTS, "random", None, "live", "layup", "stepback", "outlet"):
         raise ValueError(f"Unknown start {start}")
-    required = _names(require_event)
     move = next((name for name in required if name in moves.EVENTS), None)
     if move and start in (None, "random", "live"):
         start = "halfcourt"
@@ -272,6 +332,11 @@ def simulate(
         and start in (None, "random", *SETS, *CORE[:-1], "tipoff")
     ):
         ordered = tuple(name for name in required if name in OUTCOMES)
+        if not ordered:
+            plans = (preferred_request(name)[1] for name in required)
+            target = next((choice for choice in plans if choice), None)
+            if target:
+                ordered = (target,)
 
     def run(trial):
         actual = start
@@ -305,7 +370,16 @@ def simulate(
                     "outcome": result,
                 }
             )
-            _direct(state, name, result)
+            if (
+                name == "free_throw"
+                and "missed:free_throw" in required
+                and result is None
+            ):
+                from .staging import free_throw
+
+                free_throw(state, make=False)
+            else:
+                _direct(state, name, result)
 
         special = actual in ("live", "layup", "stepback", "outlet")
         if special and (ordered or weights is not None):

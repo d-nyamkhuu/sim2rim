@@ -103,3 +103,27 @@ class Requests(unittest.TestCase):
             any(e["type"] == "pass" and e.get("kind") == "lob" for e in clip.events)
         )
         self.assertTrue(any(e.get("outcome") == "alley_oop" for e in clip.events))
+
+    def test_required_signals_and_free_throw(self):
+        for request in (
+            "referee_signal:ref_charge",
+            "referee_signal:ref_travel",
+            "referee_signal:ref_point",
+            "referee_signal:ref_foul",
+            "referee_signal:timeout",
+            "referee_signal:goaltending",
+            "referee_signal:ref_whistle",
+            "missed:free_throw",
+        ):
+            with self.subTest(request=request):
+                clip = simulate(
+                    require_event=request, duration=3.0, max_event_attempts=1
+                )
+                name, kind = request.split(":")
+                if name == "missed":
+                    name = "miss"
+                self.assertTrue(
+                    any(
+                        e["type"] == name and e.get("kind") == kind for e in clip.events
+                    )
+                )
