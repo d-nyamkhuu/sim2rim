@@ -67,7 +67,7 @@ def update_tactics(game, off_team: int, ball_flight_state: str) -> None:
             if p.spot is None or p.spot not in sp:
                 p.spot = rng.choice([s for s in sp if s not in taken])
                 taken.add(p.spot)
-            if game.t > p.spot_t and (shooter is None or hb is None):
+            if game.t > p.spot_t and (shooter is None or hb is None) and not (game.strategy and game.strategy.active):
                 free = [s for s in sp if s not in taken]
                 if p.role in ("PF", "C"):
                     free = [s for s in free if any(k in s for k in ("block", "elbow", "short", "dunker", "top"))] or free

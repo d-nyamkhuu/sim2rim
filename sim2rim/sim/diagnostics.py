@@ -46,6 +46,7 @@ def contact_issues(frames, radius, fps):
         if kind == "foot_slide":
             label = f"Foot slide · {value:.2f} m/s"
         else:
-            label = f"{kind.replace('_', ' ').capitalize()} · {value * 100:.1f} cm"
+            distance = f"{value * 100:.1f} cm" if value >= 0.001 else f"{value * 1000:.3g} mm"
+            label = f"{kind.replace('_', ' ').capitalize()} · {distance}"
         issues.append({"type": kind, "label": label, "tick": tick, "player": player, "t": tick / fps})
     return sorted(issues, key=lambda issue: issue["tick"])

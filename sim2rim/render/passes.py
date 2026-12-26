@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from pathlib import Path
 
 import bpy
 import numpy as np
@@ -14,9 +15,10 @@ except ImportError:  # pragma: no cover - outside Blender
     _Vector = None
     _BVHTree = None
 
-from sim2rim.camera import distort_pixels, project
+from sim2rim.camera import project
 from sim2rim.core.geom import srgb_to_linear
 from sim2rim.core.skeleton import J
+from sim2rim.world import WORLD_FILE, WorldTimeline, read_world_view
 from sim2rim.render.bl_dsl import get_verts, is_occluder_excluded, temp_scene_overrides
 from sim2rim.render.card_alpha import ALPHA_CUT, face_alpha_coverage, polygon_uv_at, sample_alpha
 
@@ -338,7 +340,7 @@ def _load_view_camera(ctx, view_dir: str) -> dict:
     else:
         with open(os.path.join(view_dir, "scene.json")) as fh:
             cfg = json.load(fh)
-        gt = np.load(os.path.join(view_dir, "gt.npz"))
+        gt = read_world_view(view_dir, cfg) or np.load(os.path.join(view_dir, "gt.npz"))
     return dict(
         Wpx=cfg["width"], Hpx=cfg["height"],
         K=gt["cam_K"], R=gt["cam_R"], t=gt["cam_t"], cam_pos=gt["cam_pos"],
@@ -365,13 +367,12 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
     person_bbox_objs = [[ob for i, ob in enumerate(pe["objs"]) if i == 0 or (
         not ob.get("sim2rim_decal") and ob.get("sim2rim_card") not in ("eyes", "eyelashes", "eyebrows"))] for pe in people]
     landmarks, overrides = {}, {}
-    if "rig_positions" not in gt:
-        for pe in people:
-            if pe["objs"]:
-                if "landmarks" in pe["objs"][0]:
-                    landmarks[pe["pid"]] = json.loads(pe["objs"][0]["landmarks"])
-                if "kp_override" in pe["objs"][0]:
-                    overrides[pe["pid"]] = json.loads(pe["objs"][0]["kp_override"])
+    for pe in people:
+        if pe["objs"]:
+            if "landmarks" in pe["objs"][0]:
+                landmarks[pe["pid"]] = json.loads(pe["objs"][0]["landmarks"])
+            if "kp_override" in pe["objs"][0]:
+                overrides[pe["pid"]] = json.loads(pe["objs"][0]["kp_override"])
     person_tols = []
     for pe in people:
         tol = KP_TOL.copy()
@@ -395,6 +396,14 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
     card_tri_map = {n: info["tri_to_poly"] for n, info in card_srcs.items() if info.get("tri_to_poly") is not None}
 
     (f0, f1), head_top_idx = label_frame_range(ctx), J["head_top"]
+    # A full label pass evaluates each armature only once. Partial/legacy passes
+    # keep sparse overrides in their own labels and never replace a complete world.
+    publish = "world_version" in ctx.cfg and (f0, f1) == (0, T) and (Path(ctx.clip_root) / WORLD_FILE).is_file()
+    if publish:
+        arms = [pe["objs"][0].find_armature() for pe in people]
+        rigs = [dict(pid=pe["pid"], bones=list(arm.pose.bones.keys())) for pe, arm in zip(people, arms)]
+        matrices = np.empty((T, sum(len(r["bones"]) for r in rigs), 3, 4), np.float32)
+        final_joints = joints.copy()
     out_per_view: list[list[dict]] = [[] for _ in views]
     try:
         s.frame_set(f0 + 1)
@@ -437,17 +446,30 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
 
             # Evaluate world geometry ONCE per frame across all views.
             frame_people = []
+            offset = 0
             for k, pe in enumerate(people):
+                if publish:
+                    arm = arms[k].evaluated_get(deps)
+                    count = len(arm.pose.bones)
+                    # Blender's foreach_get exposes the column-major storage of Matrix.
+                    local_pose = np.empty((count, 4, 4), np.float32)
+                    arm.pose.bones.foreach_get("matrix", local_pose.ravel())
+                    matrices[fi, offset:offset + count] = np.asarray(arm.matrix_world)[:3] @ local_pose.transpose(0, 2, 1)
+                    offset += count
                 parts = [world_verts(ob) for ob in person_bbox_objs[k]]
                 kps, kp3d = joints[fi, k].copy(), {}
                 if (lm := landmarks.get(pe["pid"])):
                     for jn, vids in lm.items():
                         kps[J[jn]] = parts[0][vids].mean(0)
-                        kp3d[jn] = [round(float(x), 4) for x in kps[J[jn]]]
+                        if not publish:
+                            kp3d[jn] = kps[J[jn]].tolist()
                 if (ovr := overrides.get(pe["pid"])):
                     for jn, arr in ovr.items():
                         kps[J[jn]] = np.asarray(arr[fi])
-                        kp3d[jn] = [round(float(x), 4) for x in arr[fi]]
+                        if not publish:
+                            kp3d[jn] = kps[J[jn]].tolist()
+                if publish:
+                    final_joints[fi, k] = kps
                 frame_people.append((f"person_{pe['pid']}", np.concatenate(parts), kps, kp3d, person_tols[k]))
 
             ball_P = world_verts(ball)
@@ -470,11 +492,9 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
                 rec = {"frame": fi, "objects": {}, "sideline_people": []}
 
                 def proj(X):
-                    uv, z = project(Kf, Rf, tf, X)
-                    on_sensor = (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
-                    if lenses is not None:
-                        uv = distort_pixels(Kf, uv, lenses[fi])
-                    return uv, z, (z > 0.05) & on_sensor & (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
+                    # The pinhole render is overscanned. Clip in the delivered image.
+                    uv, z = project(Kf, Rf, tf, X, lenses[fi] if lenses is not None else None)
+                    return uv, z, (z > 0.05) & (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
 
                 def record(key: str, P, n_samples: int, kps=None, tol=None):
                     uv, z, visible = proj(P)
@@ -544,6 +564,11 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
     finally:
         for ob, prev_hidden in hidden:
             ob.hide_viewport = prev_hidden
+    if publish:
+        path = Path(ctx.clip_root) / WORLD_FILE
+        world = WorldTimeline.load(path)
+        world.set_rendered_pose(final_joints, rigs, matrices)
+        world.save(path)
     return out_per_view
 
 

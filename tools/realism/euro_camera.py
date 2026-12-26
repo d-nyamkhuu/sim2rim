@@ -10,6 +10,8 @@ import numpy as np
 repo, clips = sys.argv[1], sys.argv[2:]
 sys.path.insert(0, repo)
 from sim2rim.core.skeleton import J  # noqa: E402
+from sim2rim.clip import Clip  # noqa: E402
+from sim2rim.world import CAMERA_FIELDS  # noqa: E402
 from sim2rim.core.court import get_court  # noqa: E402
 from sim2rim.camera import intrinsics, look_rotation, opencv_extrinsics  # noqa: E402
 
@@ -99,4 +101,11 @@ for clip, c in zip(clips, cs):
     g.update(cam_K=np.array(K), cam_R=np.array(R), cam_t=np.array(t), cam_pos=np.repeat(cp[None], n, 0),
              cam_R_blender=np.array(Rb), cam_f=np.array(F, np.float32), cam_sensor=np.full(n, sensor), cam_shot=np.zeros(n, g["cam_shot"].dtype))
     np.savez_compressed(f"{clip}/gt.npz", **g)
+    view = Clip(clip)
+    if view.world_path.is_file():
+        world = view.load_world()
+        for key in CAMERA_FIELDS:
+            if key in g:
+                world.arrays[f"{s['camera']}/{key}"] = g[key]
+        world.save(view.world_path)
     print(clip, "camera at", np.round(cp, 2), "focal", round(min(F)), "-", round(max(F)), "mm")

@@ -14,6 +14,7 @@ from ..camera import distort_pixels, floor_homography, project, warp_radial
 from ..core.court import get_court
 from ..core.skeleton import COCO17_IDX, HALPE26_IDX, J
 from ..sim.game import GatherTracker
+from ..world import read_world_view
 
 DET_CLASSES = ["player", "referee", "ball", "rim", "backboard"]
 ACTION_MAP = {
@@ -284,15 +285,14 @@ def _interactions(frames, contest_targets, pass_targets):
         row["interactions"] = [dict(kind=k, src=s, dst=d) for k, s, d in sorted(frame_edges)]
 
 
-def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H, synchronized,
+def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
                    held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, rect):
     jts, r = gt["joints"][fi, k], rlf.get(f"person_{pm['pid']}", {})
-    if not synchronized and r.get("kp3d"):
+    if r.get("kp3d"):
         jts = jts.copy()
         for jn, xyz in r["kp3d"].items():
             jts[J[jn]] = xyz
-    pinhole, z = project(K, R, t, jts)
-    uv = distort_pixels(K, pinhole, coeffs)
+    uv, z = project(K, R, t, jts, coeffs)
     is_holder, action_raw = (held == pm["pid"]), meta["action_labels"][fi][k]
     o = dict(
         track_id=pm["pid"], category="player" if pm["kind"] == "player" else "referee",
@@ -309,7 +309,7 @@ def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H, syn
     if "guarding_pid" in gt:
         mark = int(gt["guarding_pid"][fi, k])
         o["guarding_pid"] = mark if mark >= 0 else None
-    on_screen = (z > 0) & (pinhole >= 0).all(1) & (pinhole < [W, H]).all(1) & (uv >= 0).all(1) & (uv < [W, H]).all(1)
+    on_screen = (z > 0) & (uv >= 0).all(1) & (uv < [W, H]).all(1)
     in_view = bool(r.get("in_view", False)) if r else bool(on_screen.any())
     bx = r["bbox_amodal"] if r.get("bbox_amodal") else [uv[:, 0].min(), uv[:, 1].min(), uv[:, 0].max(), uv[:, 1].max()]
     o.update(in_view=in_view, bbox_amodal=_r(bx), bbox=_r(_clip_box(bx, W, H)),
@@ -324,14 +324,13 @@ def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H, syn
             o["occlusion"] = round(1.0 - (1.0 - o["occlusion"]) * (npx / (npx + removed_pixels[vid])), 3)
         if npx:
             o["bbox_visible"] = [float(v) for v in inst_bboxes[vid]]
-    vis = r.get("kp_vis")
-    vis = np.where(on_screen, 2, 0) if vis is None else (np.where(on_screen, vis, 0) if coeffs is not None else vis)
+    vis = np.where(on_screen, r.get("kp_vis", 2), 0)
     if rect:
         vis = [1 if v == 2 and rect[0] <= x < rect[2] and rect[1] <= y < rect[3] else v for v, (x, y) in zip(vis, uv)]
         if inst is None and _covered(o["bbox"], rect):
             o.update(occlusion=1.0, visible_pixels=0)
-    o.update(keypoints_3d=jts.ravel().tolist() if synchronized else _r(jts.ravel(), 3),
-             keypoints_2d=uv.ravel().tolist() if synchronized else _r(uv.ravel(), 2),
+    o.update(keypoints_3d=jts.ravel().tolist(),
+             keypoints_2d=uv.ravel().tolist(),
              keypoints_vis=[int(v) for v in vis])
     fwd = np.cross(jts[J["l_shoulder"]] - jts[J["r_shoulder"]], jts[J["neck"]] - jts[J["spine"]])
     fwd /= max(float(np.linalg.norm(fwd)), 1e-9)
@@ -345,14 +344,14 @@ def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H, syn
     return o
 
 
-def _ball_record(fi, gt, meta, court, rlf, K, R, t, coeffs, W, H, synchronized, inst, inst_counts, inst_bboxes, rect):
+def _ball_record(fi, gt, meta, court, rlf, K, R, t, coeffs, W, H, inst, inst_counts, inst_bboxes, rect):
     bp = gt["ball_pos"][fi]
     pinball, bz = project(K, R, t, bp[None])
     buv = distort_pixels(K, pinball, coeffs)
     rpx = float(K[0, 0] * court.ball_radius / max(bz[0], 1e-6))
     r = rlf.get("ball", {})
     box, expected = _ball_outline(K, pinball[0], rpx, coeffs if bz[0] > 0 else None)
-    in_frame = bool(bz[0] > 0 and -rpx <= pinball[0, 0] < W + rpx and -rpx <= pinball[0, 1] < H + rpx and _overlap(box, [0, 0, W, H]))
+    in_frame = bool(bz[0] > 0 and _overlap(box, [0, 0, W, H]))
     if coeffs is not None:
         rpx = math.sqrt(expected / math.pi)
     bvis_px = int(inst_counts[INST_VALUES["ball"]]) if inst is not None else None
@@ -371,8 +370,8 @@ def _ball_record(fi, gt, meta, court, rlf, K, R, t, coeffs, W, H, synchronized, 
         blur_px = 0.0
     vc = 0 if not in_frame else (3 if vis_frac < 0.1 else (2 if vis_frac < 0.5 or blur_px > 2.5 * rpx or rpx < 2.0 else 1))
     ball = dict(
-        category="ball", track_id=100, xyz=_r(bp, 4), velocity=_r(gt["ball_vel"][fi], 3),
-        uv=buv[0].tolist() if synchronized else _r(buv[0], 2), radius_px=round(rpx, 2), depth_m=round(float(bz[0]), 3),
+        category="ball", track_id=100, xyz=bp.tolist(), velocity=_r(gt["ball_vel"][fi], 3),
+        uv=buv[0].tolist(), radius_px=round(rpx, 2), depth_m=round(float(bz[0]), 3),
         in_frame=in_frame, visible_fraction=round(vis_frac, 3),
         visibility=int(vc in (1, 2) and 0 <= buv[0, 0] < W and 0 <= buv[0, 1] < H), tracknet_vc=vc,
         blur_px=round(blur_px, 2), state=meta["ball_state"][fi], holder=int(gt["ball_holder"][fi]),
@@ -385,22 +384,17 @@ def _ball_record(fi, gt, meta, court, rlf, K, R, t, coeffs, W, H, synchronized, 
     return ball
 
 
-def _court_kp_uv(xyz, K, R, t, coeffs):
-    pin, z = project(K, R, t, xyz)
-    return pin, distort_pixels(K, pin, coeffs), z
-
-
 def _court_kp_set(xyz, K, R, t, coeffs, W, H, rect, samples):
     """Court landmark pixels + COCO visibility. `samples` = instance-mask values at the landmark pixels (or None).
 
     Floor landmarks (z = 0) are visible (2) only where the mask shows floor; anything else covering them (person,
     ball, hoop, unlabelled scenery) makes them occluded (1). Raised landmarks (rims, backboard corners) are
     occluded only by people and the ball."""
-    pin, uv, z = _court_kp_uv(xyz, K, R, t, coeffs)
+    uv, z = project(K, R, t, xyz, coeffs)
     vs = []
     for i in range(len(xyz)):
         x, y = uv[i]
-        if z[i] <= 0 or not (0 <= x < W and 0 <= y < H and 0 <= pin[i, 0] < W and 0 <= pin[i, 1] < H):
+        if z[i] <= 0 or not (0 <= x < W and 0 <= y < H):
             vs.append(0)
         elif rect and rect[0] <= x < rect[2] and rect[1] <= y < rect[3]:
             vs.append(1)
@@ -419,11 +413,15 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
                  mask_store: InstanceMaskStore | None = None, id_pass: bool = True):
     with open(os.path.join(clip_dir, "scene.json")) as source:
         meta = json.load(source)
-    with np.load(os.path.join(clip_dir, "gt.npz")) as archive:
-        gt = {k: archive[k] for k in ("joints", "pos", "vel", "yaw", "airborne", "ball_pos", "ball_vel", "ball_holder",
-              "possession", "dead", "cut", "cam_K", "cam_R", "cam_t", "cam_pos", "cam_f", "cam_sensor", "cam_shot")}
-        gt.update({k: archive[k] for k in ("foot_contact", "guarding_pid", "held_footwork",
-                                           "contest_targets", "pass_target", "dist_coeffs") if k in archive})
+    gt = read_world_view(clip_dir, meta, rendered=rendered)
+    overscanned = rendered and gt is not None and "dist_coeffs" in gt
+    if gt is None:
+        # Legacy and manually edited simulation-only clips may provide only gt.npz.
+        with np.load(os.path.join(clip_dir, "gt.npz")) as archive:
+            gt = {k: archive[k] for k in ("joints", "pos", "vel", "yaw", "airborne", "ball_pos", "ball_vel", "ball_holder",
+                  "possession", "dead", "cut", "cam_K", "cam_R", "cam_t", "cam_pos", "cam_f", "cam_sensor", "cam_shot")}
+            gt.update({k: archive[k] for k in ("foot_contact", "guarding_pid", "held_footwork",
+                                               "contest_targets", "pass_target", "dist_coeffs") if k in archive})
     rl_path = os.path.join(clip_dir, "render_labels.json")
     rl = json.loads(Path(rl_path).read_text()) if rendered and os.path.exists(rl_path) else None
     rl_frames = {int(f.get("frame", i)): f for i, f in enumerate(rl["frames"])} if rl is not None else {}
@@ -452,7 +450,7 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
 
     def _kp_pixels(fi):
         coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt and np.any(gt["dist_coeffs"][fi]) else None
-        return _court_kp_uv(kp_xyz, gt["cam_K"][fi], gt["cam_R"][fi], gt["cam_t"][fi], coeffs)[1]
+        return project(gt["cam_K"][fi], gt["cam_R"][fi], gt["cam_t"][fi], kp_xyz, coeffs)[0]
 
     if rl is not None and id_pass:
         os.makedirs(store.masks_dir, exist_ok=True)
@@ -472,12 +470,12 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt and np.any(gt["dist_coeffs"][fi]) else None
         rec = dict(
             frame=fi, image=f"frames/rgb_{fi + 1:04d}.jpg",
-            time=fi / meta["fps"] if synchronized else round(fi / meta["fps"], 4),
+            time=fi / meta["fps"],
             camera=dict(
                 dist_coeffs=coeffs.tolist() if coeffs is not None else [0.0] * 5,
-                K=K.ravel().tolist() if synchronized else _r(K.ravel(), 3),
-                R=R.ravel().tolist() if synchronized else _r(R.ravel(), 6),
-                t=t.tolist() if synchronized else _r(t, 4), position=_r(cam_pos, 3),
+                K=K.ravel().tolist(),
+                R=R.ravel().tolist(),
+                t=t.tolist(), position=cam_pos.tolist(),
                 f_mm=round(float(gt["cam_f"][fi]), 3), sensor_w_mm=float(gt["cam_sensor"][fi]),
                 H_floor_to_image=_r(floor_homography(K, R, t).ravel(), 6),
                 shot_id=int(gt["cam_shot"][fi]), kind=meta["camera_kind_per_frame"][fi],
@@ -504,12 +502,12 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         inst = True if inst_counts is not None else None  # record builders only need to know a mask exists
         rlfr = rl_frames.get(fi, {})
         rlf = rlfr.get("objects", {})
-        rec["objects"] = [_person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H, synchronized,
+        rec["objects"] = [_person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
                                          held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, fr_rect)
                           for k, pm in enumerate(people)]
         rec["ignore_regions"] = _ignore_regions(rlfr.get("sideline_people", []),
                                                 rec["objects"], K, R, t, coeffs, W, H, fr_rect)
-        rec["ball"] = _ball_record(fi, gt, meta, court, rlf, K, R, t, coeffs, W, H, synchronized, inst, inst_counts, inst_bboxes, fr_rect)
+        rec["ball"] = _ball_record(fi, gt, meta, court, rlf, K, R, t, coeffs, W, H, inst, inst_counts, inst_bboxes, fr_rect)
         rec["hoops"] = []
         for key in ("rim_L", "rim_R", "backboard_L", "backboard_R"):
             if (r := rlf.get(key)) and r.get("in_view"):
@@ -544,6 +542,10 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         instance_mask_values=dict(person="track_id + 1", **INST_VALUES),
         defense_scheme=meta.get("defense_scheme", "zone_23" if meta["defense"] == "zone" else meta["defense"]),
     )
+    if overscanned:
+        clip["lens_overscan"] = True
+    if "world_version" in meta:
+        clip["world_version"] = meta["world_version"]
     if synchronized:
         clip.update(clip_id=f"{Path(clip_dir).resolve().parent.parent.name}_{meta['camera']}",
                     synchronized_cameras=meta["clip_config"]["cameras"])

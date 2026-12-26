@@ -11,10 +11,11 @@ from pathlib import Path
 
 import numpy as np
 
-from .core.paths import relocate_paths
+from .core.paths import clip_root_dir, relocate_paths
+from .world import CAMERA_FIELDS, WORLD_FILE, WorldTimeline
 
 _CLIP_OUTPUTS = {
-    "scene.json", "gt.npz", "assets", "labels", "frames", "frames_id", "render_labels.json",
+    "scene.json", "gt.npz", WORLD_FILE, "assets", "labels", "frames", "frames_id", "render_labels.json",
     "scene.blend", "scene.blend1", "video.mp4", "overlay.mp4", "blender.log", "blender_rgb.log",
     "blender_cpu.log", "blender_build.log", "_overlay", "_meter.png",
     "_PREPARED.json", "_CPU_READY.json", "_RENDERED.json", "_DONE.json",
@@ -102,8 +103,11 @@ def slice_clip(src_dir: str | os.PathLike, out_dir: str | os.PathLike,
         raise ValueError(f"Frame slice [{first}, {last}] out of bounds for {n_total} frames")
     count, fps = last - first + 1, float(scene["fps"])
     with np.load(src / "gt.npz") as npz:
-        gt = {k: (npz[k][first:last + 1].copy() if npz[k].ndim >= 1 and len(npz[k]) == n_total else npz[k].copy())
-              for k in npz.files}
+        gt = {k: (v[first:last + 1].copy() if k != "track_ids" and v.ndim and len(v) == n_total else v)
+              for k, v in npz.items()}
+    if "timestamps" in gt:
+        gt["timestamps"] = np.arange(count) / fps
+    gt.pop("rig_positions", None)
     events = [dict(e, frame=int(e["frame"] - first), t=float(e["t"] - first / fps))
               for e in scene.get("events", []) if first <= e["frame"] <= last]
     if camera_hook is not None:
@@ -116,7 +120,16 @@ def slice_clip(src_dir: str | os.PathLike, out_dir: str | os.PathLike,
         if isinstance(scene.get(section), dict) and isinstance(scene[section].get("display_frames"), list):
             scene[section]["display_frames"] = scene[section]["display_frames"][first:last + 1]
     scene.update(n_frames=count, duration=count / fps, events=events)
+    if "world_version" in scene:
+        # A slice is a new prepared single view, including any camera hook changes.
+        scene["clip_config"].update(cameras=None, camera=scene["camera"], duration=count / fps)
+        track = {k: gt[k] for k in CAMERA_FIELDS if k in gt}
+        track["kind"] = scene["camera_kind_per_frame"]
+        timeline = WorldTimeline.prepare(scene, gt, {scene["camera"]: track})
+        scene["world_input_key"] = timeline.meta["input_key"]
+        timeline.save(dst / WORLD_FILE)
     (dst / "scene.json").write_text(json.dumps(scene))
+    src = clip_root_dir(src)
     if (src / "assets").is_dir():
         try:
             shutil.copytree(src / "assets", dst / "assets", copy_function=os.link)
@@ -133,20 +146,20 @@ def relabel_clip(clip_dir: str | os.PathLike, *, formats: list[str] | None = Non
     from .export.viz import overlay_video
     from .pipeline import ClipConfig, run_blender
 
-    root = Path(clip_dir)
+    root = clip_root_dir(clip_dir)
+    views = view_dirs(root)
     valid = set(ClipConfig.__dataclass_fields__)
-    for view in view_dirs(root):
-        saved = dict(json.loads((Path(view) / "scene.json").read_text()).get("clip_config") or {})
-        saved.pop("body_model", None)
-        cfg = ClipConfig(**{k: v for k, v in saved.items() if k in valid})
-        if blender_cmd is not None:
-            cfg.blender_cmd = blender_cmd
-        if formats is not None:
-            cfg.formats = list(formats)
-        if overlay is not None:
-            cfg.overlay = overlay
-        run_blender(cfg, view, stage="labels")
-        export_all(view, formats=cfg.formats, rendered=True)
+    saved = json.loads((Path(views[0]) / "scene.json").read_text()).get("clip_config") or {}
+    cfg = ClipConfig(**{k: v for k, v in saved.items() if k in valid})
+    if blender_cmd is not None:
+        cfg.blender_cmd = blender_cmd
+    if formats is not None:
+        cfg.formats = list(formats)
+    if overlay is not None:
+        cfg.overlay = overlay
+    run_blender(cfg, views[0], stage="labels", views=views)
+    for view in views:
+        export_all(view, formats=cfg.formats, rendered=True, id_pass=cfg.id_pass)
         if cfg.overlay:
             overlay_video(view)
     return root
@@ -161,12 +174,16 @@ class Clip:
         object.__setattr__(self, "path", Path(path))
 
     scene_path = property(lambda self: self.path / "scene.json")
+    world_path = property(lambda self: clip_root_dir(self.path) / WORLD_FILE)
     gt_path = property(lambda self: self.path / "gt.npz")
     video_path = property(lambda self: self.path / "video.mp4")
     overlay_path = property(lambda self: self.path / "overlay.mp4")
     is_multiview = property(lambda self: (self.path / "multiview.json").is_file())
     views = property(lambda self: [Clip(v) for v in view_dirs(self.path)])
     scene = property(lambda self: json.loads(self.scene_path.read_text()))
+
+    def load_world(self) -> WorldTimeline:
+        return WorldTimeline.load(self.world_path)
 
     def load_gt(self) -> dict[str, np.ndarray]:
         with np.load(self.gt_path) as z:

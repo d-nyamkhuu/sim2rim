@@ -988,8 +988,8 @@ def _round_lower_body(p, ball, own, height, radius, initial, segments, fps):
     return result
 
 
-def _encounter_shape(p):
-    """Sample the torso, head and limbs of the keyed skeleton."""
+def encounter_parts():
+    """Collision spheres along each segment, in units of actor height."""
     parts = [("pelvis", "neck", (.078, .076, .076, .077, .060)), ("head", "head", (.065,))]
     for s in ("l_", "r_"):
         parts.extend([(s+"shoulder", s+"elbow", (.034, .032, .03, .027)),
@@ -997,8 +997,13 @@ def _encounter_shape(p):
                       (s+"hip", s+"knee", (.05, .048, .044, .036)),
                       (s+"knee", s+"ankle", (.035, .033, .029, .025)),
                       (s+"heel", s+"toe", (.032, .035, .035, .028))])
+    return parts
+
+
+def _encounter_shape(p):
+    """Sample the torso, head and limbs of the keyed skeleton."""
     points, radii = [], []
-    for a, b, r in parts:
+    for a, b, r in encounter_parts():
         start, end = p[:, J[a]], p[:, J[b]]
         u = np.linspace(0., 1., len(r))[None, :, None]
         points.append(start[:, None] + u * (end - start)[:, None])

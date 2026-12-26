@@ -1,0 +1,82 @@
+"""Content keys for the prepared scene, rendered labels and optional training formats."""
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
+
+from .clip import view_dirs
+from .core.cache import file_digest, stage_key
+from .core.paths import PKG_DIR, clip_root_dir, current_assets_dir, resolve_path
+from .world import WORLD_FILE
+
+
+@lru_cache(maxsize=2048)
+def _digest(path, inode, size, mtime_ns, ctime_ns):
+    return file_digest(path)
+
+
+def _content(path):
+    stat = path.stat()
+    return _digest(path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _sources(*patterns):
+    pkg = Path(PKG_DIR)
+    return {str(p.relative_to(pkg)): _content(p) for pattern in patterns for p in pkg.glob(pattern)}
+
+
+def _assets(value):
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _assets(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _assets(item)
+    elif isinstance(value, str) and value.startswith(("@assets/", "assets/")):
+        yield value
+
+
+def clip_keys(clip_dir, fingerprint, formats):
+    """Keys are portable across clip moves. Missing legacy archives use the historical marker."""
+    root = clip_root_dir(clip_dir)
+    if not (root / WORLD_FILE).is_file():
+        return {}
+    views = [Path(v) for v in view_dirs(root)]
+    scenes = [json.loads((v / "scene.json").read_text()) for v in views]
+    for scene in scenes:
+        scene.pop("clip_config", None)  # content settings are in fingerprint, formats have their own key
+    scene = scenes[0]
+    keys = dict(scene.get("replay_metadata", {}).get("stage_keys", {}))
+    inputs = {}
+    for token in set(_assets(scene)):
+        path = Path(resolve_path(token, root, current_assets_dir()))
+        if path.is_file():
+            inputs[token] = _content(path)
+    keys["world"] = stage_key("world", {
+        "upstream": keys, "input": scene["world_input_key"], "assets": inputs,
+        "code": _sources("core/*.py", "sim/*.py", "assets/*.py", "pipeline.py", "world.py", "broadcast.py"),
+    })
+    keys["cameras"] = stage_key("cameras", {
+        "upstream": keys["world"], "views": [_content(v / "gt.npz") for v in views], "code": _sources("camera.py"),
+    })
+    keys["render"] = stage_key("render", {
+        "upstream": keys["cameras"], "config": fingerprint, "scenes": scenes, "world": _content(root / WORLD_FILE),
+        "code": _sources("render/*.py", "export/post.py"),
+    })
+    keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py")})
+    keys["export"] = stage_key("export", {
+        "upstream": keys["master"], "formats": sorted(formats), "code": _sources("export/formats.py", "export/narration.py"),
+    })
+    return keys
+
+
+def stage_matches(clip_dir, marker, stage):
+    """Treat missing or damaged inputs as misses. Legacy markers retain their previous behavior."""
+    if "stage_keys" not in marker:
+        return True
+    try:
+        current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"])
+        return current[stage] == marker["stage_keys"][stage]
+    except (OSError, KeyError, ValueError, TypeError):
+        return False

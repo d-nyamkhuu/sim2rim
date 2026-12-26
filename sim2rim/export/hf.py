@@ -22,6 +22,8 @@ import shutil
 import tarfile
 
 from ..clip import view_dirs
+from ..core.paths import clip_root_dir
+from ..world import WORLD_FILE
 
 _SINGLE_ANNOTATION_FILES = (
     "scene.json",
@@ -130,8 +132,17 @@ def _write_tar_shard(tar_path: Path, items: list[tuple[str, str]], file_iter, *,
     """Pack `(clip_id, vdir)` items into a `.tar` or `.tar.gz` shard atomically. Returns number of clips written."""
     entries: list[tuple[Path, str]] = []
     clips_seen: set[str] = set()
+    worlds: set[Path] = set()
     for cid, vdir in items:
         vp = Path(vdir)
+        if file_iter is _iter_annotation_files:
+            root = clip_root_dir(vp)
+            world = root / WORLD_FILE
+            if world.is_file() and world not in worlds:
+                # A shard is independently readable, including when a rig spans two shards.
+                group = cid if root == vp.resolve() else cid.removesuffix("_" + vp.name)
+                entries.append((world, f"{group}/{WORLD_FILE}"))
+                worlds.add(world)
         for src, rel in file_iter(vp):
             entries.append((src, f"{cid}/{rel}"))
             clips_seen.add(cid)
@@ -233,7 +244,7 @@ Generated with [`sim2rim`](https://github.com/d-nyamkhuu/sim2rim) ({total_clips}
 
 - `data/*.{table_format}` — Clip-level index (`clip_id`, `video`, `camera`, `environment`, `court`, `defense`, `events_json`, `play_by_play_json`, `annotation_shard`, `mask_shard`).
 - `videos/<split>/shard_XXXX/<clip_id>.mp4` — Sharded H.264 MP4 clips (bounded per directory for Hugging Face Hub limits).
-- `annotations/<split>/shard_XXXX.tar.gz` — Per-shard archive of `master.jsonl`, `clip.json`, `gt.npz`, `cameras.json`, COCO, YOLO labels, MOT, TrackNet, AVA, Events, and Play-by-Play.
+- `annotations/<split>/shard_XXXX.tar.gz` — Per-shard archive of `master.jsonl`, `clip.json`, `gt.npz`, `world.npz` (under the multiview group or single clip ID), `cameras.json`, COCO, YOLO labels, MOT, TrackNet, AVA, Events, and Play-by-Play.
 {"- `masks/<split>/shard_XXXX.tar` — Optional pixel-exact instance & court-line PNG masks (stored separately so non-segmentation users can skip downloading them)." if has_masks else "- Pixel mask shards were omitted (`--no-id-pass` or `--video-only`)."}
 
 ## Quick Load

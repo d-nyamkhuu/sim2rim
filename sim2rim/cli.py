@@ -24,7 +24,14 @@ from .sim.scenarios import SCENARIO_STARTS
 
 STARTS = ["halfcourt", "jump_ball", "inbound", "transition", "free_throw", *SCENARIO_STARTS, *PLAY_STARTS]
 _CAM_CHOICES = CAMERA_TYPES + ["director"]
+_REPLAY_STAGES = [
+    ("--motion-catalog", dict(metavar="PATH", help="match poses using the synthetic v3 catalog at 120 Hz")),
+    ("--solve-contacts", dict(action="store_true", help="refine body, ball and foot contacts at 120 Hz")),
+    ("--autonomous", dict(action="store_true", help="enable autonomous decisions at 120 Hz unless a plan or event is requested")),
+    ("--cache-dir", dict(metavar="PATH", help="reuse 120 Hz simulation, matching and contact stages across clips")),
+]
 _COMMON_ARGS = [
+    *_REPLAY_STAGES,
     ("--seed", dict(type=int, default=0)), ("--duration", dict(type=float, default=8.0)),
     ("--fps", dict(type=float, default=30.0)), ("--court", dict(choices=["nba", "wnba", "ncaa", "fiba"])),
     ("--fixed-clock", dict(action="store_true", help="simulate at 120 Hz independently of output FPS")),
@@ -97,7 +104,8 @@ def _cfg(a, **over):
         mpfb=not a.no_mpfb and a.cmd != "simulate", renderer=a.renderer, lens_distortion=a.lens_distortion,
         video_only=getattr(a, "video_only", False), id_pass=not a.no_id_pass,
         required_event=a.require_event, max_event_attempts=a.max_event_attempts,
-        fixed_clock=a.fixed_clock,
+        fixed_clock=a.fixed_clock, motion_catalog=a.motion_catalog, solve_contacts=a.solve_contacts,
+        autonomous=a.autonomous, cache_dir=a.cache_dir,
     )
     kw.update(over)
     return ClipConfig(**kw)
@@ -110,7 +118,8 @@ def _backend_opts(a) -> dict:
 # CLI dest -> ClipConfig field for flags that map onto a bulk recipe's base clip config.
 _BASE_FIELDS = {
     "duration": "duration", "fps": "fps", "court": "court", "start": "start", "outcomes": "outcomes",
-    "fixed_clock": "fixed_clock",
+    "fixed_clock": "fixed_clock", "motion_catalog": "motion_catalog", "solve_contacts": "solve_contacts",
+    "autonomous": "autonomous", "cache_dir": "cache_dir",
     "weights": "outcome_weights", "defense": "defense", "camera": "camera", "cameras": "cameras", "env": "environment",
     "require_event": "required_event", "max_event_attempts": "max_event_attempts", "renderer": "renderer",
     "quality": "quality", "width": "width", "height": "height", "samples": "samples", "motion_blur": "motion_blur",
@@ -134,8 +143,14 @@ def main(argv=None):
     replay = sub.add_parser("replay", help="record or reopen a 120 Hz possession in an offline 3D viewer", allow_abbrev=False)
     replay.add_argument("--out", required=True, help="output directory for index.html and new recordings")
     replay.add_argument("--load", help="reopen an existing replay.npz without simulating")
+    replay.add_argument("--compare", metavar="PATH", help="compare against a saved baseline replay.npz")
+    replay.add_argument("--pose-audit", metavar="DIR", help="pose audit results for the main replay")
+    replay.add_argument("--baseline-pose-audit", metavar="DIR", help="pose audit results for the baseline")
+    replay_flags = {"--seed", "--duration", "--start", "--court", "--outcomes", "--weights", "--defense",
+                    "--require-event", "--max-event-attempts"}
+    replay_flags.update(flag for flag, _ in _REPLAY_STAGES)
     for flag, kwargs in _COMMON_ARGS:
-        if flag in {"--seed", "--duration", "--start", "--court", "--outcomes", "--defense", "--require-event", "--max-event-attempts"}:
+        if flag in replay_flags:
             replay.add_argument(flag, **kwargs)
     subparsers = {}
     for name, hlp, extra in (
@@ -177,14 +192,14 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     a = ap.parse_args(argv)
 
-    if a.cmd in ("generate", "simulate", "dataset", "bulk"):
+    if a.cmd in ("generate", "simulate", "dataset", "bulk", "replay"):
         if a.weights:
             try:
                 if not isinstance(json.loads(a.weights), dict):
                     raise ValueError("not a JSON object")
             except ValueError as exc:
                 ap.error(f"--weights must be a JSON object of outcome weights: {exc}")
-        if a.cameras and (len(set(a.cameras)) != len(a.cameras) or any(v not in _CAM_CHOICES for v in a.cameras)):
+        if (views := getattr(a, "cameras", None)) and (len(set(views)) != len(views) or any(v not in _CAM_CHOICES for v in views)):
             ap.error("--cameras requires distinct supported camera names")
         if a.max_event_attempts < 1:
             ap.error("--max-event-attempts must be positive")
@@ -201,19 +216,28 @@ def main(argv=None):
         from .viewer import write_viewer
 
         out = Path(a.out)
-        if a.load and _explicit_dests(replay, argv) - {"out", "load"}:
+        display_options = {"out", "load", "compare", "pose_audit", "baseline_pose_audit"}
+        if a.load and _explicit_dests(replay, argv) - display_options:
             ap.error("--load takes a saved replay and cannot change simulation options")
         try:
             recording = Replay.load(a.load) if a.load else record(
                 duration=a.duration, seed=a.seed, start=a.start, court=a.court or "nba", defense=a.defense or "man",
-                outcomes=a.outcomes.split(",") if a.outcomes else None,
-                required_event=a.require_event, max_event_attempts=a.max_event_attempts)
+                outcomes=a.outcomes.split(",") if a.outcomes else None, weights=json.loads(a.weights) if a.weights else None,
+                required_event=a.require_event, max_event_attempts=a.max_event_attempts,
+                motion_catalog=a.motion_catalog, solve_contacts=a.solve_contacts,
+                autonomous=a.autonomous, cache_dir=a.cache_dir, keep_baseline=True)
+            baseline = Replay.load(a.compare) if a.compare else recording.baseline
+            if a.baseline_pose_audit and not baseline:
+                ap.error("--baseline-pose-audit requires a comparison replay")
+            out.mkdir(parents=True, exist_ok=True)
+            write_viewer(recording, out / "index.html", baseline=baseline, pose_audit=a.pose_audit,
+                         baseline_pose_audit=a.baseline_pose_audit)
+            if not a.load:
+                recording.save(out / "replay.npz")
+                if recording.baseline:
+                    recording.baseline.save(out / "baseline.npz")
         except (ValueError, OSError, KeyError) as exc:
             ap.error(str(exc))
-        out.mkdir(parents=True, exist_ok=True)
-        if not a.load:
-            recording.save(out / "replay.npz")
-        write_viewer(recording, out / "index.html")
         print(f"{len(recording.frames)} ticks at {recording.clock['tick_hz']} Hz. Open {(out / 'index.html').resolve()}")
         return 0
 

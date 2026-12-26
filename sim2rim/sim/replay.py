@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
+import os
+import tempfile
+import zipfile
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
+from ..core.cache import stage_key
 from ..core.court import CourtSpec
 from ..core.geom import wrap_angle
 from .runner import _run
 
 TICK_HZ = 120
 VERSION = 1
+_RUN_SIGNATURE = inspect.signature(_run)
 
 
 def sample_count(duration, fps):
@@ -70,6 +76,8 @@ class Replay:
     clock: dict
     selection: dict | None = None
     game: object | None = None
+    metadata: dict = field(default_factory=dict)
+    baseline: Replay | None = field(default=None, repr=False)  # optional in-memory comparison
 
     def sample(self, fps):
         n = sample_count(self.duration, fps)
@@ -99,6 +107,9 @@ class Replay:
         for event in events:
             event["frame"] = output_frame(event["tick"])
         result = {"frames": frames, "events": events, "fps": fps, "t0": self.t0, "court": self.court, "clock": self.clock.copy()}
+        if self.metadata:
+            result["replay_metadata"] = deepcopy(self.metadata)
+        result["people"] = deepcopy(self.people)
         if self.game is not None:
             result["game"] = self.game
         if self.selection:
@@ -121,6 +132,8 @@ class Replay:
             "events": self.events,
             "labels": labels,
         }
+        if self.metadata:
+            meta["metadata"] = self.metadata
         with Path(path).open("wb") as stream:
             np.savez_compressed(stream, metadata=json.dumps(meta, default=_json_value, allow_nan=False), **arrays)
 
@@ -142,15 +155,13 @@ class Replay:
             frame["score"] = tuple(frame["score"])
             frame["held_footwork"] = tuple(frame["held_footwork"])
         for event in meta["events"]:
-            if event["xy"] is not None:
+            if event.get("xy") is not None:
                 event["xy"] = tuple(event["xy"])
         meta["court"] = CourtSpec(**meta["court"])
         return cls(frames=frames, **meta)
 
 
-def record(duration=10.0, seed=0, **options):
-    """Use simulate's play options. All stepping, retries and pose cleanup run at 120 Hz."""
-    sample_count(duration, TICK_HZ)
+def _record_ticks(duration, seed, **options):
     result = _run(duration=duration, seed=seed, fps=TICK_HZ, procedural_only=True, **options)
     game = result["game"]
     frames = result["frames"]
@@ -184,4 +195,84 @@ def record(duration=10.0, seed=0, **options):
         }
         for p in game.people
     ]
-    return Replay(frames, result["events"], result["court"], people, game.start, duration, result["t0"], clock, selection, game)
+    metadata = {"defense_scheme": game.defense_scheme}
+    if options["autonomous"]:
+        metadata["strategy"] = game.strategy_report()
+    return Replay(frames, result["events"], result["court"], people, game.start, duration, result["t0"], clock,
+                  selection, game, metadata)
+
+
+def _simulation_key(duration, seed, options):
+    # Normalize omitted defaults so CLI recordings and pipeline jobs can share ticks.
+    args = _RUN_SIGNATURE.bind(duration=duration, seed=seed, fps=TICK_HZ, procedural_only=True, **options)
+    args.apply_defaults()
+    params = dict(args.arguments)
+    params.pop("progress", None)
+    here = Path(__file__).parent
+    sources = [p for p in here.glob("*.py") if p.stem not in ("matching", "constraints", "diagnostics", "scorecard")]
+    sources.extend(here.parent / "core" / f"{name}.py" for name in ("ball_surface", "court", "geom", "skeleton"))
+    return stage_key("simulation", {"inputs": params, "numpy": np.__version__}, sources=sources)
+
+
+def _stage(cache, stage, key, compute):
+    """Reuse portable v1 recordings. Concurrent writers publish complete files only."""
+    if cache:
+        path = Path(cache) / stage / f"{key}.npz"
+        if path.is_file():
+            try:
+                play = Replay.load(path)
+                if play.metadata["stage_keys"][stage] == key:
+                    return play
+            except (ValueError, KeyError, EOFError, zipfile.BadZipFile):
+                pass  # Recompute damaged entries without touching the original until publication.
+    play = compute()
+    play.metadata.setdefault("stage_keys", {})[stage] = key
+    if cache:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            entry = Path(tmp) / path.name
+            play.save(entry)
+            entry.replace(path)
+    return play
+
+
+def record(duration=10.0, seed=0, *, motion_catalog=None, solve_contacts=False, autonomous=False,
+           cache_dir=None, keep_baseline=False, **options):
+    """Select a 120 Hz possession, optionally match and solve it before sampling."""
+    sample_count(duration, TICK_HZ)
+    # Requested events and explicit outcome plans always retain directed play.
+    options["autonomous"] = bool(autonomous and not any(options.get(k) for k in ("required_event", "outcomes", "weights")))
+    cache = cache_dir or os.environ.get("SIM2RIM_CACHE_DIR")
+    if motion_catalog is not None:
+        from . import diagnostics, matching
+
+        digest = matching.catalog_digest(motion_catalog)
+    key = _simulation_key(duration, seed, options)
+    play = _stage(cache, "simulation", key, lambda: _record_ticks(duration, seed, **options))
+    baseline = None
+    if keep_baseline and (motion_catalog is not None or solve_contacts):
+        baseline = replace(play, frames=deepcopy(play.frames), metadata=deepcopy(play.metadata), game=None)
+    if motion_catalog is not None:
+        key = stage_key("matching", {"simulation": key, "catalog": digest}, sources=[matching.__file__, diagnostics.__file__])
+
+        def match():
+            play.metadata["matching"] = matching.apply_matching(
+                play.frames, play.events, play.people, motion_catalog, fps=TICK_HZ, radius=play.court.ball_radius)
+            return play
+
+        play = _stage(cache, "matching", key, match)
+    if solve_contacts:
+        import scipy
+
+        from . import constraints, diagnostics
+
+        key = stage_key("contacts", {"input": key, "scipy": scipy.__version__}, sources=[constraints.__file__, diagnostics.__file__])
+
+        def solve():
+            play.metadata["contacts"] = constraints.solve_contacts(
+                play.frames, play.events, play.people, play.court, fps=TICK_HZ)
+            return play
+
+        play = _stage(cache, "contacts", key, solve)
+    play.baseline = baseline
+    return play

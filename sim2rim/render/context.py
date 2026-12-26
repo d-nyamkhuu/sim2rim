@@ -10,6 +10,7 @@ import numpy as np
 
 from sim2rim.core.court import CourtSpec, get_court
 from sim2rim.core.paths import ROOT, clip_root_dir, resolve_scene_paths
+from sim2rim.world import read_world_view
 
 
 # Stages understood by `blender_main.run`; anything else would build the scene, render nothing and exit 0.
@@ -32,10 +33,11 @@ def smooth_within_shots(x, cuts, k: int = 9) -> np.ndarray:
     return out
 
 
-def _compute_cuts(gt) -> tuple[list[int], list[int], list[int]]:
+def _compute_cuts(gt, *, shared_world=False) -> tuple[list[int], list[int], list[int]]:
     game_cuts = sorted(set(np.flatnonzero(gt["cut"])) - {0})
     camera_cuts = sorted(set(np.flatnonzero(np.diff(np.asarray(gt["cam_shot"])) != 0) + 1) | set(game_cuts))
-    return game_cuts, camera_cuts, (game_cuts if "rig_positions" in gt else camera_cuts)
+    # A director cut affects only the camera, even for a single camera on the shared timeline.
+    return game_cuts, camera_cuts, (game_cuts if shared_world or "rig_positions" in gt else camera_cuts)
 
 
 @dataclass
@@ -72,9 +74,9 @@ class RenderContext:
         clip = views[0]
         with open(os.path.join(clip, "scene.json")) as fh:
             cfg = resolve_scene_paths(json.load(fh), clip)
-        gt = np.load(os.path.join(clip, "gt.npz"))
+        gt = read_world_view(clip, cfg) or np.load(os.path.join(clip, "gt.npz"))
         court = get_court(cfg["court"], cfg.get("hoop", {}).get("board_shape", "rect"))
-        gc, cc, cuts = _compute_cuts(gt)
+        gc, cc, cuts = _compute_cuts(gt, shared_world="world_version" in cfg)
         return cls(clip, cfg, gt, court, int(cfg["n_frames"]), gt["rig_positions"] if "rig_positions" in gt else gt["cam_pos"],
                    gc, cc, cuts, stage=stage, view_dirs=views, frame_start=frame_start, frame_end=frame_end,
                    load_blend=os.path.abspath(load_blend) if load_blend else None, root=root)
@@ -116,9 +118,9 @@ class RenderContext:
         self.clip_dir = os.path.abspath(view_dir)
         with open(os.path.join(self.clip_dir, "scene.json")) as fh:
             self.cfg = resolve_scene_paths(json.load(fh), self.clip_dir)
-        self.gt = np.load(os.path.join(self.clip_dir, "gt.npz"))
+        self.gt = read_world_view(self.clip_dir, self.cfg) or np.load(os.path.join(self.clip_dir, "gt.npz"))
         self.n_frames = int(self.cfg["n_frames"])
-        self.game_cuts, self.camera_cuts, self.cuts = _compute_cuts(self.gt)
+        self.game_cuts, self.camera_cuts, self.cuts = _compute_cuts(self.gt, shared_world="world_version" in self.cfg)
 
     def close(self) -> None:
         if hasattr(self.gt, "close"):

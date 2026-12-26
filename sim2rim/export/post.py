@@ -316,8 +316,12 @@ def postprocess_frames(clip_dir: str, force: bool = False) -> bool:
     distortion = cfg.get("clip_config", {}).get("lens_distortion", False)
     if distortion:
         from ..camera import warp_radial
-        with np.load(os.path.join(clip_dir, "gt.npz")) as gt:
+        from ..world import read_world_view
+        if (gt := read_world_view(clip_dir, cfg)) is not None:
             cameras, lenses = gt["cam_K"], gt["dist_coeffs"]
+        else:
+            with np.load(os.path.join(clip_dir, "gt.npz")) as gt:
+                cameras, lenses = gt["cam_K"], gt["dist_coeffs"]
     if not camera_look and not distortion:
         return False
     p = look_params(cfg.get("seed", 0), str(cfg.get("camera", "")))

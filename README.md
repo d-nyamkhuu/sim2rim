@@ -10,7 +10,7 @@
 [![Engine](https://img.shields.io/badge/engine-pure%20NumPy-013243?logo=numpy&logoColor=white)](sim2rim/sim/game.py)
 [![Formats](https://img.shields.io/badge/exports-COCO%20%7C%20YOLO%20%7C%20MOT%20%7C%20TrackNet%20%7C%20AVA%20%7C%20SoccerNet-6366F1)](docs/LABELS.md)
 
-[Video Showcase](#video-showcase) · [Key Features](#overview--key-capabilities) · [Architecture](#system-architecture) · [Annotations & Formats](#ground-truth-annotations--export-formats) · [Domain Randomization](#domain-randomization--procedural-worlds) · [Installation](#installation--setup) · [How-To Guide](#how-to-use-cli--python-api) · [Scenarios & Plays](#scenarios-plays--outcomes) · [Performance & Benchmarks](#rendering-performance--benchmarks) · [Testing & Docs](#testing-tools--documentation)
+[Video Showcase](#video-showcase) · [Replay Quickstart](#replay-a-contested-layup) · [Key Features](#overview--key-capabilities) · [Architecture](#system-architecture) · [Annotations & Formats](#ground-truth-annotations--export-formats) · [Domain Randomization](#domain-randomization--procedural-worlds) · [Installation](#installation--setup) · [How-To Guide](#how-to-use-cli--python-api) · [Scenarios & Plays](#scenarios-plays--outcomes) · [Performance & Benchmarks](#rendering-performance--benchmarks) · [Testing & Docs](#testing-tools--documentation)
 
 </div>
 
@@ -107,6 +107,7 @@ clip_000/
 ├── video.mp4                                # Final H.264 RGB clip (with camera chain & optional scorebug)
 ├── overlay.mp4                              # Visual QA video with boxes, IDs, 17-pt skeletons, court KPs & events
 ├── scene.json                               # Full sampled scene config, render settings, display timeline & events
+├── world.npz                                # Shared actor poses, ball, events and calibrated camera tracks
 ├── gt.npz                                   # Raw 3D NumPy arrays (joints, pos, vel, ball_pos, cam_K/R/t, cut)
 ├── frames/rgb_0001.jpg ...                  # Post-processed RGB frames (1-based filenames ↔ 0-based frame indices)
 ├── frames_id/id_0001.png ...                # Flat-color Workbench instance-ID pass
@@ -200,6 +201,25 @@ tools/mpfb/setup.sh
 ---
 
 ## How to Use (CLI & Python API)
+
+### Replay a contested layup
+
+After `uv sync --no-dev`, run these commands from the repository root. The first builds the [synthetic motion catalog](docs/MOTION_CATALOG.md) and can be skipped if you already have v3. The offline 3D viewer works without Blender.
+
+```bash
+uv run python -m tools.motion_catalog
+uv run sim2rim replay --out out/replays/solved \
+  --start horns_split --seed 1 --duration 6 --outcomes make_layup \
+  --require-event made:layup --max-event-attempts 1 \
+  --motion-catalog datasets/synthetic_motion_v3 --solve-contacts \
+  --cache-dir out/replay-cache
+```
+
+Open `out/replays/solved/index.html` to compare the procedural baseline with [matched motion](docs/MOTION_MATCHING.md) and [solved contacts](docs/CONTACTS.md). Scrub to tick **484** to inspect the shooting hand, then step through release at tick **498**. Both panels share the same ball trajectory and events. The checks use skeletal landmarks. The [replay guide](docs/FIXED_REPLAY.md) shows how to attach a Blender mesh audit and sample `replay.npz` at different frame rates.
+
+To let players choose when to pass, drive or shoot, try `uv run sim2rim replay --autonomous --seed 4 --duration 8 --out out/replays/autonomous`. [Autonomous play](docs/AUTONOMOUS.md) is experimental. Explicit outcomes, weights or required events select directed play.
+
+Use `--fixed-clock` with `simulate`, `generate`, `dataset` or `bulk` to run at 120 Hz independently of output FPS. Matching, solving, autonomy and `--cache-dir` each enable this clock. Existing commands keep their original timing by default.
 
 ### 1. Generate a Single Annotated Clip
 Simulate, render in Blender, post-process, export all label formats (`COCO`, `YOLO`, `MOT`, `TrackNet`, `Events`, `AVA`, `Masks`, `Crops`), and draw `overlay.mp4`:
@@ -521,7 +541,8 @@ uv run sim2rim verify out/smoke
 ### Documentation Index
 
 * **[docs/LABELS.md](docs/LABELS.md)** — Complete specification of `master.jsonl`, coordinate frames, occlusion/visibility definitions, and all downstream export schemas.
-* **[docs/detector-validation.md](docs/detector-validation.md)** — Pretrained CV detector benchmark (YOLO26x-Pose, Roboflow court-keypoint models, RF-DETR & YOLOX ball detectors) comparing `sim2rim` against real NBA footage.
+* **[World timeline](docs/WORLD_TIMELINE.md)** — How `world.npz` shares poses and track IDs across cameras, which labels depend on the view and how to reuse cached stages.
+* **[Detector validation](docs/detector-validation.md)** — Pretrained pose, court and ball benchmarks. The [player detection pilot](docs/detector-validation.md#7-transfer-to-held-out-broadcasts) compares synthetic, real and mixed training on 24 frames from three broadcasts. Low precision and the small sample limit conclusions about transfer.
 * **[docs/nba-references.md](docs/nba-references.md)** — Frame-by-frame biomechanical comparison against NBA broadcast footage (`stepback_three`, `running_bank`, `outlet_break`).
 * **[docs/COLAB.md](docs/COLAB.md)** — Rendering on Google Colab GPUs: setup script, EEVEE driver fix, workers per GPU, and where render time goes.
 * **[docs/ASSETS.md](docs/ASSETS.md)** — Provenance and full licensing table for every third-party tool, HDRI, MakeHuman pack, and CMU motion-capture clip.

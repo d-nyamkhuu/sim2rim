@@ -148,3 +148,61 @@ Re-rendered 4 frames per clip through the updated pipeline (`prepare_clip` → `
 - **Extreme wide-angle / full-court shots at 720p:** `tactical_wide` (`bh ≈ 37 px`) and full-court `tripod_static` (`bh ≈ 80 px`) fall below the single-frame `imgsz=1280` detection floor unless rendered at `1080p` (`R2_1080p` reached `100%` at `imgsz=1920`).
 - **Outdoor court keypoints:** Both `AnzeZ` and `PitchCalib` were trained solely on indoor NBA hardwood courts (`basketball-court-detection-2`) and do not generalize to outdoor asphalt courts with chain-link fences.
 - **Knee/ankle vertical convention (`-2.5% bh`):** Kept as-is (`ANKLE_H_FRAC = 0.039`, `knee_h = 0.285 H`) since pose OKS is already `0.94–0.96` and altering `Body` ratios would shift ground-contact physics.
+
+## 7. Transfer to held-out broadcasts
+
+This follow-up trains **player box detectors from scratch**. The three games in the [reference study](nba-references.md) provided 24 real frames and 187 approximate visible-player boxes. I marked the boxes from the video and checked overlays against nearby frames, including partially visible players. Referees, benches, spectators and graphics count as background. These single-reviewer annotations have no independent adjudication. The partial automated pose tracks from that study were excluded.
+
+Each fold reserves all eight annotated frames of one game for testing. Real-only and mixed training use the other two games. Synthetic-only training uses the same five simulator clips throughout. Every condition sees the same test images, once per image across folds. The simulator samples predate the rewrite and exclude recreations of the test plays. The games informed earlier simulator development, so the holdout applies to detector fitting.
+
+### Training and scoring
+
+[The CPU study](../tools/evaluation/transfer.py) uses the same HOG features and linear squared-hinge SVM in all conditions. Each real box gets eight jittered crops, each synthetic box one. Training also uses random horizontal flips and four background crops per positive. Mixed training gives each source half the loss weight. Images are evaluated at 640×360. A 32×64 window scans eight scales across the entire image, with no access to the test boxes. Nonmaximum suppression at IoU 0.35 keeps up to 100 detections per frame.
+
+A detection must overlap an unmatched player box at IoU ≥ 0.50. AP50 uses the area under the interpolated precision–recall curve, pooling ranked detections across held-out games. Score scales can vary by fold. Precision and recall below use SVM margin ≥ 0. The [machine-readable results](transfer_benchmark.json) include separate scores for each held-out game and source hashes.
+
+| Training | AP50 | Precision | Recall | True positives | False positives | Missed players |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Synthetic | 5.71% | 3.63% | 45.99% | 86 | 2282 | 101 |
+| Real | 4.00% | 3.73% | 47.59% | 89 | 2294 | 98 |
+| Mixed | 5.34% | 4.16% | 52.41% | 98 | 2260 | 89 |
+
+**Recall by slice** uses the same threshold. Height refers to the visible box scaled to 720p. Framing and play phase were visually labeled per frame. Apparent speed measures optical flow in box heights per second and includes camera movement. The code tracks nine central points into the next decoded frame and takes the median displacement of at least five consistent tracks.
+
+| Slice | Players | Synthetic | Real | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Height (px) <80 | 1 | 0.0% | 0.0% | 0.0% |
+| Height (px) 80–149 | 79 | 35.4% | 31.6% | 45.6% |
+| Height (px) 150–249 | 105 | 54.3% | 59.0% | 57.1% |
+| Height (px) ≥250 | 2 | 50.0% | 100.0% | 100.0% |
+| Framing wide | 140 | 47.9% | 48.6% | 55.0% |
+| Framing tight | 47 | 40.4% | 44.7% | 44.7% |
+| Phase halfcourt | 40 | 57.5% | 40.0% | 55.0% |
+| Phase shot | 48 | 29.2% | 37.5% | 39.6% |
+| Phase reset | 24 | 41.7% | 41.7% | 41.7% |
+| Phase transition | 75 | 52.0% | 60.0% | 62.7% |
+| Apparent speed <1 | 123 | 46.3% | 49.6% | 52.0% |
+| Apparent speed 1–2 | 47 | 44.7% | 44.7% | 55.3% |
+| Apparent speed ≥2 | 16 | 50.0% | 43.8% | 50.0% |
+| Apparent speed unknown | 1 | 0.0% | 0.0% | 0.0% |
+
+### Interpretation and priorities
+
+Mixed training recovered nine more players than real-only training. It also yielded 2,260 false positives across 24 frames. All three detectors lack adequate precision for use, and the AP50 ranking varies by game. This pilot cannot establish a general transfer gain or evaluate pose, court or ball accuracy. Only three broadcasts contributed data, with correlated frames, extremely sparse height extremes, and no independent validation games for threshold selection.
+
+Of the mixed model's false positives, 1,613 had less than 0.10 IoU with every annotated player. Reviewing the 48 highest-scoring errors revealed partial bodies, officials and curved court lines. Start with more independent games and sample hard negatives from these regions in training games only. Reserve separate validation games for threshold selection.
+
+For rendering, compare blur and contrast at 80–149 px, where mixed recall trails the 150–249 px group. Include tight views, where mixed recall was ten points lower than in wide views. For motion, compare identical shot and contest sequences with both pose paths. Shot recall was low in every condition. The fastest group contains just 16 boxes and gives little reason to change running speed. Camera framing, game, occlusion and play phase vary together here, so these comparisons remain hypotheses.
+
+### Compute and reproduction
+
+The five archived single-view clips contributed 750 usable frames at 30 fps, with 7,180 training boxes. Usable frames decode at the expected dimensions and contain a player at least 10×32 px on the study canvas. Explicit zero-pixel annotations are excluded. The archived RGB logs show 856.1 seconds across single-GPU A10, A10G and L40S jobs, including scene setup. Dividing by 25 usable seconds gives **34.244 RGB GPU hours per usable hour**. This excludes CPU preparation, label generation and postprocessing. Training used the CPU and incurred zero additional GPU hours. The isolated real frames represent 0.667 seconds at their native frame rates.
+
+Run from the repository root with the original local videos in `out/_dev/nba_reference/sources/` and the archived clips in `out/samples/`. Restore the authorized reference excerpts from the local study archive as `doncic.mp4`, `james.mp4` and `jokic.mp4`. The [source manifest](../tools/evaluation/nba_sources.json) identifies each broadcast and the exact excerpt hash. For a separately licensed copy with a different edit or encoding, verify frame alignment and update annotations and hashes in a separate manifest. The script runs locally without downloading or uploading video. Neither footage nor rendered training data is distributed here.
+
+```bash
+SIM2RIM_MOCAP=0 OPENBLAS_NUM_THREADS=1 .venv/bin/python tools/evaluation/transfer.py
+.venv/bin/python -m unittest tests.test_transfer
+```
+
+The run writes fitted weights, `detections.jsonl` and `report.json` under `out/transfer/`. The tests work without private recordings. To repeat on additional games, supply `--real`, `--sources` and `--labels` following the [source manifest](../tools/evaluation/nba_sources.json) and [player annotations](../tools/evaluation/nba_players.csv). Use one video per independent game named `<game>.mp4`, zero-based decoded frame indices, and pipe-separated visible boxes in left, top, right, bottom order on a 640×360 canvas. Keep all excerpts and replay angles of one game together. The study checks video hashes, distinct recordings and duplicate labeled images. For `--synthetic`, provide single-view clip directories with `scene.json`, `labels/master.jsonl` and referenced RGB images. Missing or unsupported render timing logs yield an unknown cost.

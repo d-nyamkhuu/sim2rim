@@ -1,0 +1,333 @@
+"""Frame metrics and action gates shared by the realism scorecard and offline replay inspector."""
+
+import numpy as np
+
+# metric columns per (frame, player); arm metrics per side are folded in as two rows (side flag)
+ARM = ("flex", "swivel", "elev", "flip", "hand_bend")
+BODY = ("trunk_pitch", "head_bend", "flight_tilt", "skate", "floor_pen", "pop", "stretch", "knee_back", "arm_in",
+        "ball_in", "arm_ball", "other_in", "hip_dip", "slip", "crossed", "takeoff", "contact_gap", "ball_jump")
+PALM = ("lat", "gap")
+ROM = ("rom_joint", "rom_pose")   # rom_check.py: worst joint excess (deg) and limb-pose distance ratio per (frame, player)
+ROM_JOINT_DEG, ROM_POSE_RATIO = 5.0, 1.0
+
+R_BALL = 0.12
+# palm latitude on the ball: (lo, hi) allowed p50 band and the max share of frames past +-35 deg
+# expected hand-on-ball grip per action. "under": the shooting / finishing hand may sit under the ball (set point,
+# finger roll, hook), only a palm on top is wrong. "top": picking the ball up, only under is wrong. "skip": dribbling.
+# Anything else is a two-hand hold or a push from behind: both extremes are wrong.
+GRIP = {**{a: "under" for a in ("jump_shot", "set_shot", "free_throw", "pump_fake", "hook_shot", "finger_roll",
+                                "reverse_layup", "layup", "floater", "tip_in", "pass_bounce")},
+        "pickup": "top", **{a: "skip" for a in ("dribble", "dribble_protect", "behind_back", "hesitation", "spin_move")}}
+# gates that do not apply to an action by design
+EXEMPT = {"charge_fall": {"trunk_back", "skate", "slip"}}
+
+GATES = {  # name: (metric, statistic, op, threshold, help)
+    "elbow_flips":    ("flip_rate", None, "<=", 0.0, "elbow turning >30 deg in one frame, per 1000 arm-frames"),
+    "flare_raised":   ("swivel_raised", 95, "<=", 62.0, "elbow out-angle with the hand above the shoulder (p95 deg)"),
+    "flare_mid":      ("swivel_mid", 95, "<=", 82.0, "elbow out-angle with the hand at chest height (p95 deg)"),
+    "hand_bend":      ("hand_bend", 99, "<=", 86.0, "hand vs forearm bend (p99 deg)"),
+    "trunk_back":     ("trunk_pitch", 1, ">=", -12.0, "trunk leaning back (p1 deg, - = back)"),
+    "head_bend":      ("head_bend", 99, "<=", 50.0, "head vs trunk bend (p99 deg)"),
+    "flight_tilt":    ("flight_tilt", 95, "<=", 18.0, "ankles-to-head tilt while airborne (p95 deg)"),
+    "skate":          ("skate", 90, "<=", 0.35, "planted-foot slide (p90 m/s)"),
+    "slip":           ("slip", None, "<=", 0.001, "share of planted frames slipping >5 cm"),
+    "hip_dip":        ("hip_dip", None, "<=", 0.001, "share of moving frames dipping >6 cm below both neighbours"),
+    "crossed":        ("crossed", None, "<=", 0.001, "share of grounded frames with reversed ankle order"),
+    "takeoff":        ("takeoff", 50, "<=", 30., "straighter knee at final ground contact (median degrees)"),
+    "contact_gap":    ("contact_gap", None, "<=", 0.01, "share of catches and releases missing the ball by >6 cm"),
+    "ball_jump":      ("ball_jump", None, "<=", 0., "share of post-score flight frames with unexplained >5 cm jumps"),
+    "floor_pen":      ("floor_pen", None, "<=", 0.002, "share of frames with a foot >2 cm under the floor"),
+    "pops":           ("pop", None, "<=", 0.002, "share of frames with a joint jumping >14 m/s vs the pelvis"),
+    "bone_stretch":   ("stretch", 99, "<=", 0.04, "limb length change vs the person's median (p99 ratio)"),
+    "knee_back":      ("knee_back", None, "<=", 0.01, "share of frames with the knee bent backwards"),
+    "arm_in_body":    ("arm_in", None, "<=", 0.01, "share of frames with an arm or hand >2 cm inside its own trunk"),
+    "ball_in_body":   ("ball_in", None, "<=", 0.02, "share of frames with the ball >2 cm inside the player's head, trunk or legs"),
+    "arm_in_ball":    ("arm_ball", None, "<=", 0.01, "share of frames with an upper arm / forearm / wrist >2 cm inside the ball"),
+    "limb_in_other":  ("other_in", None, "<=", 0.01, "share of frames with an arm or leg >2 cm inside another player's trunk / head"),
+    "palm_extreme":   ("palm_extreme", None, "<=", 0.15, "held frames with the palm >35 deg above/below the ball centre"),
+    "palm_gap":       ("gap", 50, "<=", 4.0, "palm to ball surface (p50 cm)"),
+    # range of motion vs real motion (rom_check.py; skipped when its gitignored Studio33 envelope is missing).
+    # Held-out Studio33 frames trip these at 1.7 % and 0.55 %: the caps are about twice that.
+    "rom_joint":      ("rom_joint_out", None, "<=", 0.035, ("share of frames with a joint angle >5 deg outside the real range "
+                       "for where that limb points (upper-arm rotation, elbow, hip rotation, knee, spine twist, neck turn)")),
+    "rom_pose":       ("rom_pose_out", None, "<=", 0.01, ("share of frames with an arm / leg / trunk / neck pose farther from "
+                       "any real pose than 99.9 % of held-out real frames are")),
+}
+
+def _unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+
+
+def _dot(a, b):
+    return np.einsum("...i,...i->...", a, b)
+
+
+def _ang(a, b):
+    return np.degrees(np.arccos(np.clip(_dot(_unit(a), _unit(b)), -1.0, 1.0)))
+
+
+def flight_error(start, end, v0, v1, fps):
+    """Horizontal displacement unexplained even by an impact anywhere in the frame."""
+    residual = (end - start)[:2] - v0[:2] / fps
+    change = (v1 - v0)[:2] / fps
+    fraction = np.clip((residual @ change) / max(change @ change, 1e-12), 0., 1.)
+    return np.linalg.norm(residual - fraction * change)
+
+
+def frame_metrics(frames, fps, heights=None, events=(), radius=R_BALL, *, peaks=None):
+    """Vectorised metrics. Returns (body [T,P,len(BODY)], arms [T,P,2,len(ARM)], palm [T,P,2,len(PALM)])."""
+    from sim2rim.core.skeleton import J
+    jt = np.stack([f["joints"] for f in frames]).astype(np.float64)              # [T,P,29,3]
+    T, P = jt.shape[:2]
+    g = lambda n: jt[:, :, J[n]]
+    yaw = np.stack([f["yaw"] for f in frames]).astype(np.float64)
+    air = np.stack([f["airborne"] for f in frames]).astype(bool)
+    fc = np.stack([f["foot_contact"] for f in frames]).astype(bool)              # [T,P,2]
+    cut = np.array([bool(f["cut"]) for f in frames])
+    ball = np.stack([f["ball_pos"] for f in frames]).astype(np.float64)
+    hold = np.array([f["ball_holder"] for f in frames])
+    newseg = cut.copy(); newseg[0] = True                                         # no differences across cuts
+
+    up = _unit(g("neck") - g("pelvis"))
+    left = g("l_shoulder") - g("r_shoulder"); left = _unit(left - up * _dot(left, up)[..., None])
+    fwd = np.cross(left, up)
+    heading = np.stack([np.cos(yaw), np.sin(yaw), np.zeros_like(yaw)], -1)
+
+    body = np.full((T, P, len(BODY)), np.nan)
+    body[..., 0] = np.degrees(np.arctan2(_dot(up, heading), up[..., 2]))          # + forward lean, - back
+    body[..., 1] = _ang(g("head_top") - g("neck"), up)
+    ank = (g("l_ankle") + g("r_ankle")) / 2
+    ax = g("head_top") - ank
+    tilt = np.degrees(np.arctan2(np.linalg.norm(ax[..., :2], axis=-1), ax[..., 2]))
+    body[..., 2] = np.where(air, tilt, np.nan)
+    from sim2rim.sim.diagnostics import planted_speed
+    sk = planted_speed(jt, fc, air, newseg, fps)
+    body[..., 3] = sk
+    # High-percentile speeds alone miss rare, single-frame failures.
+    body[..., BODY.index("slip")] = np.where(np.isfinite(sk), sk / fps > 0.05, np.nan)
+    span = g("l_ankle") - g("r_ankle")
+    width = span[..., 1] * heading[..., 0] - span[..., 0] * heading[..., 1]
+    body[..., BODY.index("crossed")] = np.where(air, np.nan, width < 0)
+    acts = np.stack([f["action"] for f in frames])
+    speed = np.linalg.norm(np.stack([f["vel"] for f in frames]), axis=-1)
+    moving = ~air & (speed > 1.) & np.isin(acts, ("idle", "ready", "defense", "deny"))
+    valid = moving[:-2] & moving[1:-1] & moving[2:] & ~newseg[1:-1, None] & ~newseg[2:, None]
+    z = g("pelvis")[..., 2]
+    dip = np.minimum(z[:-2], z[2:]) - z[1:-1]
+    body[1:-1, :, BODY.index("hip_dip")] = np.where(valid, dip > 0.06, np.nan)
+    takeoff = air[1:] & ~air[:-1] & ~newseg[1:, None] & np.isin(acts[1:], ("jump_shot", "dunk", "dunk_onehand"))
+    knees = np.minimum(*(_ang(g(s + "_knee") - g(s + "_hip"), g(s + "_ankle") - g(s + "_knee")) for s in "lr"))
+    body[1:, :, BODY.index("takeoff")] = np.where(takeoff, knees[:-1], np.nan)
+    from sim2rim.sim.game import Game
+    if peaks is not None:
+        # Retain continuous magnitudes behind boolean gates for worst-frame navigation.
+        peaks["contact_gap"] = np.full((T, P), np.nan)
+        peaks["ball_jump"] = np.full((T, P), np.nan)
+        peaks["flip_rate"] = np.full((T, P, 2), np.nan)
+        peaks["hip_dip"] = np.full((T, P), np.nan)
+        peaks["hip_dip"][1:-1] = np.where(valid, dip, np.nan)
+        peaks["slip"] = sk
+        peaks["crossed"] = np.where(air, np.nan, -width)
+    for e in events:
+        t, p = e["frame"], e["player"]
+        if p is None or not 0 <= t < T:
+            continue
+        if e["type"] in ("catch", "shot", "pass"):
+            window = (t,) if newseg[t] else (t - 1, t)
+            gap = min(np.linalg.norm(Game._hand_pads(jt[i, p]) - ball[i], axis=1).min() for i in window) - radius
+            body[t, p, BODY.index("contact_gap")] = gap > 0.06
+            if peaks is not None:
+                peaks["contact_gap"][t, p] = gap
+        elif e["type"] == "made":
+            for i in range(t + 1, min(t + 1 + round(0.7 * fps), T)):
+                if newseg[i] or frames[i]["ball_state"] != "flight":
+                    break
+                err = flight_error(ball[i-1], ball[i], frames[i-1]["ball_vel"], frames[i]["ball_vel"], fps)
+                body[i, p, BODY.index("ball_jump")] = err > 0.05
+                if peaks is not None:
+                    peaks["ball_jump"][i, p] = err
+    low = np.min(jt[:, :, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]], 2], -1)
+    body[..., 4] = (low < -0.02).astype(float)
+    loc = jt - jt[:, :, :1]
+    pop = np.zeros((T, P))
+    if T > 1:
+        v = np.linalg.norm(np.diff(loc, axis=0), axis=-1).max(-1) * fps
+        pop[1:] = np.where(newseg[1:, None], 0.0, v > 14.0)
+        if peaks is not None:
+            peaks["pop"] = np.vstack([np.full(P, np.nan), np.where(newseg[1:, None], np.nan, v)])
+    body[..., 5] = pop
+    limbs = [("l_shoulder", "l_elbow"), ("l_elbow", "l_wrist"), ("r_shoulder", "r_elbow"), ("r_elbow", "r_wrist"),
+             ("l_hip", "l_knee"), ("l_knee", "l_ankle"), ("r_hip", "r_knee"), ("r_knee", "r_ankle")]
+    L = np.stack([np.linalg.norm(g(b) - g(a), axis=-1) for a, b in limbs], -1)   # [T,P,8]
+    body[..., 6] = np.abs(L / np.median(L, 0, keepdims=True) - 1).max(-1)
+    kb = np.zeros((T, P))
+    if peaks is not None:
+        peaks["knee_back"] = np.zeros((T, P))
+    for s in "lr":
+        hip, kn, an = g(f"{s}_hip"), g(f"{s}_knee"), g(f"{s}_ankle")
+        line = an - hip
+        t = np.clip(_dot(kn - hip, line) / np.maximum(_dot(line, line), 1e-9), 0, 1)
+        off = kn - (hip + line * t[..., None])
+        flex = _ang(kn - hip, an - kn)
+        kb = np.maximum(kb, ((_dot(off, heading) < -0.03) & (flex > 10)).astype(float))
+        if peaks is not None:
+            peaks["knee_back"] = np.maximum(peaks["knee_back"], np.where(flex > 10, -_dot(off, heading), 0.))
+    body[..., 7] = kb
+    from sim2rim.sim.action_capture import _ARM_SAMPLES, _arm_points, torso_depth
+    Hs = np.asarray(heights if heights is not None else [1.95] * P, float)[None, :P]
+    rad = np.array([r for _, r in _ARM_SAMPLES] + [0.012, 0.012])
+    deep = np.zeros((T, P))
+    for s in "lr":
+        pts = np.concatenate([_arm_points(g(f"{s}_shoulder"), g(f"{s}_elbow"), g(f"{s}_wrist")),
+                              np.stack([g(f"{s}_wrist"), g(f"{s}_hand")], -2)], -2)
+        deep = np.maximum(deep, torso_depth(jt, pts, rad, np.broadcast_to(Hs, (T, P))).max(-1))
+    body[..., 8] = (deep > 0.02).astype(float)
+    from sim2rim.sim.action_capture import _LEG_SAMPLES, CALF_PROFILE, HEAD_R, THIGH_PROFILE, _capsule_depth, _leg_points
+    RB = float(frames[0].get("ball_radius", radius))
+    HH = np.broadcast_to(Hs, (T, P))
+    JJ, hh = jt.reshape(T * P, 29, 3), HH.reshape(-1)
+    bt = np.repeat(ball, P, axis=0)[:, None]
+    bin_ = torso_depth(JJ, bt, np.zeros(1), hh)[:, 0]
+    bin_ = np.maximum(bin_, RB + HEAD_R * hh - np.linalg.norm(bt[:, 0] - JJ[:, J["head"]], axis=1))
+    for s in "lr":
+        for a_, b_, prof in ((f"{s}_hip", f"{s}_knee", THIGH_PROFILE), (f"{s}_knee", f"{s}_ankle", CALF_PROFILE)):
+            bin_ = np.maximum(bin_, _capsule_depth(bt, np.array([RB]), JJ[:, J[a_]], JJ[:, J[b_]], (prof, hh))[:, 0])
+    body[..., 9] = (bin_.reshape(T, P) > 0.02).astype(float)
+    ab = np.full((T, P), -1.0)
+    for s in "lr":
+        pts = np.concatenate([_arm_points(g(f"{s}_shoulder"), g(f"{s}_elbow"), g(f"{s}_wrist")), g(f"{s}_wrist")[..., None, :]], -2)
+        r_ = np.concatenate([rad[:6], [0.016]])[None, None] * HH[..., None]
+        ab = np.maximum(ab, ((RB + r_) - np.linalg.norm(pts - ball[:, None, None], axis=-1)).max(-1))
+    body[..., 10] = (ab > 0.02).astype(float)
+    oth = np.full((T, P), -1.0)
+    lrad = np.array([r for _, r in _LEG_SAMPLES])
+    pel = g("pelvis")[..., :2]
+    for i in range(P):
+        limbs = np.concatenate([_arm_points(g(f"{s}_shoulder")[:, i], g(f"{s}_elbow")[:, i], g(f"{s}_wrist")[:, i]) for s in "lr"]
+                               + [_leg_points(g(f"{s}_hip")[:, i], g(f"{s}_knee")[:, i], g(f"{s}_ankle")[:, i]) for s in "lr"], -2)
+        lr_ = np.concatenate([rad[:6], rad[:6], lrad, lrad]) * Hs[0, i]
+        for k in range(P):
+            if k == i:
+                continue
+            near = np.linalg.norm(pel[:, i] - pel[:, k], axis=-1) < 1.6
+            if not near.any():
+                continue
+            t_ = np.flatnonzero(near)
+            d = torso_depth(jt[t_, k], limbs[t_], lr_ / Hs[0, k], Hs[0, k]).max(-1)
+            d = np.maximum(d, ((lr_[None] + HEAD_R * Hs[0, k]) - np.linalg.norm(limbs[t_] - jt[t_, k, None, J["head"]], axis=-1)).max(-1))
+            oth[t_, i] = np.maximum(oth[t_, i], d)
+    body[..., 11] = (oth > 0.02).astype(float)
+    if peaks is not None:
+        peaks.update(floor_pen=-low, arm_in=deep, ball_in=bin_.reshape(T, P), arm_ball=ab, other_in=oth)
+
+    arms = np.full((T, P, 2, len(ARM)), np.nan)
+    palm = np.full((T, P, 2, len(PALM)), np.nan)
+    Bc = np.stack([fwd, left, up], -2)                                              # [T,P,3,3] rows
+    for k, s in enumerate("lr"):
+        sh, el, wr, hd = g(f"{s}_shoulder"), g(f"{s}_elbow"), g(f"{s}_wrist"), g(f"{s}_hand")
+        ua, fa = el - sh, wr - el
+        arms[..., k, 0] = _ang(ua, fa)
+        axis = _unit(wr - sh)
+        e = _unit(ua - axis * _dot(ua, axis)[..., None])
+        out_dir = left if s == "l" else -left
+        sw = np.degrees(np.arcsin(np.clip(_dot(e, out_dir), -1, 1)))                # flare, as steady_elbows
+        straight = arms[..., k, 0] < 12                                             # swivel undefined
+        arms[..., k, 1] = np.where(straight, np.nan, sw)
+        arms[..., k, 2] = _dot(axis, up)
+        if T > 1:
+            ec = np.einsum("tpij,tpj->tpi", Bc, e)
+            prev = np.einsum("tpji,tpj->tpi", Bc[1:], ec[:-1])
+            prev = _unit(prev - axis[1:] * _dot(prev, axis[1:])[..., None])
+            fj = np.degrees(np.arccos(np.clip(_dot(prev, e[1:]), -1, 1)))
+            moved = np.linalg.norm(jt[1:, :, 0, :2] - jt[:-1, :, 0, :2], axis=-1) < 0.5
+            ok = ~newseg[1:, None] & moved & ~straight[1:] & ~straight[:-1]
+            arms[1:, :, k, 3] = np.where(ok, (fj > 30).astype(float), np.nan)
+            if peaks is not None:
+                peaks["flip_rate"][1:, :, k] = np.where(ok, fj, np.nan)
+        arms[..., k, 4] = _ang(fa, hd - wr)
+        pc = wr + (hd - wr) * 0.45
+        d = pc - ball[:, None]
+        dist = np.linalg.norm(d, axis=-1)
+        held = (hold[:, None] == np.arange(P)[None]) & (dist < 0.30)
+        palm[..., k, 0] = np.where(held, np.degrees(np.arcsin(np.clip(d[..., 2] / np.maximum(dist, 1e-9), -1, 1))), np.nan)
+        palm[..., k, 1] = np.where(held, (dist - R_BALL) * 100, np.nan)
+    return body, arms, palm
+
+
+def aggregate(results):
+    per = {}
+    for r in results:
+        if not r.get("ok"):
+            continue
+        acts, body, arms, palm = r["acts"], r["body"], r["arms"], r["palm"]
+        for a in np.unique(acts):
+            m = acts == a
+            d = per.setdefault(a, {"body": [], "arms": [], "palm": [], "rom": [], "runs": [], "n": 0})
+            d["body"].append(body[m]); d["arms"].append(arms[m].reshape(-1, len(ARM))); d["n"] += int(m.sum())
+            d["palm"].append(palm[m].reshape(-1, len(PALM)))
+            d["rom"].append(r["rom"][m] if "rom" in r else np.full((int(m.sum()), 2), np.nan))
+        for run in r.get("rom_runs", ()):
+            per.setdefault(run[0], {"body": [], "arms": [], "palm": [], "rom": [], "runs": [], "n": 0})["runs"].append(run)
+    total = sum(d["n"] for d in per.values())
+    out = {}
+    for a, d in per.items():
+        if not d["n"]:
+            continue
+        B, A, Pm = np.concatenate(d["body"]), np.concatenate(d["arms"]), np.concatenate(d["palm"])
+        col = lambda X, names, n: X[:, names.index(n)]
+        sw, el = col(A, ARM, "swivel"), col(A, ARM, "elev")
+        v = {"frames": d["n"], "share": d["n"] / total}
+        v["flip_rate"] = float(np.nansum(col(A, ARM, "flip")) / max(1, np.sum(~np.isnan(col(A, ARM, "flip")))) * 1000)
+        v["flips"] = int(np.nansum(col(A, ARM, "flip")))
+        series = {"swivel_raised": sw[el > 0.35], "swivel_mid": sw[(el > -0.45) & (el <= 0.35)], "swivel": sw,
+                  "flex": col(A, ARM, "flex"), "hand_bend": col(A, ARM, "hand_bend")}
+        for n in BODY:
+            series[n] = col(B, BODY, n)
+        lat, gap = col(Pm, PALM, "lat"), col(Pm, PALM, "gap")
+        series["lat"], series["gap"] = lat, gap
+        lat_ok = lat[~np.isnan(lat)]
+        v["held_hand_frames"] = int(lat_ok.size)
+        v["palm_extreme"] = float(np.mean(np.abs(lat_ok) > 35)) if lat_ok.size >= 20 else None
+        v["palm_bottom"] = float(np.mean(lat_ok < -35)) if lat_ok.size >= 20 else None
+        v["palm_top"] = float(np.mean(lat_ok > 35)) if lat_ok.size >= 20 else None
+        for n in ("floor_pen", "pop", "knee_back", "arm_in", "ball_in", "arm_ball", "other_in",
+                  "slip", "hip_dip", "crossed", "contact_gap", "ball_jump"):
+            x = series[n][~np.isnan(series[n])]
+            v[n] = float(x.mean()) if x.size else None
+        Rm = np.concatenate(d["rom"])
+        for k, (n, lim) in enumerate((("rom_joint", ROM_JOINT_DEG), ("rom_pose", ROM_POSE_RATIO))):
+            x = Rm[:, k][~np.isnan(Rm[:, k])]
+            v[f"{n}_out"] = float((x > lim).mean()) if x.size else None
+            series[n] = Rm[:, k]
+        worst = []
+        for kind in ("joint", "pose"):
+            worst += sorted((x for x in d["runs"] if x[1] == kind), key=lambda x: -x[2])[:3]
+        v["rom_worst"] = worst
+        for n, x in series.items():
+            x = x[~np.isnan(x)]
+            v[f"{n}_pct"] = {str(q): float(np.percentile(x, q)) for q in (1, 5, 50, 90, 95, 99)} if x.size >= 10 else None
+        out[a] = v
+    return out
+
+
+def check(a, v):
+    fails = {}
+    for name, (metric, pct, op, thr, _) in GATES.items():
+        if name in EXEMPT.get(a, ()):
+            continue
+        if metric.startswith("palm") or metric == "gap":
+            if GRIP.get(a) == "skip" or v.get("held_hand_frames", 0) < 20:
+                continue
+            if name == "palm_extreme" and GRIP.get(a) in ("under", "top"):
+                metric = "palm_top" if GRIP[a] == "under" else "palm_bottom"
+        if pct is None:
+            x = v.get(metric)
+        else:
+            p = v.get(f"{metric}_pct")
+            x = None if p is None else p[str(pct)]
+        if x is None:
+            continue
+        bad = x > thr if op == "<=" else x < thr
+        if bad:
+            fails[name] = round(float(x), 3)
+    return fails

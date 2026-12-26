@@ -1,0 +1,612 @@
+{
+  "seed": 17,
+  "opencv": "5.1.0",
+  "sources": {
+    "doncic": {
+      "url": "https://www.youtube.com/watch?v=Um7BqBdelcc",
+      "sha256": "734bcc0847d4f961b89ac6d8a5040603df7e63b9f62f4645de92f1223b54b3d6",
+      "fps": 29.97002997002997
+    },
+    "james": {
+      "url": "https://www.youtube.com/watch?v=Rfsj8zHNfls",
+      "sha256": "92d21f905ccd5fc3a94a6c8c82a1a5c66b170fdeacb87f808c16ee2b0c0a2f7b",
+      "fps": 29.97002997002997
+    },
+    "jokic": {
+      "url": "https://www.youtube.com/watch?v=7q6G6RG9IZY",
+      "sha256": "a931ed9b90772ecdfe07c1b10321c6ddfaf574659179cde502012c3e90545aaa",
+      "fps": 59.94005994005994
+    }
+  },
+  "labels_sha256": "cbae4450bb939e29da076980694a9ac14f88152513372cad5ca61205074c26a7",
+  "labeled_real_seconds": 0.6673333333333333,
+  "synthetic": [
+    {
+      "clip": "a_broadcast_arena",
+      "seed": 101,
+      "camera": "broadcast_main",
+      "frames": 240,
+      "usable_frames": 240,
+      "usable_seconds": 8.0,
+      "gpu": "NVIDIA A10G",
+      "gpu_seconds": 393.5,
+      "labels_sha256": "71bac529a7933d3c2ff1b916ab4276c540a2e9c057525851eec7480d9dd29539",
+      "rgb_sha256": "c5b46f69798fd1f860ff521f043088c99a0a31952de31597566b754b2994aa81"
+    },
+    {
+      "clip": "b_director_gym",
+      "seed": 202,
+      "camera": "director",
+      "frames": 240,
+      "usable_frames": 240,
+      "usable_seconds": 8.0,
+      "gpu": "NVIDIA A10",
+      "gpu_seconds": 243.2,
+      "labels_sha256": "6d60a2ccd2787bf2d60e80b3e64f2d6a0237d3ffdb8615462a8d449b9fca8229",
+      "rgb_sha256": "dba695f87058c27f85103ddcb65a90e278f970a4bb06c0f23213be7f47ea9b53"
+    },
+    {
+      "clip": "dataset_n3/clips/clip_000300",
+      "seed": 300,
+      "camera": "broadcast_main",
+      "frames": 90,
+      "usable_frames": 90,
+      "usable_seconds": 3.0,
+      "gpu": "NVIDIA L40S",
+      "gpu_seconds": 68.4,
+      "labels_sha256": "d2229d8d0f64cce7f479f442d974f6f97235e4ce93a8c6fcf8b13b13cdd818b0",
+      "rgb_sha256": "5f47d226f76c5ebbe5bcaca4cdc0acb05cd8b8828ebf3dec875b5ccc9c5c88dc"
+    },
+    {
+      "clip": "dataset_n3/clips/clip_000301",
+      "seed": 301,
+      "camera": "courtside_handheld",
+      "frames": 90,
+      "usable_frames": 90,
+      "usable_seconds": 3.0,
+      "gpu": "NVIDIA A10",
+      "gpu_seconds": 76.9,
+      "labels_sha256": "57ee706f6b23e3125f0114d19c8139c44fda4899c38bb5457baed00a91828b63",
+      "rgb_sha256": "4e34bc59b3bdf6129447f324d591892ecd02625467f087659e489c0d63273a4f"
+    },
+    {
+      "clip": "dataset_n3/clips/clip_000302",
+      "seed": 302,
+      "camera": "baseline_low",
+      "frames": 90,
+      "usable_frames": 90,
+      "usable_seconds": 3.0,
+      "gpu": "NVIDIA L40S",
+      "gpu_seconds": 74.1,
+      "labels_sha256": "3503bf7f1fff81b0234d413c57cfa7d85b78b204d2777b5e5324d81300b901a1",
+      "rgb_sha256": "c3379a83462bb9489964595565da4f6076f42b4f9d9954b48d62d58b103687a4"
+    }
+  ],
+  "usable_synthetic_seconds": 25.0,
+  "rgb_gpu_hours_per_usable_hour": 34.244,
+  "training_gpu_hours": 0,
+  "synthetic_training_windows": {
+    "positive": 7180,
+    "negative": 28720
+  },
+  "folds": {
+    "doncic": {
+      "real_train": [
+        "james",
+        "jokic"
+      ],
+      "test_frames": [
+        0,
+        60,
+        120,
+        180,
+        210,
+        240,
+        330,
+        360
+      ],
+      "real_training_windows": {
+        "positive": 864,
+        "negative": 3456
+      }
+    },
+    "james": {
+      "real_train": [
+        "doncic",
+        "jokic"
+      ],
+      "test_frames": [
+        30,
+        60,
+        90,
+        120,
+        150,
+        180,
+        210,
+        240
+      ],
+      "real_training_windows": {
+        "positive": 1024,
+        "negative": 4096
+      }
+    },
+    "jokic": {
+      "real_train": [
+        "doncic",
+        "james"
+      ],
+      "test_frames": [
+        0,
+        60,
+        90,
+        150,
+        180,
+        210,
+        240,
+        300
+      ],
+      "real_training_windows": {
+        "positive": 1104,
+        "negative": 4416
+      }
+    }
+  },
+  "results": {
+    "synthetic": {
+      "all": {
+        "frames": 24,
+        "players": 187,
+        "tp": 86,
+        "fp": 2282,
+        "fn": 101,
+        "precision": 0.036317567567567564,
+        "recall": 0.45989304812834225,
+        "ap50": 0.057135075775048526
+      },
+      "game": {
+        "doncic": {
+          "frames": 8,
+          "players": 79,
+          "tp": 36,
+          "fp": 764,
+          "fn": 43,
+          "precision": 0.045,
+          "recall": 0.45569620253164556,
+          "ap50": 0.0631412313361698
+        },
+        "james": {
+          "frames": 8,
+          "players": 59,
+          "tp": 27,
+          "fp": 772,
+          "fn": 32,
+          "precision": 0.03379224030037547,
+          "recall": 0.4576271186440678,
+          "ap50": 0.07263633663743765
+        },
+        "jokic": {
+          "frames": 8,
+          "players": 49,
+          "tp": 23,
+          "fp": 746,
+          "fn": 26,
+          "precision": 0.02990897269180754,
+          "recall": 0.46938775510204084,
+          "ap50": 0.04731444315857362
+        }
+      },
+      "camera": {
+        "wide": {
+          "frames": 17,
+          "players": 140,
+          "tp": 67,
+          "fp": 1601,
+          "fn": 73,
+          "precision": 0.04016786570743405,
+          "recall": 0.4785714285714286,
+          "ap50": 0.06981245094039226
+        },
+        "tight": {
+          "frames": 7,
+          "players": 47,
+          "tp": 19,
+          "fp": 681,
+          "fn": 28,
+          "precision": 0.027142857142857142,
+          "recall": 0.40425531914893614,
+          "ap50": 0.030155660155392908
+        }
+      },
+      "motion": {
+        "halfcourt": {
+          "frames": 4,
+          "players": 40,
+          "tp": 23,
+          "fp": 377,
+          "fn": 17,
+          "precision": 0.0575,
+          "recall": 0.575,
+          "ap50": 0.09654452093516976
+        },
+        "shot": {
+          "frames": 6,
+          "players": 48,
+          "tp": 14,
+          "fp": 586,
+          "fn": 34,
+          "precision": 0.023333333333333334,
+          "recall": 0.2916666666666667,
+          "ap50": 0.030052737798293223
+        },
+        "reset": {
+          "frames": 3,
+          "players": 24,
+          "tp": 10,
+          "fp": 290,
+          "fn": 14,
+          "precision": 0.03333333333333333,
+          "recall": 0.4166666666666667,
+          "ap50": 0.06538366301189114
+        },
+        "transition": {
+          "frames": 11,
+          "players": 75,
+          "tp": 39,
+          "fp": 1029,
+          "fn": 36,
+          "precision": 0.03651685393258427,
+          "recall": 0.52,
+          "ap50": 0.07690969617810382
+        }
+      },
+      "height_at_720p": {
+        "<80": {
+          "players": 1,
+          "tp": 0,
+          "recall": 0.0
+        },
+        "80-149": {
+          "players": 79,
+          "tp": 28,
+          "recall": 0.35443037974683544
+        },
+        "150-249": {
+          "players": 105,
+          "tp": 57,
+          "recall": 0.5428571428571428
+        },
+        ">=250": {
+          "players": 2,
+          "tp": 1,
+          "recall": 0.5
+        }
+      },
+      "apparent_heights_per_second": {
+        "<1": {
+          "players": 123,
+          "tp": 57,
+          "recall": 0.4634146341463415
+        },
+        "1-2": {
+          "players": 47,
+          "tp": 21,
+          "recall": 0.44680851063829785
+        },
+        ">=2": {
+          "players": 16,
+          "tp": 8,
+          "recall": 0.5
+        },
+        "unknown": {
+          "players": 1,
+          "tp": 0,
+          "recall": 0.0
+        }
+      }
+    },
+    "real": {
+      "all": {
+        "frames": 24,
+        "players": 187,
+        "tp": 89,
+        "fp": 2294,
+        "fn": 98,
+        "precision": 0.03734788082249266,
+        "recall": 0.47593582887700536,
+        "ap50": 0.04004216242372918
+      },
+      "game": {
+        "doncic": {
+          "frames": 8,
+          "players": 79,
+          "tp": 31,
+          "fp": 769,
+          "fn": 48,
+          "precision": 0.03875,
+          "recall": 0.3924050632911392,
+          "ap50": 0.04587696453455476
+        },
+        "james": {
+          "frames": 8,
+          "players": 59,
+          "tp": 30,
+          "fp": 767,
+          "fn": 29,
+          "precision": 0.037641154328732745,
+          "recall": 0.5084745762711864,
+          "ap50": 0.048979994414016674
+        },
+        "jokic": {
+          "frames": 8,
+          "players": 49,
+          "tp": 28,
+          "fp": 758,
+          "fn": 21,
+          "precision": 0.035623409669211195,
+          "recall": 0.5714285714285714,
+          "ap50": 0.05752458170393402
+        }
+      },
+      "camera": {
+        "wide": {
+          "frames": 17,
+          "players": 140,
+          "tp": 68,
+          "fp": 1615,
+          "fn": 72,
+          "precision": 0.04040404040404041,
+          "recall": 0.4857142857142857,
+          "ap50": 0.047089068438268156
+        },
+        "tight": {
+          "frames": 7,
+          "players": 47,
+          "tp": 21,
+          "fp": 679,
+          "fn": 26,
+          "precision": 0.03,
+          "recall": 0.44680851063829785,
+          "ap50": 0.023288460301995127
+        }
+      },
+      "motion": {
+        "halfcourt": {
+          "frames": 4,
+          "players": 40,
+          "tp": 16,
+          "fp": 384,
+          "fn": 24,
+          "precision": 0.04,
+          "recall": 0.4,
+          "ap50": 0.0451738076830429
+        },
+        "shot": {
+          "frames": 6,
+          "players": 48,
+          "tp": 18,
+          "fp": 582,
+          "fn": 30,
+          "precision": 0.03,
+          "recall": 0.375,
+          "ap50": 0.01617836674561086
+        },
+        "reset": {
+          "frames": 3,
+          "players": 24,
+          "tp": 10,
+          "fp": 290,
+          "fn": 14,
+          "precision": 0.03333333333333333,
+          "recall": 0.4166666666666667,
+          "ap50": 0.09553211378557495
+        },
+        "transition": {
+          "frames": 11,
+          "players": 75,
+          "tp": 45,
+          "fp": 1038,
+          "fn": 30,
+          "precision": 0.04155124653739612,
+          "recall": 0.6,
+          "ap50": 0.058905526723796425
+        }
+      },
+      "height_at_720p": {
+        "<80": {
+          "players": 1,
+          "tp": 0,
+          "recall": 0.0
+        },
+        "80-149": {
+          "players": 79,
+          "tp": 25,
+          "recall": 0.31645569620253167
+        },
+        "150-249": {
+          "players": 105,
+          "tp": 62,
+          "recall": 0.5904761904761905
+        },
+        ">=250": {
+          "players": 2,
+          "tp": 2,
+          "recall": 1.0
+        }
+      },
+      "apparent_heights_per_second": {
+        "<1": {
+          "players": 123,
+          "tp": 61,
+          "recall": 0.4959349593495935
+        },
+        "1-2": {
+          "players": 47,
+          "tp": 21,
+          "recall": 0.44680851063829785
+        },
+        ">=2": {
+          "players": 16,
+          "tp": 7,
+          "recall": 0.4375
+        },
+        "unknown": {
+          "players": 1,
+          "tp": 0,
+          "recall": 0.0
+        }
+      }
+    },
+    "mixed": {
+      "all": {
+        "frames": 24,
+        "players": 187,
+        "tp": 98,
+        "fp": 2260,
+        "fn": 89,
+        "precision": 0.041560644614079725,
+        "recall": 0.5240641711229946,
+        "ap50": 0.053352603066652696
+      },
+      "game": {
+        "doncic": {
+          "frames": 8,
+          "players": 79,
+          "tp": 36,
+          "fp": 764,
+          "fn": 43,
+          "precision": 0.045,
+          "recall": 0.45569620253164556,
+          "ap50": 0.0673851118521522
+        },
+        "james": {
+          "frames": 8,
+          "players": 59,
+          "tp": 35,
+          "fp": 749,
+          "fn": 24,
+          "precision": 0.044642857142857144,
+          "recall": 0.5932203389830508,
+          "ap50": 0.06670792642902709
+        },
+        "jokic": {
+          "frames": 8,
+          "players": 49,
+          "tp": 27,
+          "fp": 747,
+          "fn": 22,
+          "precision": 0.03488372093023256,
+          "recall": 0.5510204081632653,
+          "ap50": 0.05925757744979526
+        }
+      },
+      "camera": {
+        "wide": {
+          "frames": 17,
+          "players": 140,
+          "tp": 77,
+          "fp": 1581,
+          "fn": 63,
+          "precision": 0.046441495778045835,
+          "recall": 0.55,
+          "ap50": 0.06535457527706723
+        },
+        "tight": {
+          "frames": 7,
+          "players": 47,
+          "tp": 21,
+          "fp": 679,
+          "fn": 26,
+          "precision": 0.03,
+          "recall": 0.44680851063829785,
+          "ap50": 0.024068447902731875
+        }
+      },
+      "motion": {
+        "halfcourt": {
+          "frames": 4,
+          "players": 40,
+          "tp": 22,
+          "fp": 378,
+          "fn": 18,
+          "precision": 0.055,
+          "recall": 0.55,
+          "ap50": 0.08069438580010359
+        },
+        "shot": {
+          "frames": 6,
+          "players": 48,
+          "tp": 19,
+          "fp": 581,
+          "fn": 29,
+          "precision": 0.03166666666666667,
+          "recall": 0.3958333333333333,
+          "ap50": 0.027162330102994455
+        },
+        "reset": {
+          "frames": 3,
+          "players": 24,
+          "tp": 10,
+          "fp": 290,
+          "fn": 14,
+          "precision": 0.03333333333333333,
+          "recall": 0.4166666666666667,
+          "ap50": 0.1079219799022386
+        },
+        "transition": {
+          "frames": 11,
+          "players": 75,
+          "tp": 47,
+          "fp": 1011,
+          "fn": 28,
+          "precision": 0.0444234404536862,
+          "recall": 0.6266666666666667,
+          "ap50": 0.07454707341552222
+        }
+      },
+      "height_at_720p": {
+        "<80": {
+          "players": 1,
+          "tp": 0,
+          "recall": 0.0
+        },
+        "80-149": {
+          "players": 79,
+          "tp": 36,
+          "recall": 0.45569620253164556
+        },
+        "150-249": {
+          "players": 105,
+          "tp": 60,
+          "recall": 0.5714285714285714
+        },
+        ">=250": {
+          "players": 2,
+          "tp": 2,
+          "recall": 1.0
+        }
+      },
+      "apparent_heights_per_second": {
+        "<1": {
+          "players": 123,
+          "tp": 64,
+          "recall": 0.5203252032520326
+        },
+        "1-2": {
+          "players": 47,
+          "tp": 26,
+          "recall": 0.5531914893617021
+        },
+        ">=2": {
+          "players": 16,
+          "tp": 8,
+          "recall": 0.5
+        },
+        "unknown": {
+          "players": 1,
+          "tp": 0,
+          "recall": 0.0
+        }
+      }
+    }
+  }
+}

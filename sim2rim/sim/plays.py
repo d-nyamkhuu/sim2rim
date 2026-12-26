@@ -396,6 +396,44 @@ def press_break(g, handler):
     return wing if ok else None
 
 
+def autonomous_possession(g: Game, h: Person):
+    """Run live reads between basketball actions, leaving clock enforcement to _clocked."""
+    policy, off = g.strategy, h.team
+    rim = g.basket_xy(off)
+    g.event("possession_start", off, h.pid, xy=h.pos, plan=None, play_type="autonomous",
+            defense_scheme=g.defense_scheme, pnr_coverage=None)
+    g.last_pass = None
+    g.release_all(g.people)
+    policy.active = True
+    try:
+        while not g.dead_ball and g.holder() is h:
+            policy.space_floor(g, h)
+            # Let the ball handler face up and let teammates start their cuts.
+            if g.shot_clock > 3 and g.dist(h.pos, rim) < 10:
+                g.move(h, h.pos.copy(), 1.5, face=rim)
+                yield from g.wait(0.35 if g.last_pass else 0.7)
+            decision = policy.read(g, h)
+            if decision["action"] == "pass":
+                mate = g.people[decision["best_receiver"]]
+                ok = yield from set_pass(g, h, mate, "chest" if g.dist(h.pos, mate.pos) < 9 else "overhead")
+                g.release(h)
+                if not ok:
+                    return dead_from_state(g) if g.dead_ball else (yield from recover_or_dead(g, off))
+                h = mate
+            elif decision["action"] == "drive":
+                g.event("drive", off, h.pid, xy=h.pos)
+                yield from g.dribble_to(h, decision["target_xy"], 5.5, timeout=1.2)
+            else:
+                distance = decision["distance_m"]
+                kind = "layup" if distance < 2.5 else "floater" if distance < 4 else "jump_shot"
+                make = policy.rng.random() < decision["make_probability"]
+                return (yield from shoot_and_rebound(g, h, kind, make))
+        return dead_from_state(g)
+    finally:
+        policy.active = False
+        g.release_all()
+
+
 def possession(g: Game, plan=None, fast=False, play_type=None, coverage=None, reversal=False):
     rng, b, off = g.rng, g.ball, g.possession
     side, rim = g.side(off), g.c.rim_center(g.side(off))
@@ -407,6 +445,8 @@ def possession(g: Game, plan=None, fast=False, play_type=None, coverage=None, re
         return dict(kind="change", team=h.team, player=h.pid)
     if h.act.name == "pickup" and b.state == Ball.HELD:
         yield from g.wait_until(lambda: b.st.pos[2] >= 0.4 * h.body.height or not h.act_locked, ACTIONS["pickup"].duration)
+    if g.strategy is not None and plan is None and play_type is None:
+        return (yield from autonomous_possession(g, h))
     plan = plan or g.director.next_plan(fast_break=fast)
     if play_type is None and plan.vary_moves and not plan.fast_break and not g.director.directed_sequence:
         play_type = choose_set(g, plan.outcome)
@@ -680,7 +720,7 @@ def _finish_non_shot(g: Game, h: Person, out: str, rim):
 
 def finish(g: Game, h: Person, plan, kind, make, bank=False, fadeaway=False):
     rng, b, off, out = g.rng, g.ball, h.team, plan.outcome
-    side, rim, defense = g.side(off), g.c.rim_center(g.side(off)), g.team(1 - off)
+    side, rim = g.side(off), g.c.rim_center(g.side(off))
     if out in ("steal_dribble", "tov_travel", "tov_step_out", "tov_charge", "foul_reach"):
         return (yield from _finish_non_shot(g, h, out, rim))
 
@@ -728,6 +768,13 @@ def finish(g: Game, h: Person, plan, kind, make, bank=False, fadeaway=False):
             yield from g.dribble_move(h, str(h.anim.move_rng.choice(("behind_back", "hesitation", "spin_move"))))
         yield from g.wait_until(lambda: g.dist(h.pos, rim[:2]) < approach_d + (0.25 if kind in DUNKS else 1.4), 4.0)
 
+    return (yield from shoot_and_rebound(g, h, kind, make, plan, bank, fadeaway))
+
+
+def shoot_and_rebound(g: Game, h: Person, kind, make, plan=None, bank=False, fadeaway=False):
+    """Shared shot mechanics. Unscripted rebounds go to the first successful chaser."""
+    rng, b, off, out = g.rng, g.ball, h.team, plan.outcome if plan is not None else None
+    side, rim, defense = g.side(off), g.c.rim_center(g.side(off)), g.team(1 - off)
     blocker = fouler = None
     if out == "block":
         blocker = min([d for d in defense if d.role in ("C", "PF")] + [defender_of(g, h)], key=lambda d: np.linalg.norm(d.pos - h.pos))
@@ -768,6 +815,8 @@ def finish(g: Game, h: Person, plan, kind, make, bank=False, fadeaway=False):
     if fouler is not None:
         yield from g.wait(0.6)
         return dict(kind="dead", reason="shooting_foul", team=off, shooter=h.pid, n_ft=3 if pts == 3 else 2)
+    if plan is None:
+        return (yield from recover_or_dead(g, off, kind="rebound", other_kind="rebound_def"))
     rec = (yield from g.chase_loose_ball(kind="recovery")) if (b.shot_info or {}).get("blocked") else (
         yield from g.chase_loose_ball(prefer_team=off if plan.rebound_team == "off" or out == "putback" else 1 - off))
     if rec is None:

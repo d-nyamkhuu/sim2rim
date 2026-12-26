@@ -5,7 +5,7 @@ From the repository root, with dependencies installed in .venv, run
     blender -b --factory-startup --python-exit-code 1 -P tools/realism/audit_clip.py \
         -- gt.npz assets/humans/MODEL.npz --player 0 --output out/clip_review
 
-Accepts the simulator's numeric recording arrays and JSON events. The
+Accepts a replay.npz at native tick rate or a gt.npz with frame-indexed events. The
 isolated action library uses placeholder ball coordinates when unheld,
 so use --isolated for such input. Use an empty output directory.
 """
@@ -161,14 +161,26 @@ def main(argv):
     root = args.output
     if root.exists() and any(root.iterdir()):
         parser.error("Use an empty output directory")
-    with np.load(args.recording) as archive:
-        record = {k: archive[k] for k in ("ball_pos", "ball_holder", "joints", "height",
-                                          "action", "events", "cut", "fps")}
+    court = get_court(args.court)
+    replay_id = None
+    with np.load(args.recording, allow_pickle=False) as archive:
+        if "metadata" in archive and "fps" not in archive:
+            from sim2rim.replay_diagnostics import audit_inputs
+            from sim2rim.sim.replay import Replay
+
+            replay = Replay.load(args.recording)
+            record, replay_id = audit_inputs(replay)
+            court = replay.court
+        else:
+            record = {k: archive[k] for k in ("ball_pos", "ball_holder", "joints", "height",
+                                              "action", "events", "cut", "fps")}
     if not 0 <= args.player < len(record["height"]):
         parser.error("Invalid player index")
-    x = measure_player(record, args.model, args.player, get_court(args.court), args.isolated, cache=args.cache)
+    x = measure_player(record, args.model, args.player, court, args.isolated, cache=args.cache)
     track = dict(kind="movement" if args.isolated else "recording", name=args.recording.stem,
                  player=args.player, frames=len(x), labels=list(map(str, record["action"][:, args.player])))
+    if replay_id:
+        track["replay_id"] = replay_id
     (root / "measures").mkdir(parents=True)
     (root / "cases.json").write_text(json.dumps([track]))
     (root / "models.txt").write_text(args.model.stem + "\n")

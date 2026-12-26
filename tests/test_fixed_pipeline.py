@@ -1,10 +1,9 @@
 """The optional fixed clock reaches simulation and cannot reuse a legacy cache."""
 
-import hashlib
 import json
 import tempfile
 import unittest
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,14 +34,11 @@ class FixedClockPipelineTests(unittest.TestCase):
 
     def test_old_fingerprints_and_markers_still_work_for_legacy_clock(self):
         cfg = ClipConfig(seed=17, duration=3.0)
-        old = asdict(cfg)
-        for field in ("fixed_clock", "blender_cmd", "save_blend", "keep_frames", "prune_intermediates", "overlay",
-                      "formats", "max_event_attempts"):
-            old.pop(field)
-        historical_hash = hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()[:16]
+        # Fingerprints generated before the addition of optional pose stages.
+        historical_hash = "5cc229f4eb34e409"
         self.assertEqual(config_fingerprint(cfg), historical_hash)
         fixed = replace(cfg, fixed_clock=True)
-        self.assertNotEqual(config_fingerprint(fixed), historical_hash)
+        self.assertEqual(config_fingerprint(fixed), "26969b048c830fb9")
         legacy_marker = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps)
         self.assertTrue(_marker_matches_cfg(legacy_marker, cfg))
         self.assertFalse(_marker_matches_cfg(legacy_marker, fixed))

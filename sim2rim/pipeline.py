@@ -11,20 +11,24 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 from .assets import textures as tx
 from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
+from .clip_cache import clip_keys, stage_matches
 from .core.court import get_court
 from .core.geom import kelvin_rgb, srgb_to_linear as srgb2lin
 from .core.paths import ASSETS_DIR, PKG_DIR, ROOT, portabilize_scene
 from .core.rng import C, I, SeedStreams, U, sample_spec
 from .sim.events import preferred_start
 from .sim.runner import simulate
+from .world import WORLD_FILE, WORLD_VERSION, WorldTimeline
 
 QUALITY = {
     "preview": dict(width=640, height=360, samples=8, motion_blur=False, max_bounces=3),
@@ -220,6 +224,18 @@ class ClipConfig:
     lens_distortion: bool = False
     cameras: list[str] | None = None
     fixed_clock: bool = False
+    motion_catalog: str | None = None
+    solve_contacts: bool = False
+    autonomous: bool = False
+    cache_dir: str | None = None
+
+    def __post_init__(self):
+        if self.motion_catalog is not None:
+            self.motion_catalog = os.fspath(self.motion_catalog)
+        if self.cache_dir is not None:
+            self.cache_dir = os.fspath(self.cache_dir)
+        if self.motion_catalog is not None or self.solve_contacts or self.autonomous or self.cache_dir is not None:
+            self.fixed_clock = True
 
 
 def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
@@ -636,16 +652,21 @@ DONE_MARKER = "_DONE.json"
 # Fields that change *how* a clip is produced or stored but not its content; excluded from the resume fingerprint.
 # `max_event_attempts` only bounds the candidate search: a clip that matched its required event is identical either way.
 _FINGERPRINT_EXCLUDE = frozenset({"blender_cmd", "save_blend", "keep_frames", "prune_intermediates", "overlay",
-                                  "formats", "max_event_attempts"})
+                                  "formats", "max_event_attempts", "cache_dir"})
 
 
 def config_fingerprint(cfg: ClipConfig) -> str:
     """Stable hash of every ClipConfig field that affects a clip's rendered content or labels."""
     import hashlib
     d = {k: v for k, v in asdict(cfg).items() if k not in _FINGERPRINT_EXCLUDE}
-    # Preserve fingerprints for clips prepared before the optional fixed clock was added.
-    if not cfg.fixed_clock:
-        d.pop("fixed_clock")
+    # Preserve existing fingerprints when the optional stages are disabled.
+    for key in ("fixed_clock", "solve_contacts", "autonomous"):
+        if not d[key]:
+            d.pop(key)
+    catalog = d.pop("motion_catalog")
+    if catalog is not None:
+        from .sim.matching import catalog_digest
+        d["motion_catalog_sha256"] = catalog_digest(catalog)
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=_json_default).encode()).hexdigest()[:16]
 
 
@@ -695,6 +716,8 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
     payload = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps, render=cfg.render,
                    video_only=cfg.video_only, id_pass=cfg.id_pass, formats=list(cfg.formats),
                    fingerprint=config_fingerprint(cfg), finished_at=round(time.time(), 3))
+    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats):
+        payload["stage_keys"] = keys
     if extra:
         payload.update(extra)
     return _write_marker(clip_dir, marker_name, payload)
@@ -712,6 +735,8 @@ def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None) -> bool:
         return False
     if cfg is not None:
         if not _marker_matches_cfg(meta, cfg):
+            return False
+        if not stage_matches(clip_dir, meta, "export"):
             return False
         if not cfg.video_only and not set(cfg.formats) <= set(meta.get("formats") or ()):
             return False
@@ -737,19 +762,21 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
         raise ValueError(f"Unknown phase {phase!r}; expected one of {', '.join(PHASES)}")
     if phase in ("all", "finish"):
         return is_clip_done(clip_dir, cfg)
-    if is_clip_done(clip_dir, cfg):
+    # A finished clip has already passed the upstream phases even when
+    # additional output formats were requested after the raw passes were pruned.
+    if is_clip_done(clip_dir, replace(cfg, formats=[]) if cfg else None):
         return True
     views = view_dirs(clip_dir)
     if not views:
         return False
     if phase == "prepare":
         meta = _read_marker(clip_dir, PREPARED_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg):
+        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "cameras"):
             return False
         return all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views)
     if phase == "cpu-build":
         meta = _read_marker(clip_dir, CPU_READY_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg):
+        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render"):
             return False
         if not os.path.isfile(os.path.join(clip_dir, "scene.blend")):
             return False
@@ -757,7 +784,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None) -> b
         return video_only or all(os.path.isfile(os.path.join(v, "render_labels.json")) for v in views)
     if phase == "render":
         meta = _read_marker(clip_dir, RENDERED_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg):
+        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render"):
             return False
         video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
         want_id = (cfg.id_pass if cfg is not None else bool(meta.get("id_pass", True))) and not video_only
@@ -780,6 +807,32 @@ def _require_prepared(clip_dir: str, phase: str) -> list[str]:
     return views
 
 
+def _extend_exports(cfg: ClipConfig, out_dir, *, write: bool) -> bool:
+    """A format-only request reuses the finished master and keeps existing formats."""
+    old = _read_marker(out_dir, DONE_MARKER)
+    if cfg.video_only or not old or not old.get("stage_keys") or not _marker_matches_cfg(old, cfg):
+        return False
+    added = sorted(set(cfg.formats) - set(old["formats"]))
+    if set(cfg.formats) == set(old["formats"]) or not is_clip_done(out_dir):
+        return False
+    if not stage_matches(out_dir, old, "export"):
+        return False
+    views = view_dirs(out_dir)
+    saved = json.loads(Path(views[0], "scene.json").read_text())["clip_config"]
+    if any(saved.get(k) != getattr(cfg, k) for k in ("save_blend", "keep_frames", "overlay", "prune_intermediates")):
+        return False
+    if not write or not added:
+        return True
+    from .export.formats import export_from_master
+    combined = replace(cfg, formats=[*old["formats"], *added])
+    for folder in views:
+        export_from_master(folder, added, rendered=cfg.render, id_pass=cfg.id_pass)
+        mark_clip_done(folder, combined)
+    if len(views) > 1:
+        mark_clip_done(out_dir, combined)
+    return True
+
+
 def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | None = None, *, phase: str = "all"):
     """Generate one clip (or one decoupled phase: `prepare`, `cpu-build`, `render`, `finish`, or `all`).
 
@@ -790,6 +843,10 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
     t_start = time.time()
     env = dict(env or {})
     eff_env = {**os.environ, **env}
+
+    if _extend_exports(cfg, out_dir, write=phase in ("all", "finish")):
+        progress(f"[sim2rim] reused saved master records → {out_dir}")
+        return os.path.realpath(out_dir)
 
     if phase == "prepare":
         with staged_clip(out_dir) as clip_dir:
@@ -959,6 +1016,8 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
         if sr.random() < cfg.scenario_share:
             start = str(sr.choice(PHASE_STARTS))
     if cfg.start is None:
+        if cfg.autonomous and not (cfg.required_event or cfg.outcomes or cfg.outcome_weights):
+            start = "halfcourt"
         start = preferred_start(cfg.required_event, start)
     q = dict(QUALITY[cfg.quality])
     W, H, clip_dir = cfg.width or q["width"], cfg.height or q["height"], os.path.abspath(out_dir)
@@ -969,15 +1028,23 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
                    weights=cfg.outcome_weights, defense=cfg.defense, pace=cfg.pace,
                    board_shape=sample_board_shape(cfg.seed, env_type), environment=env_type,
                    required_event=cfg.required_event, max_event_attempts=cfg.max_event_attempts,
-                   **({"fixed_clock": True} if cfg.fixed_clock else {}))
+                   **(dict(fixed_clock=True, motion_catalog=cfg.motion_catalog, solve_contacts=cfg.solve_contacts,
+                           autonomous=cfg.autonomous, cache_dir=cfg.cache_dir) if cfg.fixed_clock else {}))
     if "selection" in res:
         progress(f"[sim2rim] matched {cfg.required_event} at frame {res['selection']['frame']} on attempt {res['selection']['attempts']}")
     os.makedirs(clip_dir, exist_ok=True)
-    g, frames, n = res["game"], res["frames"], len(res["frames"])
+    frames, n = res["frames"], len(res["frames"])
+    g = res.get("game")
+    if g is None:
+        # Scene assembly only needs immutable roster attributes from a cached replay.
+        people = [SimpleNamespace(**p, body=SimpleNamespace(height=p["height"], build=p["build"])) for p in res["people"]]
+        g = SimpleNamespace(c=res["court"], people=people, defense_scheme=res["replay_metadata"]["defense_scheme"])
     cam_kind = views[0] if views else cfg.camera or str(rng.choice(CAMERA_TYPES + ["broadcast_main"] * 4 + ["director"]))
     cut_frames = [i for i, f in enumerate(frames) if f["cut"]]
     track = lambda kind, cr: camera_arrays(CameraOperator(g.c, cr, kind=kind, width=W, height=H, fps=cfg.fps)
                                            .track(frames, cut_frames=cut_frames, events=res["events"]), W, H)
+    # A named camera gets the same draws alone, first or last in a rig.
+    camera_rng = deepcopy(rng)
     cam = track(cam_kind, rng)
     # Own stream: player looks, kits and venue must not change when a motion edit shifts the camera's draws.
     scene = randomize_scene(cfg, g, np.random.default_rng([int(cfg.seed), 994]), clip_dir, env_type)
@@ -1011,6 +1078,8 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
     )
     if "selection" in res:
         meta["selection"] = res["selection"]
+    if "replay_metadata" in res:
+        meta["replay_metadata"] = res["replay_metadata"]
     if "clock" in res:
         meta["clock"] = res["clock"]
         gt["timestamps"] = np.array([f["t"] for f in frames], dtype=float)
@@ -1028,14 +1097,21 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
         meta["buzzer_remaining"], gt["buzzer_remaining"] = remaining, np.array(remaining, dtype=float)
 
     multiview, entries = bool(views and len(views) > 1), []
-    cam_streams = {cam_kind: cam}
-    for index, kind in enumerate(views[1:], 1):
-        cam_streams[kind] = track(kind, np.random.default_rng([cfg.seed, 1801, index]))
-    if multiview:
-        gt.update(timestamps=np.arange(n, dtype=float) / cfg.fps,
-                  track_ids=np.array([p.pid for p in g.people], np.int32),
-                  rig_positions=np.concatenate([s["pos"] for s in cam_streams.values()]))
-    for kind, cdata in cam_streams.items():
+    cameras = {}
+    for kind in [cam_kind, *views[1:]]:
+        cdata = cam if kind == cam_kind else track(kind, deepcopy(camera_rng))
+        cameras[kind] = dict(kind=cdata["kind"], cam_K=cdata["K"].astype(np.float64), cam_R=cdata["R"],
+                             cam_t=cdata["t"], cam_pos=cdata["pos"], cam_R_blender=cdata["R_blender"],
+                             cam_f=cdata["f_mm"].astype(np.float32), cam_sensor=cdata["sensor_w"], cam_shot=cdata["shot_id"])
+        if cfg.lens_distortion:
+            from .camera import sample_distortion
+            cameras[kind]["dist_coeffs"] = sample_distortion(cdata, cfg.seed)
+    meta["world_version"] = WORLD_VERSION
+    portable = portabilize_scene(meta, clip_dir)
+    world = WorldTimeline.prepare(portable, gt, cameras)
+    portable["world_input_key"] = world.meta["input_key"]
+    world.save(Path(clip_dir) / WORLD_FILE)
+    for kind, cdata in cameras.items():
         folder = Path(clip_dir)
         if multiview:
             folder = folder / "views" / kind
@@ -1047,18 +1123,12 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
             if cfg.render:
                 entry["video"] = f"{rel}/video.mp4"
             entries.append(entry)
-        gt.update(cam_K=cdata["K"].astype(np.float64), cam_R=cdata["R"], cam_t=cdata["t"], cam_pos=cdata["pos"],
-                  cam_R_blender=cdata["R_blender"], cam_f=cdata["f_mm"].astype(np.float32),
-                  cam_sensor=cdata["sensor_w"], cam_shot=cdata["shot_id"])
-        if cfg.lens_distortion:
-            from .camera import sample_distortion
-            gt["dist_coeffs"] = sample_distortion(cdata, cfg.seed)
-        np.savez_compressed(folder / "gt.npz", **gt)
-        scene_out = portabilize_scene(dict(meta, camera=kind, camera_kind_per_frame=cdata["kind"]), clip_dir)
+        np.savez_compressed(folder / "gt.npz", **world.view(kind))
+        scene_out = dict(portable, camera=kind, camera_kind_per_frame=cdata["kind"])
         with (folder / "scene.json").open("w") as f:
             json.dump(scene_out, f, default=_json_default)
     if multiview:
-        (Path(clip_dir) / "multiview.json").write_text(json.dumps(dict(fps=cfg.fps, n_frames=n, views=entries), indent=2))
+        (Path(clip_dir) / "multiview.json").write_text(json.dumps(dict(fps=cfg.fps, n_frames=n, world=WORLD_FILE, views=entries), indent=2))
     progress(f"[sim2rim] sim+scene ready in {time.time() - t_start:.1f}s ({n} frames, camera={cam_kind}, env={scene['env']['type']})")
     return clip_dir
 

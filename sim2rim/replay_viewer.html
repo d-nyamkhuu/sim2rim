@@ -61,7 +61,7 @@
         gap: 18px;
         margin: 22px 20px 0;
         height: calc(100dvh - 134px);
-        min-height: 480px;
+        min-height: 550px;
       }
       .viewer,
       aside {
@@ -72,12 +72,13 @@
       }
       .viewer {
         display: grid;
-        grid-template-rows: 58px minmax(0, 1fr) auto;
+        grid-template-rows: auto minmax(0, 1fr) auto;
       }
       .toolbar {
         display: flex;
         align-items: center;
         gap: 9px;
+        flex-wrap: wrap;
         padding: 10px 17px;
         border-bottom: 1px solid var(--border);
         background: var(--bg);
@@ -130,6 +131,42 @@
       }
       canvas:active {
         cursor: grabbing;
+      }
+      .track {
+        position: absolute;
+        top: 12px;
+        left: 14px;
+        text-align: left;
+        font-size: 12px;
+        font-weight: 650;
+        padding: 4px 9px;
+        max-width: calc(50% - 24px);
+      }
+      .track small {
+        display: block;
+        font-weight: 400;
+        font-size: 11px;
+      }
+      #baseline {
+        left: calc(50% + 14px);
+      }
+      .comparing .legend {
+        inset: auto 12px 12px auto;
+      }
+      .comparing .stage::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 0;
+        bottom: 0;
+        border-left: 1px solid #adb9c9;
+        pointer-events: none;
+      }
+      .legend,
+      #scene-note {
+        background: rgba(245, 248, 252, 0.92);
+        padding: 3px 7px;
+        border-radius: 3px;
       }
       .legend {
         position: absolute;
@@ -222,12 +259,13 @@
       .event-tabs {
         display: flex;
         gap: 6px;
+        flex-wrap: wrap;
         padding: 0 8px 12px;
       }
       .event-tabs button {
         font-size: 12px;
         min-height: 29px;
-        padding: 3px 9px;
+        padding: 3px 6px;
       }
       #events {
         overflow: auto;
@@ -255,6 +293,16 @@
         background: var(--selected);
         font-weight: 650;
         color: #10356a;
+      }
+      #events:empty::before {
+        display: block;
+        padding: 10px;
+        color: var(--muted);
+        font-size: 13px;
+        content: attr(data-empty);
+      }
+      .event span {
+        overflow-wrap: anywhere;
       }
       .event small {
         display: block;
@@ -389,7 +437,7 @@
           font-size: 17px;
         }
         .event {
-          grid-template-columns: 50px 1fr;
+          grid-template-columns: 50px minmax(0, 1fr);
           font-size: 11px;
         }
         footer {
@@ -408,22 +456,114 @@
           font-size: 10px;
         }
       }
+      @media (max-width: 1050px) {
+        .comparing .legend {
+          gap: 7px;
+          font-size: 10px;
+        }
+        .comparing #scene-note {
+          font-size: 10px;
+        }
+      }
+      @media (max-width: 560px) {
+        .comparing .viewer {
+          height: 77dvh;
+          min-height: 570px;
+        }
+        .comparing .stage::after {
+          left: 0;
+          right: 0;
+          top: 50%;
+          bottom: auto;
+          border-top: 1px solid #adb9c9;
+          border-left: 0;
+        }
+        #baseline {
+          top: calc(50% + 7px);
+          left: 8px;
+        }
+        .track {
+          top: 7px;
+          left: 8px;
+          font-size: 11px;
+          padding: 3px 6px;
+        }
+        .track small {
+          display: none;
+        }
+        .comparing #scene-note {
+          display: none;
+        }
+        .comparing .legend {
+          bottom: 4px;
+        }
+        aside {
+          display: flex;
+          height: auto;
+        }
+        .event-panel {
+          flex: none;
+          height: 240px;
+        }
+        .details {
+          border-left: 0;
+          border-top: 1px solid var(--border);
+        }
+        .toolbar button {
+          padding: 5px 7px;
+        }
+        .transport {
+          gap: 6px;
+        }
+      }
+      @media (max-width: 375px) {
+        .subtitle {
+          padding-left: 8px;
+          font-size: 12px;
+        }
+        .brand {
+          font-size: 20px;
+        }
+        header {
+          gap: 8px;
+        }
+        .toolbar {
+          gap: 4px;
+        }
+        .toolbar button {
+          font-size: 11px;
+          padding: 4px;
+        }
+        #time {
+          order: 2;
+          margin: auto;
+        }
+      }
     </style>
   </head>
   <body>
-    <header><span class="brand">SIM2RIM</span><span class="subtitle">Replay inspector</span><span id="rate"></span></header>
+    <header>
+      <span class="brand">SIM2RIM</span><span class="subtitle">Replay inspector</span><span id="rate"></span>
+    </header>
     <main>
       <section class="viewer" aria-label="3D replay viewer">
         <div class="toolbar">
           <h1 id="title">Simulation replay</h1>
-          <button id="court" aria-pressed="false">Court</button><button id="follow" aria-pressed="false">Follow ball</button
-          ><button id="reset">Reset view</button>
+          <button id="court" aria-pressed="false">Court</button
+          ><button id="follow" aria-pressed="false">Follow ball</button
+          ><button id="volumes" aria-pressed="false" title="Show collision spheres and deepest overlaps">
+            Volumes
+          </button>
+          <button id="reset">Reset view</button>
         </div>
         <div class="stage">
           <canvas id="scene" aria-label="Orbitable 3D skeleton replay" tabindex="0"></canvas>
+          <button id="current" class="track" hidden aria-pressed="true" title="Inspect this replay"></button>
+          <button id="baseline" class="track" hidden aria-pressed="false" title="Inspect the baseline"></button>
           <div class="legend">
             <span><i style="background: #0758b5"></i>Team 0</span><span><i style="background: #a64210"></i>Team 1</span
             ><span><i style="background: #1f9d79"></i>Foot contact</span>
+            <span id="overlap-key" style="display: none"><i style="background: #be245f"></i>Overlap</span>
           </div>
           <div id="scene-note"></div>
         </div>
@@ -445,12 +585,14 @@
       </section>
       <aside>
         <section class="event-panel">
-          <h2>Timeline</h2>
+          <h2 id="timeline">Timeline</h2>
           <div class="event-tabs">
             <button id="show-events" aria-pressed="true">Events</button
             ><button id="show-checks" aria-pressed="false">Checks</button>
+            <button id="show-scorecard" aria-pressed="false">Scorecard</button>
+            <button id="show-audit" aria-pressed="false" hidden>Pose audit</button>
           </div>
-          <div id="events" aria-label="Jump to an event"></div>
+          <div id="events" aria-label="Jump to a tick"></div>
         </section>
         <section class="details">
           <h2>Frame details</h2>
@@ -482,6 +624,7 @@
         const $ = (id) => document.getElementById(id),
           canvas = $("scene"),
           ctx = canvas.getContext("2d");
+        const tracks = data.baseline ? [data, data.baseline] : [data];
         const frames = data.frames || [],
           hz = data.fps || 120,
           names = data.joints || [],
@@ -496,16 +639,18 @@
           W = c.width || 15.24,
           rimX = L / 2 - (c.basket_from_baseline || 1.6),
           rimZ = c.rim_height || 3.048;
-        const events = (data.events || []).map((e) => ({
-          ...e,
-          _index: Math.max(0, Math.min(frames.length - 1, Math.round(e.tick ?? e.t * hz))),
-        }));
+        const tabs = { events: "events", checks: "issues", scorecard: "scorecard", audit: "audit" };
+        let selected = data,
+          tab = "events",
+          selectedActor = null;
+        const stacked = window.matchMedia("(max-width: 560px)");
+        const defaultZoom = () => (data.baseline ? (stacked.matches ? 3.2 : 3.7) : 2.05);
         let index = 0,
           playing = false,
           speed = 1,
           angle = 0.78,
           elevation = 0.36,
-          zoom = 2.05,
+          zoom = defaultZoom(),
           center = [0, 0, 0.8],
           focus = [0, 0, 0.8],
           follow = true,
@@ -523,15 +668,10 @@
             String(s ?? "—")
               .replace(/_/g, " ")
               .replace(/^./, (ch) => ch.toUpperCase());
-        const eventTime = (e) => e.t ?? e._index / hz;
-        let showChecks = false,
-          activeButton = -1;
-        const issues = (data.issues || []).map((e) => ({
-          ...e,
-          _index: Math.max(0, Math.min(frames.length - 1, Math.round(e.tick ?? e.t * hz))),
-        }));
-        const shot = events.find((e) => e.type === "shot");
-        if (shot) index = shot._index;
+        const eventTime = (e) => e.t ?? e.tick / hz;
+        let activeButton = -1;
+        const shot = data.events.find((e) => e.type === "shot");
+        if (shot) index = shot.tick;
         const opening = frames[index];
         if (opening?.ball_pos)
           focus = [Math.sign(opening.ball_pos[0] || 1) * Math.min(rimX - 1.8, Math.abs(opening.ball_pos[0])), 0, 0.9];
@@ -557,89 +697,130 @@
         $("follow").setAttribute("aria-pressed", "true");
         $("title").textContent = data.title || pretty(data.start || "Simulation replay");
         $("rate").textContent = `${hz} Hz`;
-        $("seed").textContent = data.seed ?? "—";
         $("scrub").max = Math.max(0, frames.length - 1);
-        $("status").textContent =
-          `${frames.length.toLocaleString()} ticks · ${(frames.length / hz).toFixed(2)} s · ${people.length} actors`;
         let eventButtons = [];
+        const items = () => selected[tabs[tab]] || [];
+        function selectTrack(track) {
+          selected = track;
+          $("seed").textContent = track.seed;
+          $("status").textContent =
+            `${frames.length.toLocaleString()} ticks · ${(frames.length / hz).toFixed(2)} s · ${track.people.length} actors`;
+          $("show-audit").hidden = !track.audit;
+          if (tab === "audit" && !track.audit) tab = "events";
+          if (data.baseline) {
+            $("current").setAttribute("aria-pressed", String(track === data));
+            $("baseline").setAttribute("aria-pressed", String(track !== data));
+            $("timeline").textContent = track === data ? "Timeline · Replay" : "Timeline · Baseline";
+          }
+          renderEvents();
+          draw();
+        }
+        if (data.baseline) {
+          document.body.classList.add("comparing");
+          tracks.forEach((track, i) => {
+            const button = $(i ? "baseline" : "current");
+            button.hidden = false;
+            const mode = track.matched
+              ? track.solved
+                ? "Matched + solved"
+                : "Matched"
+              : track.solved
+                ? "Solved"
+                : "Procedural";
+            button.textContent = (i ? "Baseline" : "Replay") + " · " + mode;
+            const note = document.createElement("small");
+            note.textContent = `${pretty(track.start)} · Seed ${track.seed}`;
+            button.append(note);
+            button.addEventListener("click", () => selectTrack(track));
+          });
+        }
         function renderEvents() {
-          const items = showChecks ? issues : events;
-          $("events").replaceChildren();
-          eventButtons = items.map((e, i) => {
+          for (const key in tabs) $("show-" + key).setAttribute("aria-pressed", String(tab === key));
+          const panel = $("events");
+          panel.replaceChildren();
+          panel.dataset.empty = {
+            events: "No recorded events",
+            checks: "No checks recorded",
+            scorecard: "No failed scorecard gates",
+            audit: "No flagged pose rules",
+          }[tab];
+          eventButtons = items().map((e, i) => {
             const button = document.createElement("button");
             button.className = "event";
             button.dataset.index = String(i);
+            button.dataset.tick = e.tick;
             const time = document.createElement("time");
             time.textContent = `${format(eventTime(e))} s`;
             const label = document.createElement("span");
             label.textContent = e.label || pretty(e.type);
-            const actor = people.find((p) => p.pid === e.player);
+            const actor = selected.people.find((p) => p.pid === e.player);
             const kind =
-              showChecks && actor
+              tab !== "events" && actor
                 ? actor.kind === "referee"
                   ? "Referee"
                   : "Team " + actor.team + " · #" + actor.number
                 : e.attrs?.kind;
+            const side = { l: "Left", r: "Right" }[e.side];
             if (kind) {
               const note = document.createElement("small");
-              note.textContent = pretty(kind);
+              note.textContent = [pretty(kind), e.action && pretty(e.action), side].filter(Boolean).join(" · ");
               label.append(note);
+            }
+            if (e.description) {
+              button.title = e.description;
+              const description = document.createElement("small");
+              description.textContent = pretty(e.model ? e.description.split(" · ")[0] : e.description);
+              label.append(description);
             }
             button.append(time, label);
             button.addEventListener("click", () => {
               pause();
-              if (showChecks && e.type === "foot_slide") {
-                const player = frames[e._index].joints[e.player];
-                focus = [...player[J.pelvis]];
+              selectedActor = null;
+              if (tab !== "events" && actor && !["hand_overlap", "hand_gap"].includes(e.type)) {
+                selectedActor = e.player;
+                focus = [...selected.frames[e.tick].joints[selected.people.indexOf(actor)][J.pelvis]];
                 fullCourt = false;
                 follow = false;
-                zoom = 2.05;
+                zoom = defaultZoom();
                 $("court").setAttribute("aria-pressed", "false");
                 $("follow").setAttribute("aria-pressed", "false");
+                if (e.type === "body_overlap") showVolumes(true);
               } else if (!follow && !fullCourt) {
                 follow = true;
                 $("follow").setAttribute("aria-pressed", "true");
               }
-              seek(e._index);
+              seek(e.tick, i);
             });
-            $("events").append(button);
+            panel.append(button);
             return button;
           });
-          if (!items.length) $("events").textContent = showChecks ? "No checks recorded" : "No recorded events";
           activeButton = -1;
           update();
         }
-        $("show-events").addEventListener("click", () => {
-          showChecks = false;
-          $("show-events").setAttribute("aria-pressed", "true");
-          $("show-checks").setAttribute("aria-pressed", "false");
-          renderEvents();
-        });
-        $("show-checks").addEventListener("click", () => {
-          showChecks = true;
-          $("show-events").setAttribute("aria-pressed", "false");
-          $("show-checks").setAttribute("aria-pressed", "true");
-          renderEvents();
-        });
+        for (const key in tabs)
+          $("show-" + key).addEventListener("click", () => {
+            tab = key;
+            renderEvents();
+          });
         function pause() {
           playing = false;
           $("play").textContent = "▶";
           $("play").setAttribute("aria-label", "Play");
         }
-        function seek(n) {
+        function seek(n, clicked) {
           index = Math.max(0, Math.min(frames.length - 1, Math.round(n)));
           accumulator = 0;
-          update();
+          update(clicked);
           draw();
         }
-        function update() {
-          const f = frames[index];
+        function update(clicked) {
+          const f = selected.frames[index];
           if (!f) return;
           $("scrub").value = index;
           $("time").textContent = `${format(index / hz)} / ${format((frames.length - 1) / hz)} s`;
           $("tick").textContent = String(index);
           $("ball-state").textContent = pretty(f.ball_state);
-          const holder = people.find((p) => p.pid === f.ball_holder);
+          const holder = selected.people.find((p) => p.pid === f.ball_holder);
           $("holder").textContent = holder ? `Team ${holder.team} · #${holder.number ?? holder.pid}` : "Free ball";
           $("score").textContent = (f.score || []).join(" — ") || "—";
           $("shot-clock").textContent = f.shot_clock == null ? "—" : `${Math.max(0, f.shot_clock).toFixed(1)} s`;
@@ -648,20 +829,26 @@
             : `Tick ${index} · ${String(c.name || "court").toUpperCase()} · metres`;
           let active = -1,
             activeTick = -Infinity;
-          (showChecks ? issues : events).forEach((e, i) => {
-            if (e._index <= index && e._index >= activeTick) {
+          items().forEach((e, i) => {
+            if ((tab === "events" ? e.tick <= index : e.tick === index) && e.tick >= activeTick) {
               active = i;
-              activeTick = e._index;
+              activeTick = e.tick;
             }
           });
+          if (clicked != null) active = clicked;
           eventButtons.forEach((button, i) => {
             button.classList.toggle("active", i === active);
             button.setAttribute("aria-current", i === active ? "true" : "false");
           });
           if (active !== activeButton && active >= 0) {
-            eventButtons[active]?.scrollIntoView({ block: "nearest" });
-            activeButton = active;
+            const button = eventButtons[active],
+              panel = $("events");
+            const { top, bottom } = button.getBoundingClientRect();
+            const bounds = panel.getBoundingClientRect();
+            if (top < bounds.top) panel.scrollTop += top - bounds.top;
+            else if (bottom > bounds.bottom) panel.scrollTop += bottom - bounds.bottom;
           }
+          activeButton = active;
         }
         function projection(p) {
           const x = p[0] - center[0],
@@ -847,7 +1034,32 @@
             ctx.stroke();
           }
         }
-        function actor(joints, person, contact) {
+        let volumes = false;
+        function showVolumes(value) {
+          volumes = value;
+          $("volumes").setAttribute("aria-pressed", String(value));
+          $("overlap-key").style.display = value ? "flex" : "none";
+          draw();
+        }
+        $("volumes").addEventListener("click", () => showVolumes(!volumes));
+        // Use the solver's height-scaled sphere chains, including its exact sample order.
+        function collisionShape(joints, person, size, color, overlaps, hits) {
+          let sample = 0;
+          for (const [a, b, radii] of data.volumes) {
+            const start = joints[J[a]],
+              end = joints[J[b]];
+            radii.forEach((radius, i) => {
+              const u = i / Math.max(1, radii.length - 1);
+              const center = start.map((x, k) => x + (end[k] - x) * u);
+              const hit = overlaps?.some(([actor, index]) => actor === person.pid && index === sample);
+              const scale = person.height * size * radius;
+              if (hit) hits.push([center, scale]);
+              else dot(center, scale, color + "26", color + "66");
+              sample++;
+            });
+          }
+        }
+        function actor(joints, person, contact, overlaps, hits) {
           const size = Math.min(width / 20, height / 12) * zoom;
           const color = person?.kind === "referee" ? "#738195" : person?.team === 1 ? "#a64210" : "#0758b5";
           const pelvis = joints[J.pelvis ?? 0];
@@ -857,6 +1069,19 @@
           ctx.beginPath();
           ctx.ellipse(ground[0], ground[1], 0.24 * size * ground[2], 0.075 * size * ground[2], 0, 0, Math.PI * 2);
           ctx.fill();
+          if (volumes) collisionShape(joints, person, size, color, overlaps, hits);
+          if (person.pid === selectedActor) {
+            circle(pelvis[0], pelvis[1], 0.01, 0.48, "#465467", 1.8);
+            const [x, y] = projection(joints[J.pelvis]);
+            ctx.font = "bold 12px sans-serif";
+            const text = "#" + (person.number ?? person.pid);
+            const labelX = x + size * 0.34 + 10;
+            ctx.fillStyle = "#ffffffeb";
+            ctx.fillRect(labelX - 14, y - 9, 28, 18);
+            ctx.fillStyle = color;
+            ctx.textAlign = "center";
+            ctx.fillText(text, labelX, y + 4);
+          }
           for (const [a, b] of edges) {
             if (a == null || b == null || !joints[a] || !joints[b]) continue;
             path([joints[a], joints[b]], color, Math.max(1.5, 0.051 * size));
@@ -875,16 +1100,21 @@
           }
         }
         function draw() {
-          if (!frames.length) {
-            ctx.clearRect(0, 0, width, height);
-            ctx.font = "16px sans-serif";
-            ctx.fillStyle = "#657083";
-            ctx.fillText("No replay frames", 25, 60);
-            return;
-          }
-          const f = frames[index];
+          const f = selected.frames[index];
           center = fullCourt ? [0, 0, 0] : follow && f.ball_pos ? [f.ball_pos[0], f.ball_pos[1], 1.55] : [...focus];
-          ctx.clearRect(0, 0, width, height);
+          tracks.forEach((track, i) => {
+            ctx.save();
+            ctx.translate(stacked.matches ? 0 : i * width, stacked.matches ? i * height : 0);
+            ctx.beginPath();
+            ctx.rect(0, 0, width, height);
+            ctx.clip();
+            ctx.clearRect(0, 0, width, height);
+            drawTrack(track);
+            ctx.restore();
+          });
+        }
+        function drawTrack({ frames, people }) {
+          const f = frames[index];
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           court();
@@ -894,10 +1124,13 @@
             if (frames[k].ball_pos && k % 2 === 0) trail.push(frames[k].ball_pos);
           }
           path(trail, "rgba(205,126,48,.52)", 1.8);
+          const hits = [];
           (f.joints || [])
             .map((j, i) => ({ j, i, depth: projection(j[J.pelvis ?? 0])[3] }))
             .sort((a, b) => b.depth - a.depth)
-            .forEach(({ j, i }) => actor(j, people[i], f.foot_contact?.[i]));
+            .forEach(({ j, i }) => actor(j, people[i], f.foot_contact?.[i], f.overlaps, hits));
+          // An intervening actor can obscure the collision under review.
+          for (const [position, radius] of hits) dot(position, radius, "#be245f99", "#be245f");
           if (f.ball_pos) {
             const radius = (c.ball_radius || 0.1194) * Math.min(width / 20, height / 12) * zoom;
             dot(f.ball_pos, Math.max(2, radius), "#e99135", "#a85a1b");
@@ -912,11 +1145,13 @@
         function resize() {
           const rect = canvas.getBoundingClientRect(),
             dpr = Math.min(2, window.devicePixelRatio || 1);
-          width = rect.width;
-          height = rect.height;
-          canvas.width = Math.round(width * dpr);
-          canvas.height = Math.round(height * dpr);
+          width = rect.width / (stacked.matches ? 1 : tracks.length);
+          height = rect.height / (stacked.matches ? tracks.length : 1);
+          canvas.width = Math.round(rect.width * dpr);
+          canvas.height = Math.round(rect.height * dpr);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          activeButton = -1;
+          update();
           draw();
         }
         $("play").addEventListener("click", () => {
@@ -940,8 +1175,9 @@
         });
         $("speed").addEventListener("change", (e) => (speed = Number(e.target.value)));
         $("follow").addEventListener("click", () => {
+          selectedActor = null;
           if (follow) focus = [...center];
-          if (fullCourt) zoom = 2.05;
+          if (fullCourt) zoom = defaultZoom();
           follow = !follow;
           fullCourt = false;
           $("follow").setAttribute("aria-pressed", String(follow));
@@ -949,17 +1185,19 @@
           draw();
         });
         $("court").addEventListener("click", () => {
+          selectedActor = null;
           fullCourt = !fullCourt;
           follow = false;
-          zoom = fullCourt ? 0.46 : 2.05;
+          zoom = fullCourt ? 0.46 : defaultZoom();
           $("court").setAttribute("aria-pressed", String(fullCourt));
           $("follow").setAttribute("aria-pressed", "false");
           draw();
         });
         $("reset").addEventListener("click", () => {
+          selectedActor = null;
           angle = defaultAngle;
           elevation = 0.36;
-          zoom = 2.05;
+          zoom = defaultZoom();
           follow = true;
           fullCourt = false;
           $("follow").setAttribute("aria-pressed", "true");
@@ -1019,9 +1257,13 @@
           }
           requestAnimationFrame(animate);
         }
+        stacked.addEventListener("change", () => {
+          if (!fullCourt) zoom = defaultZoom();
+          resize();
+        });
         new ResizeObserver(resize).observe(canvas);
-        renderEvents();
-        update();
+        selectTrack(data);
+        resize();
         requestAnimationFrame(animate);
       })();
     </script>

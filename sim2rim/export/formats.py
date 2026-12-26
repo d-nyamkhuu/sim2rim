@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from ..assets.gfx import parallel_map
-from ..camera import project, warp_radial
+from ..camera import overscan_margin, project, warp_radial
 from ..core.court import ROBOFLOW33_FLIP, get_court
 from ..core.skeleton import COCO17_FLIP, COCO17_IDX, COCO17_NAMES, COCO17_SKELETON
 from ..sim.events import EVENT_LABELS
@@ -305,7 +305,9 @@ def write_court_masks(clip_dir, clip, frames, *, inst_cache=None, mask_store: In
 
     def _render_lines(cam):
         K, R, t = np.asarray(cam["K"], float).reshape(3, 3), np.asarray(cam["R"], float).reshape(3, 3), np.asarray(cam["t"], float)
-        img = np.zeros((H, W), np.uint8)
+        # Overscanned RGB and IDs may show lines outside the native pinhole crop.
+        ox, oy = overscan_margin([K], [cam["dist_coeffs"]], W, H) if clip.get("lens_overscan") else (0, 0)
+        img = np.zeros((H + 2 * oy, W + 2 * ox), np.uint8)
         if len(all_pts):
             uv_all, z_all = project(K, R, t, all_pts)
             ok_all, k00_lw = z_all > 0.3, K[0, 0] * court.line_width
@@ -313,7 +315,7 @@ def write_court_masks(clip_dir, clip, frames, *, inst_cache=None, mask_store: In
                 ok = ok_all[s0:s1]
                 if not np.any(ok):
                     continue
-                uv = np.rint(uv_all[s0:s1]).astype(np.int32)
+                uv = np.rint(uv_all[s0:s1] + [ox, oy]).astype(np.int32)
                 lw = max(1, int(round(k00_lw / max(float(np.median(z_all[s0:s1][ok])), 1.0))))
                 segs = [uv] if ok.all() else [uv[a:b] for a, b in zip([0, *(np.flatnonzero(~ok) + 1)], [*np.flatnonzero(~ok), s1 - s0]) if b - a > 1]
                 if segs and len(segs[0]) > 1:
@@ -395,6 +397,11 @@ def export_all(clip_dir, formats=("coco", "yolo", "mot", "tracknet", "events", "
         for name, rel in (("master.jsonl", "labels/master.jsonl"), ("cameras.json", "labels/camera/cameras.json")):
             if not (link := Path(clip_dir) / name).is_symlink():
                 link.symlink_to(rel)
+    _write_formats(clip_dir, clip, frames, formats, rendered, use_masks, store)
+    return clip, frames
+
+
+def _write_formats(clip_dir, clip, frames, formats, rendered, use_masks, store):
     if "coco" in formats:
         write_coco(clip_dir, clip, frames, with_masks=use_masks, mask_store=store)
     for fmt, fn in (("yolo", write_yolo), ("mot", write_mot), ("tracknet", write_tracknet), ("events", write_events), ("ava", write_ava)):
@@ -406,4 +413,20 @@ def export_all(clip_dir, formats=("coco", "yolo", "mot", "tracknet", "events", "
         write_court_masks(clip_dir, clip, frames, mask_store=store)
     if rendered and "crops" in formats:
         write_crops(clip_dir, clip, frames)
-    return clip, frames
+
+
+def export_from_master(clip_dir, formats, *, rendered=True, id_pass=True):
+    """Add requested training formats to a completed clip, including after raw passes were pruned."""
+    folder = Path(clip_dir)
+    clip = json.loads((folder / "labels/clip.json").read_text())
+    with (folder / "labels/master.jsonl").open() as source:
+        frames = [json.loads(line) for line in source]
+    if [f["frame"] for f in frames] != list(range(clip["n_frames"])):
+        raise ValueError(f"Incomplete master records at {folder}")
+    use_masks = rendered and id_pass and bool({"coco", "court"}.intersection(formats))
+    for frame in frames:
+        if use_masks and not (mask := folder / "labels/masks" / f"inst_{frame['frame'] + 1:04d}.png").is_file():
+            raise FileNotFoundError(f"Re-export requires the saved instance mask {mask}")
+        if rendered and "crops" in formats and not (folder / frame["image"]).is_file():
+            raise FileNotFoundError(f"Crop export requires the original RGB frame {folder / frame['image']}")
+    _write_formats(folder, clip, frames, formats, rendered, use_masks, None)

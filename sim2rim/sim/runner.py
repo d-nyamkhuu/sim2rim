@@ -29,22 +29,24 @@ def build_script(g: Game):
 
 def simulate(duration=10.0, fps=30.0, seed=0, court="nba", start=None, outcomes=None, weights=None,
              defense="man", warmup=0.6, teams=None, n_refs=3, progress=None, pace=1.0, board_shape="rect",
-             required_event=None, max_event_attempts=8, environment=None, *, fixed_clock=False):
-    """Collect frames and game state. Fixed mode samples a procedural 120 Hz recording."""
+             required_event=None, max_event_attempts=8, environment=None, *, fixed_clock=False,
+             motion_catalog=None, solve_contacts=False, autonomous=False, cache_dir=None):
+    """Collect frames and events. A cached recording has roster data instead of a live game."""
     options = dict(duration=duration, seed=seed, court=court, start=start, outcomes=outcomes, weights=weights,
                    defense=defense, warmup=warmup, teams=teams, n_refs=n_refs, progress=progress, pace=pace,
                    board_shape=board_shape, required_event=required_event, max_event_attempts=max_event_attempts,
                    environment=environment)
-    if fixed_clock:
+    if fixed_clock or motion_catalog is not None or solve_contacts or autonomous or cache_dir is not None:
         from .replay import record, sample_count
         sample_count(duration, fps)
-        return record(**options).sample(fps)
+        return record(**options, motion_catalog=motion_catalog, solve_contacts=solve_contacts,
+                      autonomous=autonomous, cache_dir=cache_dir).sample(fps)
     return _run(fps=fps, **options)
 
 
 def _run(*, fps, duration, seed, court="nba", start=None, outcomes=None, weights=None, defense="man",
          warmup=0.6, teams=None, n_refs=3, progress=None, pace=1.0, board_shape="rect", required_event=None,
-         max_event_attempts=8, environment=None, procedural_only=False):
+         max_event_attempts=8, environment=None, procedural_only=False, autonomous=False):
     if max_event_attempts < 1:
         raise ValueError("max_event_attempts must be positive")
     selector = event_selector(required_event) if required_event is not None else None
@@ -67,7 +69,7 @@ def _run(*, fps, duration, seed, court="nba", start=None, outcomes=None, weights
         if attempt and required_event == "steal" and outcomes is None and not weights:
             plans = ["steal_pass" if attempt % 2 else "steal_dribble"]
         result = _simulate_once(duration, fps, candidate, court, start, plans, weights, defense,
-                                warmup, teams, n_refs, progress, pace, board_shape, environment, procedural_only)
+                                warmup, teams, n_refs, progress, pace, board_shape, environment, procedural_only, autonomous)
         match = matching_event(result["events"], selector) if selector else None
         if selector and match is None:
             continue
@@ -119,12 +121,12 @@ def _clear_recorded_path(frames, heights, fps, radius):
 
 
 def _simulate_once(duration, fps, seed, court, start, outcomes, weights, defense, warmup,
-                   teams, n_refs, progress, pace, board_shape, environment, procedural_only=False):
+                   teams, n_refs, progress, pace, board_shape, environment, procedural_only=False, autonomous=False):
     rng = np.random.default_rng(seed)
     c = get_court(court, board_shape)
     director = Director(rng, weights=weights, forced=outcomes, pace=pace)
     g = Game(c, rng, fps=fps, director=director, start=start, defense=defense, n_refs=n_refs, teams=teams,
-             environment=environment, procedural_only=procedural_only)
+             environment=environment, procedural_only=procedural_only, autonomous=autonomous)
     # warm up: feet plant / bodies settle. Half-court / transition starts hold the play for the warm-up time
     # (game_script reads g.warmup) so no decisive action is cut off before frame 0.
     g.warmup = warmup

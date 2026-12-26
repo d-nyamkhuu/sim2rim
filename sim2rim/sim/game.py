@@ -12,6 +12,7 @@ from ..core.skeleton import Body, J
 from . import steering as _steering, tactics as _tactics
 from .motion import A as ACTIONS, ActionState, Animator, DUNKS, LAYUPS, smooth
 from .physics import BallPhysics, BallState, ShotArc, plan_shot
+from .strategy import Strategy
 
 ROLE_HEIGHT = {"PG": (1.83, 1.96), "SG": (1.91, 2.01), "SF": (1.98, 2.06), "PF": (2.01, 2.10), "C": (2.06, 2.18), "REF": (1.75, 1.92)}
 SPIN_DURATION, DRIBBLE_IMPACT, DUNK_HIP_OFFSET = _steering.SPIN_DURATION, 0.42, 0.53
@@ -174,7 +175,7 @@ class Game:
 
     def __init__(self, court: CourtSpec, rng: np.random.Generator, fps: float = 30.0, teams=None,
                  director: Director | None = None, start: str = "halfcourt", defense: str = "man",
-                 n_refs: int = 3, attack_side0: int | None = None, environment=None, *, procedural_only=False):
+                 n_refs: int = 3, attack_side0: int | None = None, environment=None, *, procedural_only=False, autonomous=False):
         self.c, self.rng, self.fps, self.start = court, rng, fps, start
         self.k = max(1, int(math.ceil(60.0 / fps)))
         self.dt, self.t, self.warmup, self.step_i, self.possession = 1.0 / (fps * self.k), 0.0, 0.0, 0, 0
@@ -198,6 +199,10 @@ class Game:
         self.dead_ball, self.cut_flag, self.oob_check = False, False, True
         self.whistle_t = self.screen_contact = self.script = self.last_pass = self.phase = None
         self._build_people(teams or [{}, {}], n_refs, procedural_only)
+        self.strategy = Strategy(self.players, rng) if autonomous else None
+
+    def strategy_report(self):
+        return self.strategy.report() if self.strategy is not None else None
 
     def _build_people(self, teams, n_refs, procedural_only):
         rng, pid = self.rng, 0
