@@ -786,7 +786,7 @@ def simulate(
     autonomous=False,
     cache_dir=None,
     scenario_share=0.2,
-    hand="right",
+    hand="random",
     attack_sign=None,
     keep_baseline=False,
 ):
@@ -804,23 +804,50 @@ def simulate(
     if board_shape not in ("rect", "fan"):
         raise ValueError("Expected rect or fan backboard")
     if start is None and required_event:
-        start = preferred_start(required_event, "halfcourt")
+        # Pick an opening with the requested opportunity. Selection still
+        # checks the observed event, including shot kind and point value.
+        start, proposal = rules.preferred_request(required_event)
+        if start == "halfcourt":
+            start = preferred_start(required_event, "halfcourt")
+        start = {
+            "fast_break": "transition",
+            "drive": "transition",
+            "dribble_start": "transition",
+            "dribble_end": "transition",
+            "floor_bounce": "transition",
+            "cut": "horns_split",
+            "practice_basket": "pregame_warmup",
+            "move": "euro_step",
+            "action": "finger_roll",
+            "backboard_hit": "running_bank",
+            "buzzer": "period_end",
+            "gather": "double_dribble",
+            "violation": "double_dribble",
+            "screen:pnr": "pnr",
+        }.get(required_event, start)
+        proposal = {
+            "camera_cut": "tov_bad_pass_oob",
+            "restart": "tov_bad_pass_oob",
+            "recovery": "deflection",
+            "assist": "alley_oop",
+            "rim_hit": "miss_jumper",
+            "missed": "miss_jumper",
+            "made": "make_jumper",
+            "made:jump_shot": "make_jumper",
+            "missed:jump_shot": "miss_jumper",
+            "putback_attempt": "putback",
+            "award": "foul_shooting",
+            "steal:strip": "steal_dribble",
+            "steal:interception": "steal_pass",
+            "foul:reach_in": "foul_reach",
+            "foul:shooting": "foul_shooting",
+            "violation:travel": "tov_travel",
+            "turnover:bad_pass": "tov_bad_pass_oob",
+        }.get(required_event, proposal)
         if required_event in OUTCOMES:
             start = "halfcourt"
-        elif required_event in ("screen", "roll"):
-            start = "pnr"
-        elif required_event in ("fast_break", "drive"):
-            start = "transition"
-        elif required_event == "camera_cut":
-            outcomes = outcomes or ["tov_bad_pass_oob"]
-        elif required_event == "recovery":
-            outcomes = outcomes or ["deflection"]
-        elif required_event == "assist":
-            outcomes = outcomes or ["alley_oop"]
-        elif required_event == "referee_signal":
-            outcomes = outcomes or ["tov_travel"]
-        elif required_event == "pass:bounce":
-            start = "inbound"
+        if not outcomes and weights is None and proposal:
+            outcomes = [proposal]
     if start is None and autonomous:
         start = "halfcourt"
     if not outcomes and weights is None and start == "halfcourt" and required_event in OUTCOMES:
@@ -844,6 +871,7 @@ def simulate(
     }
     options["warmup"] = warmup
     if required_event in (
+        "missed:free_throw",
         "hesitation",
         "crossover",
         "pass:skip",

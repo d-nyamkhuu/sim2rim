@@ -178,3 +178,15 @@ class ProductionBridge(unittest.TestCase):
         self.assertEqual(r["replay_metadata"]["warmup_ticks"], 42)
         self.assertEqual(r["frames"][0]["attack_side"], -1)
         self.assertTrue(all(person["hand"] in ("right", "left") for person in r["people"]))
+
+    def test_referee_signal_and_missed_free_throw(self):
+        call = simulate(2.5, 25, seed=1, required_event="referee_signal:ref_charge", max_event_attempts=1)
+        event = next(e for e in call["events"] if e["type"] == "referee_signal")
+        ref = event["player"]
+        self.assertEqual(call["people"][ref]["kind"], "referee")
+        self.assertEqual(call["frames"][event["frame"]]["action"][ref], "ref_charge")
+        self.assertGreater(sum(f["action"][ref] == "ref_charge" for f in call["frames"]), 3)
+        free = simulate(3.0, 25, seed=1, required_event="missed:free_throw", max_event_attempts=1)
+        attempt = next(e for e in free["events"] if e["type"] == "free_throw")
+        self.assertIs(attempt["attrs"]["made"], False)
+        self.assertEqual(free["frames"][free["selection"]["frame"]]["score"], (0, 0))
