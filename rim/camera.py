@@ -9,7 +9,7 @@ from .timeline import HZ, Replay
 
 # Eye directions in court coordinates, horizontal aim follows the play.
 _DIRECTIONS = {
-    "broadcast": (-.42, -1., .62), "side": (.48, -1., .23),
+    "broadcast": (-.28, -1., .63), "side": (.48, -1., .23),
     "reverse": (.42, 1., .62), "baseline": (1., -.31, .3),
     "baseline_reverse": (-1., .31, .3), "corner": (.91, -1., .54),
     "corner_reverse": (-.91, 1., .54), "overhead": (0., 0., 1.),
@@ -118,7 +118,7 @@ class Camera:
         return out
 
 
-def _shot(points, fps, name, width, height, distortion, scenario, rim):
+def _shot(points, fps, name, width, height, distortion, scenario, rim, peak):
     direction = np.array(_DIRECTIONS[name])
     direction /= np.linalg.norm(direction)
     right = np.cross([0, 0, 1], direction)
@@ -127,7 +127,21 @@ def _shot(points, fps, name, width, height, distortion, scenario, rim):
     right /= np.linalg.norm(right)
     rotation = np.stack([right, np.cross(right, direction), -direction])
     span = None
-    if name == "follow" or (scenario == "outlet" and name == "side"):
+    duration = .32
+    if name in ("broadcast", "side"):
+        close = name == "side"
+        target = points[:, -1].astype(float)
+        if close:
+            target[:, 0] = np.clip(target[:, 0], -13.6, 13.6)
+            target[:, 1] *= .89
+            target[:, 2] = np.maximum(1.48, .48 * target[:, 2])
+        else:
+            target[:, 0] = np.clip(target[:, 0], -8.7, 8.7)
+            target[:, 1] = np.clip(target[:, 1] * .58, -2.4, 2.4)
+            target[:, 2] = 1.30
+        duration = .37 if close else .60
+        span = max(7.25, peak * 2.1 + 1.) if close else 18.8
+    elif name == "follow":
         target = points[:, -1].copy()
         target[:, 2] = np.maximum(target[:, 2] * .65, 1.35)
         span = 8.2
@@ -143,7 +157,7 @@ def _shot(points, fps, name, width, height, distortion, scenario, rim):
             lo[:] = lo.min(0)
             hi[:] = hi.max(0)
         target = (lo + hi) / 2
-    half = max(1, round(fps * .32))
+    half = max(1, round(fps * duration))
     window = np.hanning(2 * half + 1)
     target = np.stack([np.convolve(np.pad(axis, half, mode="edge"),
                                    window/window.sum(), "valid") for axis in target.T], axis=-1)
@@ -152,7 +166,7 @@ def _shot(points, fps, name, width, height, distortion, scenario, rim):
         local = (points - target[:, None]) @ rotation.T
         bounds = np.maximum(abs(local[..., 0]), abs(local[..., 1]) * width / height)
         extent = np.max(2 * bounds - local[..., 2] * 36/lens)
-        span = max(6.2, extent * 1.12 + 1.) * (1.08 if name == "broadcast" else 1.)
+        span = max(6.2, extent * 1.12 + 1.)
     offset = direction * (span * lens / 36)
     return [Camera(width, height, center+offset, rotation, lens, distortion, name)
             for center in target]
@@ -173,9 +187,10 @@ def camera_track(replay: Replay, fps, view, width, height, *, distortion=ZERO, s
         cuts.update(np.searchsorted(time, np.arange(3., time[-1], 3.)))
     boundaries = sorted(cuts | {0, len(time)})
     court = COURTS[replay.meta.get("court", "nba")]
+    peak = float(samples["ball"][:, 2].max())
     track = []
     for number, (start, stop) in enumerate(zip(boundaries, boundaries[1:])):
         track.extend(_shot(points[start:stop], fps, shots[number % len(shots)],
                            width, height, tuple(map(float, distortion)), replay.meta["scenario"],
-                           replay.meta.get("rim", court.rim)))
+                           replay.meta.get("rim", court.rim), peak))
     return track
