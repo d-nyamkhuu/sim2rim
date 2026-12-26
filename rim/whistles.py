@@ -65,10 +65,12 @@ def _violation(g, reason):
         g.event("buzzer", actor=-1, kind="shot_clock")
     elif reason == "double_dribble":
         g.drive(g.xy[actor] + [1.0, 0], cycles=1)
+        end = g.t
         g.hold(40)
-        if not g.hands[g.t, actor].all():
+        held = np.flatnonzero(g.hands[end : g.t + 1, actor].all(axis=1))
+        if not len(held):
             raise Infeasible("No two-hand gather")
-        g.event("gather")
+        g.event("gather", tick=end + int(held[0]))
         g.drive(g.xy[actor] + [1.0, 0], cycles=1)
         tick = next(e["tick"] for e in reversed(g.events) if e["type"] == "dribble")
         # Ball remains in the player's hands through the push preparation.
@@ -84,23 +86,13 @@ def _violation(g, reason):
     elif reason == "backcourt_violation":
         formation(g, p0=(-1.4, 0.5))
         cycle = 15 + round(47.0 / np.sqrt(g.pace))
-        for dest, count in (([1.65, 0.5], 2), ([-1.6, 0.5], 3)):
+        for dest, count in (([1.90, 0.5], 2), ([-1.6, 0.5], 3)):
             route(g, 0, count * cycle, dest)
             g.drive(np.array(dest), cycles=count)
-        feet, toes = official.steps(g, 0)
-        # Keep each shoe's last grounded coordinate through swing.
-        ground = np.maximum.accumulate(np.arange(g.t + 1)[:, None] * feet, axis=0)
         tick = official.backcourt(
-            toes[ground, [0, 1]], g.ball[: g.t + 1], g.owner[: g.t + 1] == 0
+            official.grounded_soles(g, 0), g.ball[: g.t + 1],
+            g.owner[: g.t + 1] == 0, line_width=g.court.line_width
         )
-        if tick is not None:
-            # Let the ball follow the retreating foot over the line.
-            behind = np.flatnonzero(
-                (g.floor.xy[tick : g.t + 1, 0, 0] < 0)
-                & (g.ball[tick : g.t + 1, 0] < 0)
-                & (g.owner[tick : g.t + 1] == actor)
-            )
-            tick = tick + int(behind[0]) if len(behind) else None
     elif reason == "tov_step_out":
         edge = g.court.width / 2
         if not t:
@@ -143,7 +135,7 @@ def _contact(g, reason):
         offender = 8
         opponent = 1
         aim = np.array([6.0, 0.57])
-        g.event("screen", offender, target=actor, kind="pnr")
+        setup = g.event("screen", offender, target=actor, kind="pnr")
     else:
         offender = actor
         opponent = int(sides(actor)[1][0])
@@ -171,6 +163,8 @@ def _contact(g, reason):
     at, gap, speed = hit
     if reason == "tov_charge":
         charge.recoil(g, at + start, opponent, offender)
+    else:
+        setup["end_tick"] = at + start
     _turnover(
         g, reason, offender, at + start, opponent=opponent, gap=gap, closing_speed=speed
     )
@@ -375,7 +369,7 @@ def _edge(g, reason):
         takeoff = next(e["tick"] for e in g.events if e["type"] == "takeoff")
         feet, toes = official.steps(g, 0)
         dist = official.arc_distance(toes[takeoff, feet[takeoff]], g.court)
-        if not len(dist) or not -0.03 <= min(dist) <= 0.0:
+        if not len(dist) or abs(min(dist)) > g.court.line_width / 2:
             raise Infeasible("Shoes outside line tolerance")
         g.event("toe_on_line", actor=0, tick=takeoff, distance_m=float(min(dist)))
         score = next(e for e in g.events if e["type"] == "score")
@@ -407,7 +401,7 @@ def _swat(g):
     g.ball[launch : touch + 1] = ballistic(
         g.ball[launch], v, np.arange(touch - launch + 1)
     )
-    if not official.goaltending(g.ball[touch - 1], g.ball[touch], rim):
+    if not official.goaltending(g.ball[touch - 1], g.ball[touch], rim, g.court.ball_radius):
         raise Infeasible("No descending attempt above basket")
     g.hands[touch, 1, 1] = True
     g.targets[touch, 1, 1] = goal + [0.0, 0.07, -0.098]

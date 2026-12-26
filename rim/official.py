@@ -50,10 +50,11 @@ def travel(feet, controlled):
             return int(tick), int(pivot[0])
 
 
-def backcourt(xy, ball, controlled, sign=1):
+def backcourt(xy, ball, controlled, sign=1, line_width=0.0):
     """Dribbler retreats after establishing both feet and ball in the frontcourt."""
-    front = (xy[..., 0] * sign > 0).all(axis=1) & (ball[:, 0] * sign > 0)
-    behind = (xy[..., 0] * sign <= 0).any(axis=1)
+    edge = line_width / 2
+    front = (xy[..., 0] * sign > edge).all(axis=1) & (ball[:, 0] * sign > edge)
+    behind = (xy[..., 0] * sign <= edge).any(axis=1)
     for start, stop in runs(controlled):
         established = np.maximum.accumulate(front[start:stop])
         returns = np.flatnonzero(established & behind[start:stop])
@@ -61,10 +62,10 @@ def backcourt(xy, ball, controlled, sign=1):
             return int(start + returns[0])
 
 
-def goaltending(before, touch, rim):
+def goaltending(before, touch, rim, ball_radius=0.12):
     """A defender redirects a descending try above the hoop near its cylinder."""
     return bool(
-        touch[2] > rim[2]
+        touch[2] - ball_radius > rim[2]
         and before[2] > touch[2]
         and np.linalg.norm(touch[:2] - np.asarray(rim[:2])) < 0.45
     )
@@ -114,6 +115,15 @@ def _motion(game, actor):
         defender=blur(game.floor.defend[:n, actor], 56),
     )
     return motion
+
+
+def grounded_soles(game, actor):
+    """Each heel and toe retains its last grounded point during swing."""
+    motion = _motion(game, actor)
+    shoes = motion.joints[:, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]]]
+    contact = np.tile(motion.feet, (1, 2)) & (shoes[..., 2] < 0.025)
+    previous = np.maximum.accumulate(np.arange(len(shoes))[:, None] * contact, axis=0)
+    return shoes[previous, np.arange(4), :2]
 
 
 def steps(game, actor):

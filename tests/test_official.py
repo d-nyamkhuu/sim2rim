@@ -61,6 +61,7 @@ class Officials(unittest.TestCase):
         rim = np.array(COURTS["nba"].rim)
         for rise, height, lateral, valid in (
             (-0.01, 0.2, 0.1, True),
+            (-0.01, 0.05, 0.1, False),
             (0.02, 0.15, 0.1, False),
             (-0.01, -0.1, 0.2, False),
             (-0.01, 0.3, 1.2, False),
@@ -104,3 +105,15 @@ class Officials(unittest.TestCase):
                 score = next(e for e in game.events if e["type"] == "score")
                 self.assertEqual(score["points"], expected)
                 self.assertEqual(score["kind"], "jumper" if expected == 2 else "three")
+
+
+    def test_division_line_counts_the_entire_grounded_shoe(self):
+        feet = np.zeros((4,4,2))
+        feet[:, :, 0] = [.06, .06, -.1, -.1]
+        feet[1, :, 0] = .012
+        ball = np.ones((4,3))
+        controlled = np.ones(4, bool)
+        self.assertIsNone(backcourt(feet, ball, controlled, line_width=.05))
+        feet[2, :, 0] = .3
+        feet[3, :, 0] = [.22, .28, .01, .08]
+        self.assertEqual(backcourt(feet, ball, controlled, line_width=.05), 3)

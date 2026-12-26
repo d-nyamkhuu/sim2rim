@@ -114,11 +114,14 @@ class Officiating(unittest.TestCase):
                 if start == "moving_screen":
                     screen = next(e for e in es if e["type"] == "screen")
                     self.assertLess(screen["frame"], fi)
+                    self.assertEqual(screen["attrs"]["end_tick"], call["tick"])
                     self.assertGreater(np.linalg.norm(fs[fi]["pos"][actor] - fs[screen["frame"]]["pos"][actor]), 0.15)
                     self.assertLess(np.linalg.norm(fs[fi]["pos"][actor] - fs[fi]["pos"][call["other"]]), 0.83)
                 elif start == "double_dribble":
                     gather = next(e["frame"] for e in es if e["type"] == "dribble_end")
                     self.assertTrue(0.4 <= (fi - gather) / 24 <= 0.5)
+                    grip = next(e for e in es if e["type"] == "gather")
+                    self.assertLessEqual(abs(grip["frame"] - gather), 1)
                     self.assertTrue(all(f["action"][actor] == "hold" for f in fs[gather + 1 : fi]))
                     self.assertEqual([fs[gather - 1]["ball_state"], fs[fi]["ball_state"]], ["dribble"] * 2)
                 elif start == "three_seconds":
