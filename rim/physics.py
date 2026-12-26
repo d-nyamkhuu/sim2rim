@@ -93,7 +93,10 @@ def _obstacle_offset(position, rim, ring, court):
         yz = offset.reshape(-1, 3)[:, 1:]
         yz[:, 1] += court.rim_height
         if court.board_shape == "fan":
-            near = abs(offset[..., 0]).reshape(-1) <= court.ball_radius
+            # Always project scalar bisection probes, including points just
+            # outside the surface. Their offsets determine the impulse normal.
+            near = (np.ones(1, dtype=bool) if offset.ndim == 1 else
+                    abs(offset[..., 0]).reshape(-1) <= court.ball_radius)
             outline = court.board_profile()
             edges = np.roll(outline, -1, axis=0)-outline
             delta = yz[near, None] - outline

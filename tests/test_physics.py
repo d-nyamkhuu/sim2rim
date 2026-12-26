@@ -104,3 +104,16 @@ class ShotTests(unittest.TestCase):
             self.assertEqual("wall_hit" in impacts, c == tight)
             self.assertEqual(impacts["bounce"]["position"][2], .1155)
             self.assertTrue((trace.positions[:, 2] >= .1155).all())
+
+    def test_fan_face_velocity_and_contact_normal(self):
+        from rim.dimensions import court_for
+        from rim.physics import shot
+        court = court_for("nba", "fan")
+        for sign in (1., -1.):
+            for speed in np.linspace(3, 6, 40):
+                point = [court.board - sign*.5, 0., court.backboard_bottom+.5]
+                trace = shot(point, [speed*sign, 0., .65], 30, court.rim, court=court)
+                e = trace.events[0]
+                self.assertEqual(e["type"], "board_hit")
+                self.assertAlmostEqual(e["velocity"][0], -.76*speed*sign, places=6)
+                self.assertAlmostEqual(e["spin_delta"][0], 0.)
