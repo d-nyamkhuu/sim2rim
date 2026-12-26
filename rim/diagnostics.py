@@ -54,13 +54,16 @@ def ownership(r):
     """Pilot conventions. Catch announcements on imported tracks can lag one tick."""
     launches = {(e["tick"], e["actor"]) for e in r.events if e["type"] in ("pass", "release")}
     catches = {(e["tick"], e["actor"]) for e in r.events if e["type"] == "catch"}
+    tips = {(e["tick"], e["actor"]) for e in r.events if e["type"] in ("tip", "block")}
+    strips = {(e["tick"], e.get("from_actor"), e["actor"]) for e in r.events
+              if e["type"] == "steal" and e.get("kind") == "dribble"}
     invalid = set()
     lag = int("source_start" in r.meta)
     for tick in np.flatnonzero(np.diff(r.owner)) + 1:
         old, new = r.owner[tick-1:tick+1]
         if tick in r.meta.get("cuts", []):
             continue
-        if old >= 0 and (tick, old) not in launches:
+        if old >= 0 and (tick, old) not in launches and (tick, old, new) not in strips:
             invalid.add(int(tick))
         if new >= 0 and not any((tick+i, new) in catches for i in range(lag+1)):
             invalid.add(int(tick))
@@ -68,10 +71,12 @@ def ownership(r):
         if actor < 0 or r.owner[t] != -1 or (t and r.owner[t-1] != actor):
             invalid.add(t)
     for t, actor in catches:
-        if actor < 0 or r.owner[t] != actor or (t > lag and r.owner[t-lag-1] != -1):
+        previous = r.owner[t-lag-1] if t > lag else -1
+        if actor < 0 or r.owner[t] != actor or (previous != -1 and (t, previous, actor) not in strips):
             invalid.add(t)
     for t, actor in zip(*np.nonzero(r.hands.any(-1))):
-        if r.owner[t] != actor and (t, actor) not in launches:
+        tip = r.owner[t] == -1 and (t, actor) in tips
+        if r.owner[t] != actor and (t, actor) not in launches and not tip:
             invalid.add(int(t))
     return sorted(invalid)
 
@@ -81,12 +86,12 @@ def flight_residual(r, continuous):
     # free samples. Fractional impacts disturb two adjacent second differences.
     free = r.owner == -1
     for start in (e["tick"] for e in r.events if e["type"] == "dribble"):
-        end = next((e["tick"] for e in r.events if e["type"] == "receive"
+        end = next((e["tick"] for e in r.events if e["type"] in ("receive", "catch")
                     and e["tick"] > start), len(r))
         free[start:end] = True
     valid = free[2:] & free[1:-1] & free[:-2] & continuous
     for e in r.events:
-        if e["type"] in ("bounce", "rim_hit", "board_hit", "tip", "net"):
+        if e["type"] in ("bounce", "rim_hit", "board_hit", "tip", "block", "net"):
             valid[max(0, e["tick"]-2):e["tick"]] = False
     error = np.diff(r.ball.astype(float), n=2, axis=0)*HZ
     error[:, 2] += GRAVITY/HZ

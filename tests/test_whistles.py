@@ -94,3 +94,15 @@ class Plays(unittest.TestCase):
         )
         self.assertTrue(any(e["type"] == "bounce" for e in r.events))
         self.assertTrue(np.any(r.owner == -1))
+
+    def test_live_ball_audit(self):
+        from rim.diagnostics import audit
+
+        for outcome in ("steal_pass", "steal_dribble", "deflection"):
+            replay = simulate(outcomes=outcome, duration=2.0)
+            result = audit(replay)
+            self.assertEqual(result["ownership_flags"], [])
+            self.assertEqual(result["flight_delta_mps"]["over_005_mps_ticks"], [])
+            # Losing a catch record must not be masked by the steal record.
+            replay.events = [e for e in replay.events if e["type"] != "catch"]
+            self.assertTrue(audit(replay)["ownership_flags"])
