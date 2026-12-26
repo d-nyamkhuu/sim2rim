@@ -97,3 +97,23 @@ class DatasetJobs(unittest.TestCase):
         self.assertEqual([Path(path).name for path in paths], [f"clip_{i:06d}" for i in range(1, 4)])
         self.assertEqual(json.loads((self.root / "index.json").read_text())["clips"],
                          [f"clips/clip_{i:06d}" for i in range(1, 4)])
+
+    def test_worker_rejects_stale_recipe_before_writing(self):
+        self.run_jobs(worker_slice=(0, 2))
+        path = self.root / "manifest.jsonl"
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Worker slice differs"):
+            self.run_jobs(worker_slice=(1, 2), splits={"train": (1, 4)})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.run_jobs(worker_slice=(1, 2))["succeeded"], 1)
+
+    def test_shard_publication_preserves_worker_permissions(self):
+        probe = self.root / "mode"
+        probe.mkdir()
+        self.run_jobs()
+        for folder in ("hf", "splits"):
+            self.assertEqual((self.root / folder).stat().st_mode, probe.stat().st_mode)
+            (self.root / folder).chmod(0o750)
+        self.run_jobs()
+        for folder in ("hf", "splits"):
+            self.assertEqual((self.root / folder).stat().st_mode & 0o777, 0o750)

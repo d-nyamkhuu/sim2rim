@@ -297,6 +297,17 @@ class RecipeOverrides(unittest.TestCase):
                 self.assertTrue(cfg["autonomous"] and cfg["solve_contacts"])
                 self.assertEqual(cfg["formats"], ["events"])
 
+    def test_explicit_labels_override_video_only_recipe(self):
+        with tempfile.TemporaryDirectory() as out:
+            recipe = Path(out, "video.json")
+            spec = BulkSpec(out_dir="x", n_clips=1, base=ClipConfig(video_only=True))
+            recipe.write_text(json.dumps(spec.to_dict()))
+            for options in (["--tasks", "detect"], ["--formats", "coco"]):
+                cli_main(["bulk", "--out", out, "--spec", str(recipe), "--dry-run", *options])
+                config = json.loads(Path(out, "manifest.jsonl").read_text())["config"]
+                self.assertFalse(config["video_only"])
+                self.assertIn("coco", config["formats"])
+
     def test_invalid_plans_fail_before_workers_launch(self):
         for opts in ({"base": ClipConfig(camera="bad")},
                      {"base": ClipConfig(cameras=["director", "director"])},

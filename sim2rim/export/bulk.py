@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
+from itertools import zip_longest
 import hashlib
 import json
 import math
@@ -21,7 +22,7 @@ from rim.timeline import HZ
 
 from ..backends import get_backend
 from ..camera import CAMERA_TYPES
-from ..clip import view_dirs
+from ..clip import _publication_lock, view_dirs
 from ..pipeline import PHASES, ClipConfig, ENVIRONMENTS, is_clip_done, is_phase_done
 from ..sim.events import event_selector
 from ..bridge import DEFENSE_SCHEMES
@@ -271,6 +272,7 @@ class BulkSpec:
 
     def to_dict(self) -> dict:
         d = asdict(self)
+        d["out_dir"] = os.fspath(self.out_dir)
         if d["splits"] is not None:
             d["splits"] = {k: list(v) for k, v in d["splits"].items()}
         if d["worker_slice"] is not None:
@@ -572,6 +574,28 @@ def _write_shards(root, splits, manifest_rows, shard_size, formats, video_only):
     return summary
 
 
+def _worker_plan(rows):
+    """Compare ordered work across hosts without machine-local settings."""
+    for row in rows:
+        config = dict(row["config"])
+        for key in ("cache_dir", "blender_cmd", "max_event_attempts", "prune_intermediates",
+                    "keep_frames", "overlay", "save_blend"):
+            config.pop(key, None)
+        yield {**row, "config": config}
+
+
+def _check_slice_plan(root, rows, manifest_path, spec_path):
+    if manifest_path.is_file():
+        with manifest_path.open() as stream:
+            existing = (json.loads(line) for line in stream)
+            if any(a != b for a, b in zip_longest(_worker_plan(existing), _worker_plan(rows))):
+                raise ValueError(f"Worker slice differs from {manifest_path}. Use the same recipe or a new output directory.")
+    if spec_path.is_file():
+        existing = plan_bulk(BulkSpec.from_json(spec_path, out_dir=str(root)))
+        if any(a != b for a, b in zip_longest(_worker_plan(existing), _worker_plan(rows))):
+            raise ValueError(f"Worker slice differs from {spec_path}. Use the same recipe or a new output directory.")
+
+
 def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | None = None,
              dry_run: bool = False, shards_only: bool = False, progress=print) -> dict:
     """Plan, execute (with resume + retries), and shard-export a bulk dataset run."""
@@ -582,13 +606,15 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
 
     manifest_path = root / "manifest.jsonl"
     spec_path = root / "bulk_spec.json"
-    if spec.worker_slice is None or not manifest_path.is_file():
-        _write_jsonl_atomic(manifest_path, rows)
-    if spec.worker_slice is None or not spec_path.is_file():
-        # Never persist ephemeral per-invocation phase / worker_slice into bulk_spec.json,
-        # so subsequent `--spec bulk_spec.json --phase finish` runs cover the full dataset.
-        persisted = replace(spec, phase="all", worker_slice=None)
-        _write_json_atomic(spec_path, persisted.to_dict())
+    with _publication_lock(root):
+        if spec.worker_slice is not None:
+            _check_slice_plan(root, rows, manifest_path, spec_path)
+        if spec.worker_slice is None or not manifest_path.is_file():
+            _write_jsonl_atomic(manifest_path, rows)
+        if spec.worker_slice is None or not spec_path.is_file():
+            # A later finish or merge should process the full recipe.
+            persisted = replace(spec, phase="all", worker_slice=None)
+            _write_json_atomic(spec_path, persisted.to_dict())
 
     progress(
         f"[sim2rim/bulk] planned {plan_summary['total_clips']} clips "

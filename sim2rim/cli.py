@@ -326,6 +326,9 @@ def main(argv=None):
                 # Explicit single choices also supersede mutually exclusive
                 # recipe options that would otherwise mask them in plan_bulk.
                 over = {}
+                if "video_only" not in explicit and (a.formats or (
+                        a.tasks and any(task.strip() != "video" for task in a.tasks.split(",")))):
+                    base_over["video_only"] = False
                 if "cameras" in explicit:
                     base_over["camera"] = None
                     over["camera_mix"] = None
@@ -371,9 +374,9 @@ def main(argv=None):
                     over[field_name] = value
             spec = replace(spec, **over)
             spec.validate()
+            res = run_bulk(spec, backend="local", backend_opts=_backend_opts(a), dry_run=a.dry_run, shards_only=a.shards_only)
         except ValueError as exc:
             ap.error(str(exc))
-        res = run_bulk(spec, backend="local", backend_opts=_backend_opts(a), dry_run=a.dry_run, shards_only=a.shards_only)
         return 0 if res.get("failed", 0) == 0 else 1
     return 1
 

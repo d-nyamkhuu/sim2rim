@@ -1,7 +1,10 @@
 """Replace generated dataset indexes only after all shards have been written."""
 from __future__ import annotations
 
+import shutil
+import stat
 import tempfile
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -12,8 +15,11 @@ from ..clip import _publication_lock
 def staged_dataset(target: Path):
     """Use a sibling directory so relative image and MOT links survive publication."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".sim2rim-shards-", dir=target.parent) as folder:
-        stage = Path(folder)
+    # mkdir respects the process umask. TemporaryDirectory would publish a
+    # private 0700 directory, unreadable to a separate training account.
+    stage = target.with_name(f".sim2rim-shards-{uuid.uuid4().hex}")
+    stage.mkdir()
+    try:
         yield stage
         with _publication_lock(target.parent):
             if not target.exists():
@@ -21,6 +27,7 @@ def staged_dataset(target: Path):
                 return
             if target.is_symlink() or not target.is_dir():
                 raise NotADirectoryError(target)
+            stage.chmod(stat.S_IMODE(target.stat().st_mode))
             with tempfile.TemporaryDirectory(prefix=".sim2rim-old-", dir=target.parent) as backup:
                 old = Path(backup) / target.name
                 target.rename(old)
@@ -41,3 +48,6 @@ def staged_dataset(target: Path):
                         (stage / name).rename(old / name)
                     old.rename(target)
                     raise
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
