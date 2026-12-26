@@ -49,6 +49,18 @@ def _json_scalar(value: Any) -> Any:
     raise TypeError(f"Unsupported replay metadata type {type(value).__name__}")
 
 
+def event_metadata(event):
+    """Preserve a legacy input frame under source_frame in sampled output."""
+    if "frame" not in event:
+        return event
+    source = event.copy()
+    frame = source.pop("frame")
+    if "source_frame" in source and source["source_frame"] != frame:
+        raise ValueError("Conflicting frame and source_frame on replay event")
+    source["source_frame"] = frame
+    return source
+
+
 @dataclass
 class Replay:
     """Committed states in metres. Actor IDs are stable indices in the player axis.
@@ -117,6 +129,7 @@ class Replay:
                 raise ValueError("Events must be ordered by in-range tick")
             if not _integer(actor) or not -1 <= actor < p:
                 raise ValueError("Unknown event actor")
+            event_metadata(event)
             previous = tick
 
         if (not isinstance(self.meta, dict) or not _name(self.meta.get("scenario"))
@@ -130,6 +143,8 @@ class Replay:
     def sample(self, fps: float) -> dict[str, Any]:
         """Sample at frame starts. Each event retains its tick and first frame
         on or after that tick, clamped to the last frame for trailing events.
+        Source frame metadata appears as source_frame. The original stored
+        events are unchanged, including in archives predating this convention.
 
         Times are integer ratios until final conversion. Common frames at 24,
         30 and 60 fps therefore read the same stored states. Categorical signals
@@ -164,7 +179,7 @@ class Replay:
             "feet": self.feet[tick],
             "hands": self.hands[tick],
             "events": [
-                dict(e, frame=min(count - 1, (int(e["tick"]) * scale + step - 1) // step))
+                dict(event_metadata(e), frame=min(count - 1, (int(e["tick"]) * scale + step - 1) // step))
                 for e in self.events
             ],
         }

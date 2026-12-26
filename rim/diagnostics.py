@@ -4,7 +4,7 @@ from collections import Counter
 import numpy as np
 
 from .physics import GRAVITY, RADIUS
-from .timeline import HZ, J
+from .timeline import HZ, J, event_metadata
 
 
 def summary(samples, ticks=None):
@@ -105,10 +105,11 @@ def flight_residual(r, continuous):
 
 
 def common_frames(r):
+    events = [event_metadata(event) for event in r.events]
     for fps in (24, 30, 60):
         sampled = r.sample(fps)
         if [{k: v for k, v in e.items() if k != "frame"}
-                for e in sampled["events"]] != r.events:
+                for e in sampled["events"]] != events:
             return False
         for key in ("joints", "ball", "hands", "feet", "owner"):
             if not np.array_equal(getattr(r, key)[::HZ//fps], sampled[key]):

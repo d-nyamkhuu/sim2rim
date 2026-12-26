@@ -80,6 +80,29 @@ class TimelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unsupported"):
                 Replay.load(path)
 
+    def test_source_frame_is_distinct_from_output_frame(self):
+        from rim.diagnostics import common_frames
+
+        replay = fixture()
+        replay.events[0]["frame"] = 87
+        replay.events[1]["source_frame"] = 91
+        replay.events[2].update(frame=230, source_frame=230)
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp)/"legacy.npz"
+            replay.save(archive)
+            loaded = Replay.load(archive)
+            self.assertEqual(loaded.events, replay.events)
+            sampled = loaded.sample(30)["events"]
+            self.assertEqual([e["frame"] for e in sampled], [2, 2, 29])
+            self.assertEqual([e["source_frame"] for e in sampled], [87, 91, 230])
+            self.assertTrue(common_frames(loaded))
+            self.assertEqual(loaded.events, replay.events)
+        replay.events[0]["source_frame"] = 23
+        with self.assertRaisesRegex(ValueError, "source_frame"):
+            replay.validate()
+        with self.assertRaisesRegex(ValueError, "source_frame"):
+            replay.sample(30)
+
     def test_invalid_recordings(self):
         for change in (
             lambda r: r.actors[1].update(id=0),
