@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import physics
+from . import offball, physics
 from .body import solve
 from .dimensions import COURTS, court_for
 from .dribble import clear_dribbles
@@ -703,8 +703,9 @@ class Game:
         meta = dict(self.meta, score=score, decisions=[d for d in self.decisions if d["tick"] < n],
                     clocks=[c for c in self.clocks if c["tick"] < n],
                     cuts=[i for i in self.meta.get("cuts", []) if i < n])
-        return Replay(joints, candidate.ball[:n], self.owner[:n], feet, self.hands[:n],
-                      events, self.actors, meta)
+        record = Replay(joints, candidate.ball[:n], self.owner[:n], feet, self.hands[:n],
+                        events, self.actors, meta)
+        return offball.apply(record)
 
     def _pose(self, context, events, joints, feet):
         n, floor = len(joints), self.floor

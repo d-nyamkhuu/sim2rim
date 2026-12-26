@@ -242,6 +242,7 @@ def preferred_request(name):
         "referee_signal:timeout": "timeout",
         "referee_signal:ref_count": "inbound",
         "action:hands_on_knees": "break",
+        "action:call_for_ball": "post_iso",
         "referee_signal:goaltending": "goaltending",
         "referee_signal:ref_whistle": "double_dribble",
         "jump_ball": "jump_ball",
