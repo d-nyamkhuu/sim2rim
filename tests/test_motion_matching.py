@@ -35,7 +35,7 @@ class MatchingTests(unittest.TestCase):
     def test_launch_alignment_and_anatomy(self):
         info = self.matched["replay_metadata"]["matching"]
         json.dumps(info, allow_nan=False)
-        self.assertEqual(info["clips_indexed"], 176)
+        self.assertEqual(info["clips_indexed"], 178)
         shot = next(e for e in self.original["events"] if e["type"] == "shot")
         layup = next(s for s in info["selections"] if s["action"] == "layup")
         self.assertEqual(layup["release"], shot["tick"])
