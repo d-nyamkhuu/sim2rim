@@ -117,7 +117,10 @@ class Floor:
                                           other_target=int(offense[self.marks[j]])))
         marked = predict[self.marks]
         depth = distance(marked, hoop)
-        gap = np.where(offense[self.marks] == handler, 1.1, 1.55)
+        # Give the ball handler a longer stride in the backcourt.
+        # Close the cushion as the drive approaches shooting range.
+        cushion = .25*np.clip((distance(ball, hoop)-10.)/5., 0., 1.)
+        gap = np.where(offense[self.marks] == handler, 1.1+cushion, 1.55)
         if self.defense == "press":
             gap[:] = .84
         goals = marked + unit(hoop-marked)*np.minimum(.58*depth, gap)[:, None]
@@ -216,9 +219,9 @@ class Floor:
         shape[:, 0] -= max(0., distance(hoop, ball)-10.)*.75
         targets = now.copy()
         targets[attack] = hoop+sign*shape
-        # A player already spacing the corner can hold for a kick-out
-        # while the other wing cuts. Avoid constant circular drift.
-        if action in ("drive", "shoot", "hold"):
+        # Against a matched defender the corner can hold for a kick-out
+        # while the other wing cuts. Keep relocating against zone pressure.
+        if action in ("drive", "shoot", "hold") and self.defense in ("man", "switch"):
             spaced = attack[(abs(now[attack, 1]) > self.half[1]-1.6)
                             & (abs(now[attack, 0]-hoop[0]) < 2.8)]
             targets[spaced] = now[spaced] + .10*(targets[spaced]-now[spaced])
