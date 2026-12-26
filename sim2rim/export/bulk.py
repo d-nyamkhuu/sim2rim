@@ -84,7 +84,7 @@ def parse_mix(spec: str | dict | None) -> dict[str, float] | None:
                 raise ValueError(f"Mix entry {part!r} must be 'key=weight'")
             k, v = part.split("=", 1)
             out[k.strip()] = float(v.strip())
-    if not out or any(v <= 0 for v in out.values()):
+    if not out or any(not math.isfinite(v) or v <= 0 for v in out.values()):
         raise ValueError(f"Mix weights must be positive: {spec!r}")
     return out
 
@@ -200,11 +200,35 @@ class BulkSpec:
     resume: bool = True
     retries: int = 2
 
+    def outputs(self):
+        """Use recipe-level selections first, preserving an explicit base-only format list."""
+        if not self.tasks and self.formats is None:
+            formats, video_only = list(self.base.formats), self.base.video_only
+            resolve_formats(formats=formats)
+        else:
+            formats, video_only = resolve_formats(self.tasks, self.formats)
+        return ([], True) if video_only or self.base.video_only else (formats, False)
+
     def validate(self) -> None:
         if self.phase not in PHASES:
             raise ValueError(f"Unknown phase {self.phase!r}. Valid: {', '.join(PHASES)}")
         if self.worker_slice is not None:
             parse_worker_slice(self.worker_slice)
+        cameras = self.base.cameras or []
+        if len(set(cameras)) != len(cameras) or any(camera not in _VALID_CAMS for camera in cameras):
+            raise ValueError("cameras must contain distinct supported camera names")
+        if self.base.camera is not None and self.base.camera not in _VALID_CAMS:
+            raise ValueError(f"Unknown camera {self.base.camera!r}")
+        if self.outputs()[1] and not self.base.render:
+            raise ValueError("Video-only tasks require rendering")
+        if not all(math.isfinite(v) and v > 0 for v in (self.base.duration, self.base.fps)):
+            raise ValueError("Duration and FPS must be positive and finite")
+        for mix in (self.split_ratios, self.env_mix, self.camera_mix, self.event_mix, self.court_mix, self.defense_mix):
+            if mix is not None:
+                parse_mix(mix)
+        for split in self.splits if self.splits is not None else self.split_ratios:
+            if not split or split in (".", "..") or "/" in split or "\\" in split:
+                raise ValueError(f"Invalid split name {split!r}")
         if not (0.0 <= float(self.base.scenario_share) <= 1.0):
             raise ValueError(f"scenario_share must be in [0, 1] (got {self.base.scenario_share})")
         if not self.base.id_pass and self.tasks and "seg" in self.tasks:
@@ -229,11 +253,12 @@ class BulkSpec:
         if self.splits is not None:
             check_split_ranges(self.splits)
         else:
+            if self._total_clips() < 1:
+                raise ValueError("Number of clips must be positive")
             counts = allocate_counts(int(self._total_clips()), self.split_ratios)
             if counts and max(counts.values()) > self.split_seed_stride:
                 raise ValueError(f"A split needs {max(counts.values())} seeds but split_seed_stride is "
                                  f"{self.split_seed_stride}; splits would overlap. Raise split_seed_stride.")
-        resolve_formats(self.tasks, self.formats)
 
     def _total_clips(self) -> int:
         if self.n_clips is not None:
@@ -264,8 +289,8 @@ class BulkSpec:
 def plan_bulk(spec: BulkSpec) -> list[dict]:
     """Deterministically materialize every clip job in a `BulkSpec` into manifest rows."""
     spec.validate()
-    formats, video_only = resolve_formats(spec.tasks, spec.formats)
-    base = replace(spec.base, formats=formats, video_only=spec.base.video_only or video_only)
+    formats, video_only = spec.outputs()
+    base = replace(spec.base, formats=formats, video_only=video_only)
 
     if spec.splits is not None:
         schedule = [(name, s0, cnt) for name, (s0, cnt) in spec.splits.items()]
@@ -618,17 +643,16 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
     if should_export and (spec.merge or spec.hf_export or shards_only):
         done_all = [r for r in rows if is_clip_done(str(root / r["rel_dir"]), ClipConfig(**r["config"]))]
         if done_all:
-            formats, video_only = resolve_formats(spec.tasks, spec.formats)
-            vo = spec.base.video_only or video_only
+            formats, video_only = spec.outputs()
             if spec.merge or shards_only:
                 shard_summary = export_shards(
                     root, done_all, shard_size=spec.shard_size,
-                    formats=formats, video_only=vo,
+                    formats=formats, video_only=video_only,
                 )
             if spec.hf_export:
                 hf_summary = export_hf_dataset(
                     root, done_all, shard_size=spec.shard_size,
-                    video_only=vo, progress=progress,
+                    video_only=video_only, progress=progress,
                 )
 
     stats = dict(

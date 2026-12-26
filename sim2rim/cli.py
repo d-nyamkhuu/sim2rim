@@ -88,7 +88,7 @@ _BULK_ARGS = [
 
 def _cfg(a, **over):
     default_formats = list(ALL_FORMATS)
-    fmts = a.formats.split(",") if a.formats else default_formats
+    fmts = [f.strip() for f in a.formats.split(",") if f.strip()] if a.formats else default_formats
     kw = dict(
         seed=a.seed, duration=a.duration, fps=a.fps, court=a.court, start=a.start,
         outcomes=a.outcomes.split(",") if a.outcomes else None,
@@ -198,6 +198,10 @@ def main(argv=None):
                 ap.error(f"--weights must be a JSON object of outcome weights: {exc}")
         if (views := getattr(a, "cameras", None)) and (len(set(views)) != len(views) or any(v not in _CAM_CHOICES for v in views)):
             ap.error("--cameras requires distinct supported camera names")
+        if getattr(a, "formats", None):
+            unknown = [f.strip() for f in a.formats.split(",") if f.strip() not in ALL_FORMATS]
+            if unknown:
+                ap.error(f"Unsupported export formats: {unknown}")
         if a.max_event_attempts < 1:
             ap.error("--max-event-attempts must be positive")
         if a.require_event is not None:
@@ -319,7 +323,26 @@ def main(argv=None):
                     base_over["prune_intermediates"] = True
                 if "no_mpfb" in explicit or "no_render" in explicit:
                     base_over["mpfb"] = not a.no_mpfb and not a.no_render
-                over = {"base": replace(spec.base, **base_over)} if base_over else {}
+                # Explicit single choices also supersede mutually exclusive
+                # recipe options that would otherwise mask them in plan_bulk.
+                over = {}
+                if "cameras" in explicit:
+                    base_over["camera"] = None
+                    over["camera_mix"] = None
+                elif "camera" in explicit or "camera_mix" in explicit:
+                    base_over["cameras"] = None
+                    if "camera_mix" in explicit:
+                        base_over["camera"] = None
+                    else:
+                        over["camera_mix"] = None
+                for option, mix in (("env", "env_mix"), ("court", "court_mix"),
+                                    ("defense", "defense_mix"), ("require_event", "event_mix")):
+                    if option in explicit and mix not in explicit:
+                        over[mix] = None
+                if {"n", "hours", "splits"}.intersection(explicit):
+                    over.update(splits=None, n_clips=None, hours=None)
+                if base_over:
+                    over["base"] = replace(spec.base, **base_over)
             else:
                 base = _cfg(a, render=not a.no_render, overlay=a.overlay,
                             prune_intermediates=not a.keep_intermediates,

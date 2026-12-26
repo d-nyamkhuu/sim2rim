@@ -270,5 +270,36 @@ class BulkGenerationTests(unittest.TestCase):
             self.assertTrue((Path(tmp) / "bulk_spec.json").is_file())
 
 
+class RecipeOverrides(unittest.TestCase):
+    def test_recipe_dry_run_and_camera_override(self):
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out, "recipe.json")
+            spec = BulkSpec(out_dir="x", splits={"train": (0, 4)}, env_mix={"arena": 1.},
+                            base=ClipConfig(cameras=["tactical_wide", "baseline_low"], solve_contacts=True,
+                                            formats=["events"], render=False))
+            path.write_text(json.dumps(spec.to_dict()))
+            for options, expected in ((["--camera", "director"], "director"),
+                                      (["--camera-mix", "baseline_low=1"], "baseline_low")):
+                rc = cli_main(["bulk", "--spec", str(path), "--out", out, "--dry-run",
+                               "--n", "1", "--env", "gym", "--autonomous", *options])
+                self.assertEqual(rc, 0)
+                rows = Path(out, "manifest.jsonl").read_text().splitlines()
+                self.assertEqual(len(rows), 1)
+                cfg = json.loads(rows[0])["config"]
+                self.assertEqual(cfg["environment"], "gym")
+                self.assertEqual(cfg["camera"], expected)
+                self.assertIsNone(cfg["cameras"])
+                self.assertTrue(cfg["autonomous"] and cfg["solve_contacts"])
+                self.assertEqual(cfg["formats"], ["events"])
+
+    def test_invalid_plans_fail_before_workers_launch(self):
+        for opts in ({"base": ClipConfig(camera="bad")},
+                     {"base": ClipConfig(cameras=["director", "director"])},
+                     {"base": ClipConfig(render=False), "tasks": ["video"]},
+                     {"splits": {"../train": (0, 1)}}, {"camera_mix": {"director": float("nan")}}):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                plan_bulk(BulkSpec(out_dir="unused", n_clips=1, **opts))
+
+
 if __name__ == "__main__":
     unittest.main()
