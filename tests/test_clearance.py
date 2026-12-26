@@ -37,6 +37,7 @@ class ClearanceTests(unittest.TestCase):
         from rim.physics import ballistic
 
         for name, seed, inbound in (("jump_ball", 1, False), ("drive_kick", 3, False),
+                                    ("pnr", 2, False), ("tov_step_out", 3, False),
                                     ("tov_charge", 2, False), ("alley_oop", 2, True),
                                     ("putback", 1, True), ("double_dribble", 1, True)):
             with self.subTest(name=name, seed=seed):
