@@ -9,3 +9,11 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.env
+.env.*
+/datasets/
+/renders/
+*.blend
+*.blend[0-9]
+*.unitypackage
+*.unitypackage:Zone.Identifier

@@ -7,7 +7,11 @@ from pathlib import Path
 
 PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(PKG_DIR)
-ASSETS_DIR = os.path.abspath(os.environ["SIM2RIM_ASSETS_DIR"]) if os.environ.get("SIM2RIM_ASSETS_DIR") else os.path.join(ROOT, "assets")
+# Wheels keep the shared HDRIs and spectators inside the package. Source and
+# editable installs use the same tree as the MakeHuman setup script.
+_BUNDLED = Path(PKG_DIR, "_bundled")
+_DEFAULT_ASSETS = _BUNDLED if _BUNDLED.is_dir() else Path(ROOT, "assets")
+ASSETS_DIR = os.path.abspath(os.environ.get("SIM2RIM_ASSETS_DIR") or _DEFAULT_ASSETS)
 
 _ASSETS_PREFIX = "@assets/"
 _SCENE_DICT_PATHS = {
