@@ -14,6 +14,7 @@ EVENT_LABELS = ["jump_ball", "tip", "possession_start", "possession_change", "in
 # shot value, so a made two cannot satisfy a request for a made three.
 OUTCOME_EVENTS = {
     "dunk": ("made", ("dunk", "dunk_onehand"), None),
+    "alley_oop_layup": ("made", "alley_oop_layup", 2),
     "alley_oop": ("made", ("alley_oop_dunk", "alley_oop_layup"), None),
     "putback": ("putback_attempt", None, None),
     "steal_pass": ("steal", "interception", None),

@@ -20,6 +20,7 @@ from .core.court import get_court
 from .sim.events import EventNotFound, event_selector, matching_event, preferred_start
 
 _DEFAULT_START = object()
+_DIRECTABLE = (*rules.CORE, *rules.SETS, "tipoff")
 START_MODES = rules.STARTS
 OUTCOMES = rules.OUTCOMES
 DEFENSE_SCHEMES = (*DEFENSES, "zone")
@@ -470,7 +471,7 @@ def _actions(frames, events):
         elif name == "action" and kind in (
             "charge_fall", "hands_on_knees", "call_for_ball", "box_out", "celebrate", "clap", "fist_pump",
         ):
-            for row in window(e["tick"], e["attrs"]["end_tick"]):
+            for row in window(e["tick"], e["attrs"].get("end_tick", e["tick"])):
                 row["action"][p] = kind
         elif name == "violation" and kind == "goaltending":
             for row in window(e["tick"] - 60, e["tick"] + 60):
@@ -748,7 +749,10 @@ def _record(options, required, cache_dir, fps):
             trial = rules.trial_seed(options["seed"], index)
             try:
                 candidate = dict(options, seed=trial, max_event_attempts=1)
-                if index and required == "steal" and options["outcomes"] is None and options["weights"] is None:
+                if (
+                    index and required == "steal" and options["start"] in _DIRECTABLE
+                    and options["outcomes"] is None and options["weights"] is None
+                ):
                     candidate["outcomes"] = ["steal_pass" if index % 2 else "steal_dribble"]
                 replay = rules.simulate(**candidate)
             except rules.EventSearchError as error:
@@ -873,11 +877,19 @@ def simulate(
     # None explicitly to request a seeded choice from the available openings.
     if start is _DEFAULT_START:
         start = None if required_event else "halfcourt"
+    if outcomes is not None and len(outcomes) == 0:
+        outcomes = None
     if required_event:
         preferred, proposal = _request(required_event)
         if start in (None, "random"):
             start = preferred
-        if outcomes is None and weights is None and proposal and start in (*rules.CORE[:-1], *rules.SETS, "tipoff"):
+            if outcomes is not None and start in (*rules.MOVES, *rules.CALLS):
+                from rim.signature import compatible
+
+                first = outcomes.partition(",")[0].strip() if isinstance(outcomes, str) else outcomes[0]
+                if not (compatible(start, first) if start in rules.MOVES else first == start):
+                    start = "halfcourt"
+        if outcomes is None and weights is None and proposal and start in _DIRECTABLE:
             outcomes = [proposal]
     if start in (None, "random") and autonomous:
         start = "halfcourt"

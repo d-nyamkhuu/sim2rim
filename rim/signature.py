@@ -238,6 +238,7 @@ def _transfer(game, outcome):
     game.owner[send:receive] = -1
     game.give(target)
     game.event("catch", kind="offensive" if putback else "lob")
+    game.event("gather")
     if not putback:
         game.hands[receive, target, 1-game.primary] = False
     if putback:
@@ -388,13 +389,19 @@ def _arc(launch, rim, kind, make, court):
     raise Infeasible("Could not find a miss off the rim")
 
 
+def compatible(start, outcome):
+    """Whether the opening's movement can end in the requested finish."""
+    default = _DEFAULT[start]
+    return outcome in (default, default.replace("make_", "miss_"))
+
+
 def opening(game, start, outcome=None):
     """Play a specialty opening and commit the result only after realized contact."""
     if start not in MOVES and start != "halfcourt":
         raise ValueError(f"Unsupported signature opening {start}")
     if start in MOVES:
         default = _DEFAULT[start]
-        if outcome and outcome not in (default, default.replace("make_", "miss_")):
+        if outcome and not compatible(start, outcome):
             raise ValueError(f"{start} is incompatible with {outcome}")
         outcome = outcome or default
     elif outcome not in ("dunk", "alley_oop", "putback", "block", "make_hook", "miss_hook", "alley_oop_layup", "make_floater", "miss_floater"):

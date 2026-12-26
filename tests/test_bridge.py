@@ -337,3 +337,16 @@ class ProductionBridge(unittest.TestCase):
         snapshot["ball_pos"][:] = 0
         np.testing.assert_array_equal(game.snapshot()["ball_pos"], frame["ball_pos"])
         self.assertTrue(frame["ball_pos"].any())
+
+    def test_directed_search_never_injects_incompatible_retries(self):
+        with self.assertRaises(EventNotFound) as exc:
+            simulate(1.2, 24, 1, start="euro_step", required_event="steal", max_event_attempts=2)
+        self.assertEqual(len(exc.exception.attempts), 2)
+        result = simulate(3, 24, 1, outcomes=["dunk"], required_event="action")
+        self.assertEqual(result["replay_metadata"]["start"], "halfcourt")
+        self.assertIn("dunk", [e["attrs"].get("kind") for e in result["events"] if e["type"] == "made"])
+        for selector in ("shot_start:alley_oop_layup", "shot_start:alley_oop_dunk", "alley_oop_layup"):
+            result = simulate(3, 24, 1, outcomes=[], required_event=selector, max_event_attempts=1)
+            if selector.startswith("shot_start"):
+                catch = next(e for e in result["events"] if e["type"] == "catch")
+                self.assertEqual(result["selection"]["tick"], catch["tick"])
