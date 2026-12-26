@@ -494,9 +494,10 @@ def _actions(frames, events):
                 for row in window(e["tick"], e["attrs"]["end"]):
                     row["action"][p] = "hesitation"
             elif name in ("screen", "pump_fake", "post_up", "spin_move", "behind_back"):
-                for row in window(e["tick"] - 24, e["tick"] + 24):
+                stop = e["attrs"].get("end_tick", e["tick"] + 24)
+                for row in window(e["tick"] - 24, stop):
                     if name == "screen":
-                        if np.linalg.norm(row["pos"][p] - f["pos"][p]) < 0.20:
+                        if "end_tick" in e["attrs"] or np.linalg.norm(row["pos"][p] - f["pos"][p]) < 0.20:
                             row["action"][p] = "screen"
                     elif row["ball_holder"] == p:
                         row["action"][p] = effects[name]
@@ -855,6 +856,8 @@ def simulate(
         raise TypeError("fixed_clock must be boolean")
     if type(n_refs) is not int or not 0 <= n_refs <= 3:
         raise ValueError("n_refs must be an integer from zero to three")
+    if not n_refs and required_event and event_selector(required_event)[0] == "referee_signal":
+        raise EventNotFound("Referee signals require at least one visible official")
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError("fps must be positive and finite")
     if not np.isfinite(warmup) or warmup < 0:
@@ -884,6 +887,7 @@ def simulate(
         "court": court,
         "board_shape": board_shape,
         "environment": environment,
+        "n_refs": n_refs,
         "defense": defense,
         "pace": pace,
         "hand": hand,

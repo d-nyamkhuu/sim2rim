@@ -290,3 +290,12 @@ class ProductionBridge(unittest.TestCase):
         miss = next(e for e in result["events"] if e["type"] == "missed")
         self.assertEqual(miss["attrs"]["kind"], "hook_shot")
         self.assertIn(miss["tick"], [e["tick"] for e in result["events"] if e["type"] == "rim_hit"])
+
+    def test_signals_need_a_visible_official(self):
+        with self.assertRaises(EventNotFound):
+            simulate(3, n_refs=0, required_event="referee_signal:ref_three")
+        for signal in ("ref_count", "ref_three"):
+            result = simulate(4, 24, 1, n_refs=1, required_event=f"referee_signal:{signal}")
+            event = next(e for e in result["events"] if e["type"] == "referee_signal" and e["attrs"]["kind"] == signal)
+            self.assertEqual(event["player"], 10)
+            self.assertEqual(result["frames"][event["frame"]]["action"][10], signal)
