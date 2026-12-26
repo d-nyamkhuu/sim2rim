@@ -83,8 +83,8 @@ def configure(scene, preset, device):
         else:
             raise RuntimeError("No supported Cycles GPU detected")
         scene.cycles.device = "GPU"
-        if backend == "OPTIX":
-            scene.cycles.denoiser = "OPTIX"
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        scene.cycles.denoising_use_gpu = True
     else:
         scene.cycles.device = "CPU"
     width, height, spp = PRESETS[preset]
