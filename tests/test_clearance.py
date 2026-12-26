@@ -127,17 +127,22 @@ class ClearanceTests(unittest.TestCase):
                     a = e["tick"]
                     b = next(c["tick"] for c in r.events if c["type"] == "catch" and c["tick"] > a)
                     self.assertEqual(r.owner[b], e["target"])
+                    if e is feed:
+                        cut = next(c["tick"] for c in r.events if c["type"] == "backdoor_cut")
+                        self.assertEqual(b-cut, 178)
                     self.assertEqual(sum(c["type"] == "bounce" and a < c["tick"] < b
                                          for c in r.events), int(e["bounce"]))
                     others = [i for i in range(10) if i not in (e["actor"], e["target"])]
                     pose = r.joints[a:b+1, others]
                     # Include cloth around the torso and shorts. A test of
                     # the shin alone misses the rising half of a bounce.
-                    segments = [("pelvis", "chest", .38)]
+                    segments = [("pelvis", "chest", .38), ("chest", "head", .34)]
                     for side in ("l_", "r_"):
-                        segments.extend([(side+"ankle", side+"knee", .24),
+                        segments.extend([(side+"heel", side+"toe", .22),
+                                         (side+"ankle", side+"knee", .24),
                                          (side+"knee", side+"hip", .29),
-                                         (side+"hand", side+"elbow", .22)])
+                                         (side+"hand", side+"elbow", .22),
+                                         (side+"elbow", side+"shoulder", .23)])
                     for start, end, minimum in segments:
                         p = pose[:, :, J[start]]
                         axis = pose[:, :, J[end]] - p
