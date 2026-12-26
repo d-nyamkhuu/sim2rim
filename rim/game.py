@@ -57,6 +57,8 @@ class Game:
             raise ValueError("Expected a positive finite duration")
         if scenario not in (*SCENARIOS, "live"):
             raise ValueError(f"Unknown opening {scenario}")
+        if hand == "random":
+            hand = "left" if rng(seed, "hand:0").random() < .18 else "right"
         if pace not in (1., 1.5) or hand not in ("left", "right"):
             raise ValueError("Expected pace 1 or 1.5, hand left or right")
         defense = "zone_23" if defense == "zone" else defense
@@ -85,7 +87,7 @@ class Game:
         self.owner = np.full(n, -1, np.int16)
         self.hands = np.zeros((n, 13, 2), bool)
         self.targets = np.full((n, 13, 2, 3), np.nan)
-        self.actors = lineup(seed)
+        self.actors = lineup(seed, hand=hand)
         self.floor = Floor(n, self.court, seed, defense, pace, formation(seed, self.court, scenario, hand))
         if scenario == "live":
             self.set_start(self.floor.xy[0], 0)
@@ -101,7 +103,7 @@ class Game:
         group, _ = routes(req, best)
         ball = propose(req, best, group, best["compact"])
         self.meta.update(request=req, attempts=choices)
-        self.actors = lineup(self.seed, req["actors"])
+        self.actors = lineup(self.seed, req["actors"], hand)
         for i in range(len(group)):
             self.style[i] = best["phase"]+.23*i+.5*(self.side < 0), best["cadence"]
         self.floor = Floor(len(self.owner), self.court, self.seed, self.floor.defense, self.pace,
@@ -141,11 +143,16 @@ class Game:
     def rim(self):
         return np.r_[self.floor.hoop(self.handler), self.court.rim[2]]
 
+    def _control(self, actor):
+        self.handler = int(actor)
+        self.primary = int(not self.actors[actor]["left_handed"])
+        self.side = 2*self.primary-1
+
     def set_start(self, xy, handler):
         if self.t:
             raise ValueError("Opening has already been committed")
         self.floor.xy[0, :len(xy)] = xy
-        self.handler = handler
+        self._control(handler)
         self.floor.facing[0] = unit(self.xy[handler]-self.xy)
         self.floor.facing[0, handler] = unit(self.rim()[:2]-self.xy[handler])
         self.ball[0] = self.grip(handler, 0)
@@ -198,7 +205,7 @@ class Game:
 
     def give(self, actor):
         previous = self.handler
-        self.handler = int(actor)
+        self._control(actor)
         self.owner[self.t] = actor
         self.hands[self.t] = False
         self.hands[self.t, actor] = True
@@ -397,6 +404,8 @@ class Game:
         self.event("gather")
         self.advance(takeoff, target, "shoot", paused=paused)
         self.carry(start, .37, .07, .74)
+        # A player dribbling with the weak hand now has a two-hand gather.
+        self._control(actor)
         if not paused:
             if self._jump(actor, land):
                 self.event("takeoff", tick=takeoff)
@@ -617,7 +626,8 @@ class Game:
             motion = solve(person["height"], floor.xy[indices, i], face[indices], ball[indices],
                            self.hands[indices, i], jump=floor.jump[indices, i],
                            phase=self.style[i, 0], cadence=self.style[i, 1],
-                           defender=stance[:, i], side=self.side, targets=targets[indices],
+                           defender=stance[:, i], side=-1 if person["left_handed"] else 1,
+                           targets=targets[indices],
                            focus=look[indices])
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
@@ -683,7 +693,7 @@ def main():
     parser.add_argument("--warmup", type=float, default=0.)
     parser.add_argument("--attack-sign", type=int, choices=(-1, 1), default=1)
     parser.add_argument("--pace", type=float, choices=[1., 1.5], default=1.)
-    parser.add_argument("--hand", choices=["left", "right"], default="right")
+    parser.add_argument("--hand", choices=["left", "right", "random"], default="right")
     parser.add_argument("--court", choices=(*COURTS, "pro"), default="nba")
     parser.add_argument("--defense", choices=(*DEFENSES, "zone"), default="man")
     parser.add_argument("--out", type=Path, required=True)

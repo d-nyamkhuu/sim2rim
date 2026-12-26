@@ -27,6 +27,24 @@ class GameOptions(unittest.TestCase):
         self.assertEqual(r.meta["clocks"][0]["game"], 720.)
         self.assertTrue(np.isfinite(r.joints).all())
 
+    def test_seeded_roster_and_handed_controls(self):
+        from rim.game import Game
+        from rim.team import lineup
+        people = lineup(3)
+        self.assertEqual(people, lineup(3))
+        self.assertNotEqual(people, lineup(8))
+        for team in (0, 1):
+            self.assertEqual(len({p["number"] for p in people if p["team"] == team}), 5)
+        for p in people:
+            self.assertTrue(.93 <= p["build"] <= 1.08)
+            self.assertEqual(p["left_handed"], p["hand"] == "left")
+        g = Game("live", 3, 5., 1., "left", "man", "nba")
+        self.assertEqual(g.primary, 0)
+        g.pass_to(2)
+        g.drive([8., 1.], cycles=1)
+        self.assertEqual(g.primary, int(g.actors[2]["hand"] == "right"))
+        self.assertTrue(g.hands[g.t, 2, g.primary])
+
     def test_invalid_options(self):
         for kw in (dict(warmup=-.1), dict(warmup=np.nan), dict(attack_sign=0)):
             with self.assertRaises(ValueError):

@@ -6,20 +6,26 @@ from .strategy import distance, sides
 from .timeline import HZ, rng
 
 
-def lineup(seed, core=()):
+def lineup(seed, core=(), hand="right"):
+    """Create stable athletes, drawing apparel and physical traits independently."""
+    numbers = [rng(seed, f"jersey:{team}").choice(100, 5, replace=False)
+               for team in range(2)]
     roster = []
     positions = ("PG", "SG", "SF", "PF", "C")
     for i in range(13):
         if i < 10:
             height = float(rng(seed, f"height-{i}").uniform(1.82, 2.1))
             person = dict(id=i, team=i%2, height=height, role="player",
-                          position=positions[i//2], number=(3, 11, 24, 33, 45)[i//2])
+                          position=positions[i//2], number=int(numbers[i%2][i//2]))
         else:
             height = float(rng(seed, f"height-{i}").uniform(1.73, 1.92))
             person = dict(id=i, team=-1, height=height, role="official",
                           position=("lead", "trail", "center")[i-10])
         if i < len(core):
             person.update(core[i])
+        left = hand == "left" if i == 0 else bool(rng(seed, f"hand:{i}").random() < .18)
+        person.update(left_handed=left, hand="left" if left else "right",
+                      build=float(rng(seed, f"build:{i}").uniform(.93, 1.08)))
         roster.append(person)
     return roster
 
