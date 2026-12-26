@@ -341,10 +341,11 @@ def _separate(shoes, feet, left, height, ball, root=None):
             point[:, i] += sign*delta
         if (gap > .02).any():
             _open_landing(tuple(p[:, i] for p in shoes), ground, previous, following,
-                          u, sign, gap, room[:, 1-i], left, height, root)
+                          u, sign, gap, room[:, 1-i], left, height, root, feet[:, 1-i])
 
 
-def _open_landing(shoe, ground, previous, following, weight, sign, gap, room, left, height, root):
+def _open_landing(shoe, ground, previous, following, weight, sign, gap, room,
+                  left, height, root, other_ground):
     """Clear the other foot on entry, then turn on the loaded heel."""
     ankle, heel, toe = shoe
     axis = toe-heel
@@ -370,13 +371,12 @@ def _open_landing(shoe, ground, previous, following, weight, sign, gap, room, le
         turn *= smooth((gap[k]-.02)/.07)
         # Hold the angle until the heel accepts weight. Lift the forefoot
         # through the pivot, settling it before the next toe push.
-        holds = list(runs(heel[a:b, 2] < 1.e-8))
-        if not holds:
-            continue
-        first, stop = max(holds, key=lambda span: span[1]-span[0])
+        # In double support keep the toe box clear until the departing
+        # shoe lifts. An interrupted contact can run out of time to turn.
+        clear = ~other_ground[a:b]
+        holds = runs((heel[a:b, 2] < 1.e-8) & clear)
+        first, stop = max(holds, key=lambda span: span[1]-span[0], default=(0, 0))
         span = min(stop-first-1, round(.12*HZ))
-        if span < 2:
-            continue
         # Unwind toward the departing hip as the body moves over
         # the foot. A long final stride leaves little room to transfer
         # weight if the forefoot stays pointed outside the hip.
@@ -385,16 +385,58 @@ def _open_landing(shoe, ground, previous, following, weight, sign, gap, room, le
             center = .65*heel[b-1]+.35*toe[b-1]-root[b-1]
             load = smooth((norm(center[:2])-.30*height)/(.04*height))
             unwind = load*np.clip(-inward[b-1], 0., .25)
-        turn = min(turn, 10.*span/HZ)
-        unwind = min(unwind, 12.*span/HZ-turn)
-        progress = smooth((np.arange(b-a)-first)/span)
-        landing[a:b] = turn*(1.-progress)-unwind*progress
-        rock[a:b] = .08*(turn+unwind)*4.*progress*(1.-progress)
+        if span < 2:
+            landing[a:b] = turn
+        else:
+            # Land with the requested opening even on a brief contact.
+            # Carry any remaining angle into the following swing.
+            unwind = min(unwind, 12.*span/HZ-turn)
+            progress = smooth((np.arange(b-a)-first)/span)
+            landing[a:b] = turn*(1.-progress)-unwind*progress
+            rock[a:b] = .08*(turn+unwind)*4.*progress*(1.-progress)
+        if root is not None:
+            _fit_turn(tuple(point[a:b] for point in shoe), pivot[a:b], direction[a:b],
+                      landing[a:b], rock[a:b], sign, inward[a:b], root[a:b], left[a:b], height)
     if not landing.any():
         return
     yaw = sign*((1.-weight)*landing[previous]+weight*landing[following])
+    _turn_shoe(shoe, pivot, direction, yaw, rock)
+
+
+def _fit_turn(shoe, pivot, direction, landing, rock, sign, inward, root, left, height):
+    """Find the feasible fraction of a pivot over the entire loaded step."""
+    hip = root+sign*.053*height*left
+    hip[:, 2] = .38*height
+
+    def feasible(fraction):
+        if np.any(abs(fraction*landing-inward) > np.maximum(abs(inward), np.deg2rad(36.))):
+            return False
+        moved = tuple(point.copy() for point in shoe)
+        _turn_shoe(moved, pivot, direction, fraction*sign*landing, fraction*rock)
+        ankle, heel, toe = moved
+        support = .65*heel+.35*toe-root
+        return (np.all(norm(ankle-hip) <= .487*height+1.e-10)
+                and np.all(norm(support[:, :2]) <= .34*height+1.e-10))
+
+    if feasible(1.):
+        return
+    # Keep one smooth gesture across the stance. Correcting individual
+    # ticks would move the loaded heel or change the shoe's yaw abruptly.
+    low, high = 0., 1.
+    for _ in range(12):
+        mid = .5*(low+high)
+        if feasible(mid):
+            low = mid
+        else:
+            high = mid
+    landing *= low
+    rock *= low
+
+
+def _turn_shoe(shoe, pivot, direction, yaw, rock):
     # Rotate the rigid shoe in its longitudinal plane around the heel,
     # then turn around the vertical through the same fixed heel point.
+    ankle, heel, toe = shoe
     c, s = np.cos(rock), np.sin(rock)
     for point in (ankle, toe):
         delta = point-heel
