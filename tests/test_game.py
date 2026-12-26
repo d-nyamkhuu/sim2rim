@@ -77,6 +77,28 @@ class GameTests(unittest.TestCase):
         release = next(e for e in r.events if e["type"] == "release")
         self.assertLess(release["tick"], 1.43*HZ)
 
+    def test_miss_landing_out_stops_play(self):
+        g = Game("live", 6, 6., 1., "right", "man", "nba")
+        xy = g.xy.copy()
+        xy[0], xy[1] = [13.3, 2.4], [12.8, 3.6]
+        g.set_start(xy, 0)
+        g.hold(30)
+        g.finish_shot(g.t, [1.55, .2, 3.5], "jumper")
+        events = {e["type"]: e for e in g.events}
+        self.assertEqual(events["out_of_bounds"]["tick"], events["bounce"]["tick"])
+        self.assertNotIn("rebound", events)
+        self.assertEqual(events["inbound"]["actor"]%2, 1)
+        self.assertLess(np.linalg.norm(np.diff(g.ball[:g.t+1], axis=0), axis=1).max()*HZ, 19.)
+
+    def test_clock_records_lineup_and_action(self):
+        for name, seconds in (("ncaa", 1200), ("nba", 720), ("fiba", 600), ("wnba", 600)):
+            g = Game("live", 7, 3., 1., "right", "switch", name)
+            g.pass_to(2)
+            state = g.clocks[0]
+            self.assertEqual((state["game"], state["handler"], state["target"]), (seconds, 0, 2))
+            self.assertEqual(state["action"], "pass")
+            self.assertEqual(state["marks"], [0, 1, 2, 3, 4])
+
     def test_invalid_inputs(self):
         for kw in (dict(scenario="unknown"), dict(duration=0), dict(court="fake"),
                    dict(pace=.2), dict(hand="either"), dict(defense="none")):

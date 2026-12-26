@@ -13,6 +13,8 @@ from .dimensions import COURTS
 from .gait import blur
 from .play import plan, request
 from .possession import propose
+from .official import out_bounce
+from .rules import Infeasible
 from .routes import SCENARIOS, right, routes, unit
 from .strategy import DEFENSES, distance, evaluate, sides
 from .team import Floor, lineup, opening as formation
@@ -44,7 +46,8 @@ class Game:
         self.handler = self.possession = self.drives = self.passes = 0
         self.previous = -1
         self.reset_clock = 30. if court == 'ncaa' else 24.
-        self.game_clock, self.shot_clock = 720., self.reset_clock
+        self.game_clock = {"nba": 720., "ncaa": 1200.}.get(court, 600.)
+        self.shot_clock = self.reset_clock
         self.score = [0, 0]
         self.events, self.decisions, self.clocks = [], [], []
         self.reads, self.aims = rng(seed, "reads"), rng(seed, "aims")
@@ -91,6 +94,11 @@ class Game:
             self.advance(best["times"]["catch"], self.floor.xy[0, self.handler], "pass", target=0)
             self.handler = 0
         self.advance(stop, self.floor.xy[stop, 0], "drive")
+        # Release unused recovery tracks. Preserve ballistic horizontal travel
+        # until the first grounded tick for players still aloft.
+        for i, track in enumerate(group):
+            ground = np.flatnonzero(track.jump[stop:] == 0.)
+            self.floor.locked[i] = stop+int(ground[0]) if len(ground) else len(track.xy)-1
         if scenario == "outlet":
             self.drive(self.rim()[:2], 2)
         else:
@@ -132,7 +140,9 @@ class Game:
             raise ValueError("Action outside simulation window")
         dt = 0. if paused else (stop-self.t)/HZ
         self.clocks.append(dict(tick=self.t, shot=self.shot_clock, game=self.game_clock,
-                                paused=bool(paused)))
+                                paused=bool(paused), action=action, handler=int(self.handler),
+                                target=int(kwargs.get("target", -1)),
+                                marks=list(map(int, self.floor.marks))))
         self.floor.move(stop, self.handler, goal, action, **kwargs)
         self.shot_clock = max(0., self.shot_clock-dt)
         self.game_clock = max(0., self.game_clock-dt)
@@ -350,7 +360,6 @@ class Game:
         trace = physics.shot(self.ball[release], velocity, 6*HZ, hoop)
         score = next((e for e in trace.events if e["type"] == "score"), None)
         if make is not None and (score is not None) != make:
-            from .rules import Infeasible
             raise Infeasible("Shot failed to realize the requested result")
         x = self.floor.xy[max(0, release-23), shooter]
         three = abs(x[1]) > self.court.corner or distance(x, hoop[:2]) > self.court.arc
@@ -371,11 +380,25 @@ class Game:
         eligible = (np.array([shooter]) if not restart else
                     sides(shooter)[1] if score else np.arange(10))
         path = trace.positions
+        out = out_bounce(trace.events, self.court) if not score and restart else None
+        dead = False
         samples = np.flatnonzero((np.arange(len(path)) > result) &
                                   (path[:, 2] > .83) & (path[:, 2] < 1.89))
         catch = None
-        for _ in range(5):
+        for _ in range(12):
             available = samples[samples > self.t-release]
+            if out is not None and not dead:
+                # An airborne ball may still be saved. A bounce on or beyond
+                # the line ends the live rebound and awards the other team.
+                available = available[available < out]
+                if not len(available):
+                    dead = True
+                    eligible = sides(shooter)[1]
+                    focus = path[out, :2]
+                    self.advance(release+out, self.xy[shooter], "rebound", focus=focus)
+                    self.event("out_of_bounds")
+                    self.event("whistle", actor=10, kind="out_of_bounds")
+                    continue
             if not len(available):
                 break
             p = self.xy[eligible]
@@ -388,39 +411,33 @@ class Game:
             horizon = int(available[k])
             focus = path[horizon, :2]
             until = release+horizon
-            action = "retrieve" if score else "rebound"
+            action = "retrieve" if score or dead else "rebound"
             self.advance(until, self.xy[shooter], action, focus=focus, chase=who,
-                         paused=kind == "free_throw")
+                         paused=dead or kind == "free_throw")
             pos = path[horizon]
             offsets = pos[:2]-self.xy[eligible]
             gaps = np.linalg.norm(offsets, axis=1)
             forward = np.sum(offsets*self.floor.facing[until, eligible], axis=1)
             cost = abs(gaps-.39)+.65*np.maximum(0., .22-forward)
             best = cost.argmin()
-            if gaps[best] < .69 and forward[best] > -.06:
+            in_play = score or dead or np.all(np.abs(self.xy[eligible[best]]) < self.floor.half)
+            if in_play and gaps[best] < .69 and forward[best] > -.06:
                 catch = int(eligible[best])
                 break
             samples = samples[samples > horizon+12]
         if catch is None:
-            # A loose ball may genuinely get away. Preserve its trajectory
-            # through the boundary. A subsequent dead ball is a camera cut.
-            first_out = np.flatnonzero((abs(path[:, :2]) > self.floor.half).any(axis=1))
-            tick = int(first_out[0]) if len(first_out) else self.t-release
-            self.event("out_of_bounds" if len(first_out) else "loose_ball", tick=release+tick)
-            self._trace(trace, release, self.t)
-            self.meta.setdefault("cuts", []).append(self.t+1)
-            catch = int(eligible[distance(self.xy[eligible], hoop[:2]).argmin()])
-            self.advance(self.t+1, self.xy[shooter], "hold", paused=True)
-            self.ball[self.t] = self.grip(catch, self.t)
-        else:
-            self._trace(trace, release, self.t)
+            # No supported hand contact. Never teleport the loose ball to a
+            # player or report a rebound that was not actually secured.
+            raise Infeasible("Loose ball could not be recovered within the pursuit window")
+        self._trace(trace, release, self.t)
         self.give(catch)
         self.event("catch")
         if not restart:
             self.shot_clock = self.reset_clock
             return
-        if score:
-            self.inbound()
+        if score or dead:
+            sideline = dead and abs(path[out, 1]) >= self.floor.half[1]
+            self.inbound(sideline=bool(sideline))
         else:
             self.event("rebound", offensive=catch%2 == shooter%2)
             if catch%2 == shooter%2:
