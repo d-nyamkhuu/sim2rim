@@ -40,6 +40,8 @@ class Officials(unittest.TestCase):
         feet = np.array([[1, 0], [0, 1], [1, 0], [0, 1], [1, 0]], bool)
         control = np.ones(len(feet), bool)
         self.assertEqual(travel(feet, control), (3, 1))
+        walk = np.array([[1, 0], [1, 1], [0, 1], [1, 1], [1, 0], [1, 1]], bool)
+        self.assertEqual(travel(walk, np.ones(len(walk), bool)), (5, 1))
         control[2] = False
         self.assertIsNone(travel(feet, control))
         self.assertIsNone(travel(np.ones_like(feet), control))
@@ -68,7 +70,13 @@ class Officials(unittest.TestCase):
         drive = np.zeros((60, 2))
         defender = np.zeros_like(drive)
         drive[:, 0] = np.linspace(2.0, 0.58, 60)
-        self.assertEqual(collision(drive, defender)[0], 59)
+        self.assertEqual(
+            collision(drive, defender)[0], int(np.flatnonzero(drive[:, 0] <= 0.65)[0])
+        )
+        self.assertIsNone(collision(defender, drive))
+        drifting = defender.copy()
+        drifting[:, 0] = np.linspace(-0.18, 0.0, 60)
+        self.assertIsNone(collision(drive, drifting, require_set=True))
         self.assertIsNone(collision(drive + 0.8, defender))
         self.assertIsNone(collision(drive[::-1], defender))
 
@@ -78,3 +86,21 @@ class Officials(unittest.TestCase):
             for y, t in ((7.0, 40), (8.0, 100))
         ]
         self.assertEqual(out_bounce(bounces, COURTS["nba"]), 100)
+
+    def test_takeoff_feet_control_ruling(self):
+        from rim.game import Game
+        from rim.staging import route
+
+        for sign in (-1, 1):
+            for offset, expected in ((0.16, 2), (0.33, 3)):
+                game = Game("live", 1, 3.0, 1.0, "right", "man", "nba")
+                shooter = int(sign < 0)
+                xy = game.xy.copy()
+                x = game.court.rim[0] - game.court.arc - offset
+                xy[shooter] = [sign * x, 0.0]
+                game.set_start(xy, shooter)
+                route(game, shooter, 90, xy[shooter])
+                game.shot("three", make=True)
+                score = next(e for e in game.events if e["type"] == "score")
+                self.assertEqual(score["points"], expected)
+                self.assertEqual(score["kind"], "jumper" if expected == 2 else "three")

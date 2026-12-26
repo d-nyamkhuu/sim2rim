@@ -3,13 +3,12 @@
 import numpy as np
 
 from . import official
-from .body import solve
 from .physics import GRAVITY, aim, ballistic, flight
 from .routes import unit
 from .rules import CALLS, OUTCOMES, Infeasible
 from .staging import formation, route, stopped_shot
 from .strategy import sides
-from .timeline import HZ, J
+from .timeline import HZ
 
 
 def _whistle(game, reason, actor, tick, *, foul=False, **details):
@@ -20,43 +19,29 @@ def _whistle(game, reason, actor, tick, *, foul=False, **details):
     game.event("whistle", 10, tick, kind=reason)
 
 
+def _stop_clock(game, tick):
+    """Split the action at the whistle without losing its lineup or target."""
+    i = max(i for i, c in enumerate(game.clocks) if c["tick"] <= tick)
+    state = game.clocks[i].copy()
+    elapsed = 0 if state["paused"] else (tick - state["tick"]) / HZ
+    game.game_clock = max(0.0, state["game"] - elapsed)
+    game.shot_clock = max(0.0, state["shot"] - elapsed)
+    if tick > state["tick"]:
+        i += 1
+        state["tick"] = tick
+        game.clocks.insert(i, state)
+    for c in game.clocks[i:]:
+        c.update(game=game.game_clock, shot=game.shot_clock, paused=True)
+
+
 def _turnover(game, reason, actor, tick, **details):
     offensive = reason in ("tov_charge", "moving_screen")
     _whistle(game, reason, actor, tick, foul=offensive, **details)
     game.event("turnover", actor, tick, kind=reason)
-    # Motion can continue through a whistle. Live time stops at the ruling.
-    if tick < game.t:
-        elapsed = (game.t - tick) / HZ
-        game.game_clock += elapsed
-        game.shot_clock += elapsed
-        game.clocks[:] = [c for c in game.clocks if c["tick"] < tick]
-        game.clocks.append(
-            {
-                "tick": tick,
-                "game": game.game_clock,
-                "shot": game.shot_clock,
-                "paused": True,
-            }
-        )
+    _stop_clock(game, tick)
     if game.t < game.end:
         game.hold(30, paused=True)
         game.inbound(team=1 - game.handler % 2, sideline=True)
-
-
-def _steps(game, actor):
-    n = game.t + 1
-    motion = solve(
-        game.actors[actor]["height"],
-        game.floor.xy[:n, actor],
-        game.floor.facing[:n, actor],
-        game.ball[:n],
-        game.hands[:n, actor],
-        jump=game.floor.jump[:n, actor],
-        phase=game.style[actor, 0],
-        cadence=game.style[actor, 1],
-        side=game.side,
-    )
-    return motion.feet, motion.joints[:, [J["l_toe"], J["r_toe"]], :2]
 
 
 def _violation(g, reason):
@@ -90,7 +75,7 @@ def _violation(g, reason):
         formation(g, p0=(1.6, 0.5))
         route(g, 0, 170, [-1.5, 0.5])
         g.drive(np.array([-1.5, 0.5]), cycles=3)
-        feet, toes = _steps(g, 0)
+        feet, toes = official.steps(g, 0)
         # Keep each shoe's last grounded coordinate through swing.
         ground = np.maximum.accumulate(np.arange(g.t + 1)[:, None] * feet, axis=0)
         tick = official.backcourt(
@@ -106,7 +91,7 @@ def _violation(g, reason):
         count = int(np.ceil(length / cycle))
         route(g, actor, count * cycle, dest)
         g.drive(np.array(dest), cycles=count)
-        feet, toes = _steps(g, actor)
+        feet, toes = official.steps(g, actor)
         out = np.flatnonzero(
             np.any(official.out_of_bounds(toes, g.court) & feet, axis=1)
             & (g.owner[: g.t + 1] == actor)
@@ -118,7 +103,7 @@ def _violation(g, reason):
         dest = g.xy[actor] + unit(g.rim()[:2] - g.xy[actor]) * 4.6
         route(g, actor, 178, dest)
         g.hold(178)
-        feet, _ = _steps(g, actor)
+        feet, _ = official.steps(g, actor)
         result = official.travel(feet[t:], g.hands[t : g.t + 1, actor].all(axis=1))
         if result is None:
             raise Infeasible("Not enough post-gather footfalls")
@@ -157,7 +142,9 @@ def _contact(g, reason):
     route(g, opponent, length, g.xy[opponent], g.xy[offender])
     g.drive(aim if offender == actor else g.xy[actor] + [0.85, -0.5])
     xy = g.floor.xy[start : g.t + 1]
-    hit = official.collision(xy[:, offender], xy[:, opponent])
+    hit = official.collision(
+        xy[:, offender], xy[:, opponent], require_set=reason == "tov_charge"
+    )
     if hit is None:
         raise Infeasible("No illegal contact")
     at, gap, speed = hit
@@ -284,7 +271,6 @@ def _shooting_foul(g, reason):
     release = round(69 / np.sqrt(g.pace))
     route(g, actor, release, g.xy[actor])
     route(g, defender, release, to, g.xy[actor])
-    clock, shot = g.game_clock, g.shot_clock
     if reason == "foul_reach":
         g.hold(release)
     else:
@@ -299,10 +285,7 @@ def _shooting_foul(g, reason):
     _whistle(
         g, foul, defender, at, foul=True, victim=actor, gap=gap, closing_speed=speed
     )
-    g.game_clock, g.shot_clock = max(0.0, clock - tick / HZ), max(0.0, shot - tick / HZ)
-    for e in g.clocks:
-        if e["tick"] >= at:
-            e.update(game=g.game_clock, shot=g.shot_clock, paused=True)
+    _stop_clock(g, at)
     if reason == "foul_reach":
         if g.t < g.end:
             g.inbound(team=actor % 2, sideline=True)
@@ -329,13 +312,14 @@ def _shooting_foul(g, reason):
 
 def _edge(g, reason):
     if reason == "buzzer_beater":
-        g.game_clock = 0.91
-        tick = round(g.game_clock * HZ)
+        tick = round(0.91 * HZ)
+        g.game_clock = tick / HZ
         g.shot("three", make=True, restart=False)
         release = next(e for e in g.events if e["type"] == "release")
         score = next(e for e in g.events if e["type"] == "score")
         if not release["tick"] < tick < score["tick"]:
             raise Infeasible("Shot outside buzzer window")
+        _stop_clock(g, tick)
         g.event("buzzer", actor=-1, tick=tick, kind="period_end")
         g.event("buzzer_beater", tick=score["tick"])
         if g.t < g.end:
@@ -344,21 +328,17 @@ def _edge(g, reason):
         # Place the near toe on the stripe, with both heels outside it.
         x = g.court.rim[0] - g.court.arc - 0.103 * g.actors[0]["height"]
         formation(g, p0=(x, 0), p1=(x + 1.35, 1.0))
-        route(g, 0, 90, [x, 0])
+        route(g, 0, round(69 / np.sqrt(g.pace)) - 23, [x, 0])
         g.shot("jumper", make=True)
         takeoff = next(e["tick"] for e in g.events if e["type"] == "takeoff")
-        feet, toes = _steps(g, 0)
+        feet, toes = official.steps(g, 0)
         dist = official.arc_distance(toes[takeoff, feet[takeoff]], g.court)
-        if not len(dist) or abs(min(dist)) > 0.03:
+        if not len(dist) or not -0.03 <= min(dist) <= 0.0:
             raise Infeasible("Shoes outside line tolerance")
         g.event("toe_on_line", actor=0, tick=takeoff, distance_m=float(min(dist)))
         score = next(e for e in g.events if e["type"] == "score")
-        g.score[0] += 2 - score["points"]
-        release = next(e for e in g.events if e["type"] == "release")
-        release.update(kind="jumper")
-        score.update(
-            points=2, score=g.score.copy(), kind="jumper", outcome="make_jumper"
-        )
+        if score["points"] != 2:
+            raise Infeasible("Award inconsistent with shooter plant")
 
 
 def _swat(g):

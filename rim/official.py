@@ -2,9 +2,10 @@
 
 import numpy as np
 
-from .gait import runs
+from .body import solve
+from .gait import blur, runs
 from .physics import RADIUS
-from .timeline import HZ
+from .timeline import HZ, J
 
 
 def out_of_bounds(xy, court):
@@ -46,7 +47,8 @@ def travel(feet, controlled):
         which = np.flatnonzero(plants)
         if len(which) >= 3:
             tick = start + which[2] + 1
-            pivot = np.flatnonzero(feet[start + which[0] + 1])
+            first = start + which[0] + 1
+            pivot = np.flatnonzero(feet[first] & ~feet[first - 1])
             return int(tick), int(pivot[0])
 
 
@@ -70,15 +72,24 @@ def goaltending(before, touch, rim):
     )
 
 
-def collision(incoming, opponent, *, limit=0.65):
-    """Closest approach between two bodies, with relative closing speed before contact."""
+def collision(incoming, opponent, *, limit=0.65, require_set=False):
+    """First contact caused by the incoming player, with approach in m/s."""
     gap = np.linalg.norm(incoming - opponent, axis=1)
-    i = int(gap.argmin())
-    if i and gap[i] <= limit:
+    crossed = np.flatnonzero((gap[1:] <= limit) & (gap[:-1] > limit))
+    if len(crossed):
+        i = int(crossed[0]) + 1
         start = max(0, i - 18)
-        speed = (gap[start] - gap[i]) * HZ / (i - start)
-        if speed > 0.2:
-            return i, float(gap[i]), float(speed)
+        seconds = (i - start) / HZ
+        direction = (opponent[start] - incoming[start]) / gap[start]
+        speed = np.dot(incoming[i] - incoming[start], direction) / seconds
+        other = np.dot(opponent[start] - opponent[i], direction) / seconds
+        if (
+            require_set
+            and np.linalg.norm(opponent[i] - opponent[start]) / seconds > 0.2
+        ):
+            return
+        if speed > max(0.2, other) and speed + other > 0.2:
+            return i, float(gap[i]), float(speed + other)
 
 
 def out_bounce(events, court):
@@ -88,3 +99,52 @@ def out_bounce(events, court):
             x, y, z = event["position"]
             if abs(z - RADIUS) < 1e-5 and out_of_bounds([x, y], court):
                 return event["tick"]
+
+
+def _motion(game, actor):
+    n = game.t + 1
+    motion = solve(
+        game.actors[actor]["height"],
+        game.floor.xy[:n, actor],
+        game.floor.facing[:n, actor],
+        game.ball[:n],
+        game.hands[:n, actor],
+        jump=game.floor.jump[:n, actor],
+        phase=game.style[actor, 0],
+        cadence=game.style[actor, 1],
+        side=game.side,
+        defender=blur(game.floor.defend[:n, actor], 56),
+    )
+    return motion
+
+
+def steps(game, actor):
+    motion = _motion(game, actor)
+    return motion.feet, motion.joints[:, [J["l_toe"], J["r_toe"]], :2]
+
+
+def shot_points(game, release, actor):
+    """Use last grounded soles for jump shots near the arc or corner stripe."""
+    sign = 1 - 2 * (actor % 2)
+    jump = game.floor.jump[: release + 1, actor]
+    ground = np.flatnonzero(jump <= 0)
+    takeoff = int(ground[-1]) if len(ground) else 0
+    here = game.floor.xy[takeoff, actor]
+    clearance = arc_distance(here, game.court, sign)
+    # The shoe cannot reach a stripe farther than a leg plus a shoe away.
+    if abs(clearance) > 0.67 * game.actors[actor]["height"]:
+        return 3 if clearance > 0 else 2
+    motion = _motion(game, actor)
+    support = np.flatnonzero(motion.feet[: release + 1].any(axis=1))
+    if not len(support):
+        from .rules import Infeasible
+
+        raise Infeasible("Cannot locate last plant before release")
+    tick = support[-1]
+    shoes = motion.joints[tick, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]]]
+    contact = shoes[np.tile(motion.feet[tick], 2) & (shoes[:, 2] < 0.025)]
+    if not len(contact):
+        from .rules import Infeasible
+
+        raise Infeasible("Supporting sole absent at release")
+    return 3 if np.all(arc_distance(contact[:, :2], game.court, sign) > 0) else 2
