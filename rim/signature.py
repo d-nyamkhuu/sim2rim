@@ -139,6 +139,9 @@ def _move(game, move, destination, side, exit_velocity):
                 catch, wide = .58, .27
         else:
             ahead, across, catch, wide = .36, .38, .33, .32
+            if move == "stepback_three":
+                # Keep the returning bounce clear of the lowered shoulder.
+                catch, wide = .42, .38
         launch = xy[k]+ahead*facing[k]+across*lateral
         contact = xy[stop]+catch*facing[stop]+wide*(2*end_hand-1)*right(facing[stop])
         point = np.r_[launch, .56*game.actors[actor]["height"]]

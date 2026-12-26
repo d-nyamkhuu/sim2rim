@@ -4,6 +4,7 @@ from numbers import Real
 
 import numpy as np
 
+from . import shooting
 from .anatomy import UP, Rig, axes, limb, norm, smooth, unit, xyz
 from .impulse import elevation
 from .gait import blur, runs, steps
@@ -111,7 +112,7 @@ def _cue(palm, shoulder, goal, active, ball, h):
             palm[ticks] += weight*(shoulder[ticks]+offset-rest[ticks])
 
 
-def _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig):
+def _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig, finish):
     """Load the wrist under a shot and flex into the release, in degrees."""
     neutral = 5. + 4.*swing + 4.*defender
     if not active.any():
@@ -135,6 +136,9 @@ def _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig):
     distance = norm(palm-shoulder)
     spare = smooth((.369*rig.height-distance)/(.045*rig.height))
     desired = (neutral+load)*spare + snap
+    if finish is not None:
+        angle, weight, _ = finish
+        desired += weight*(angle-desired)
 
     # At a compact gather the wrist must fold before the elbow can hit
     # its flexion limit. With the elbow at 146 degrees, the wrist lies
@@ -214,7 +218,7 @@ def _clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
     return True
 
 
-def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defender, ball_radius):
+def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defender, ball_radius, finish):
     h = rig.height
     desired = palm.copy()
     for attempt in range(5):
@@ -222,12 +226,14 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
         # The elbow moves backward as the hand drops and forward on a
         # high finish. Keep lateral space between elbow and rib cage.
         pole = np.cross(left, direction) + .48*outward
+        if finish is not None:
+            pole -= .39*finish[2, :, None]*outward
         # A rearward reach passes outside the rib cage. Continuing the
         # forward bend plane behind the hip lifts the elbow above the
         # shoulder, even with the hand dribbling below the waist.
         back = smooth(-((desired-shoulder)*f).sum(1)/(.31*h)) * smooth(-direction[:, 2]/.28)
         pole += back[:, None]*(1.2*outward - 1.3*UP)
-        flex = _wrist_flexion(active, ball, desired, shoulder, swing, defender, rig)
+        flex = _wrist_flexion(active, ball, desired, shoulder, swing, defender, rig, finish)
         elbow, wrist, palm, error = _articulated_arm(shoulder, desired, pole, rig.arm, flex)
 
         if ball_radius is None or attempt == 4:
@@ -246,8 +252,10 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
         goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
         active = hands[:, i]
         _cue(palm, shoulder, goal, active, ball, h)
+        finish = (shooting.follow(shots, i, h, palm, shoulder, f, outward, ball, active)
+                  if shots else None)
         elbow, wrist, palm, error = _reach_arm(rig, shoulder, palm, f, left, outward, ball, active,
-                                               swing, defender, ball_radius)
+                                               swing, defender, ball_radius, finish)
         for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):
             p[:, J[prefix+name]] = point
         reach[:, i] = error*active

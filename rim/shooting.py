@@ -39,13 +39,13 @@ def lift(ball, hands, targets, xy, facing, jump, height, radius, primary, kind):
     if t[0] < -48:
         knots.append((-40, [.213, .062, .622], [0., 0., .32]))
     knots.extend([
-        (set_tick, [.192, width, .842], [0., .22, 1.68]),
+        (set_tick, [.174, width, .842], [0., .22, 1.68]),
         (0, end, [.7, 0., .57]),
     ])
     ahead, across, z = curve(t, knots).T
     ball[:] = origin + height*(ahead[:, None]*f + across[:, None]*outside + z[:, None]*UP)
     hands[1:] = True
-    separate = 15 if running or kind in ("hook", "dunk") else 7
+    separate = 15 if running or kind in ("hook", "dunk") else 9
     hands[-separate:, 1-primary] = False
     # Roll around the sphere into the loaded hand. The guide hand pushes
     # against the side only and leaves before the wrist starts to turn.
@@ -68,3 +68,81 @@ def gather(game, start, release, kind):
          game.floor.jump[span, actor], game.actors[actor]["height"],
          game.court.ball_radius, game.primary, kind)
     return game.ball[release]
+
+
+def follow(shots, hand, h, palm, shoulder, f, outward, ball, active):
+    """Shape the shooting arm and the independent guide arm around contact.
+
+    Return wrist angle, blend and elbow tuck. Only free intervals are
+    re-posed. The last push can roll along the surface of the held ball.
+    """
+    pose = np.zeros((3, len(palm)))
+    for release, kind, primary in shots:
+        strong = hand == primary
+        raised = kind in ("jumper", "three", "set_shot", "free_throw")
+        dunk = kind in ("dunk", "alley_oop")
+        # A lob can be a one-hand catch. Do not invent a guide-hand touch.
+        grips = np.flatnonzero(active[max(0, release-20):release+1][::-1])
+        if not len(grips):
+            continue
+        last = release-grips[0]
+        if strong and last != release:
+            continue
+        hold = 34 if raised else 19
+        if kind in ("set_shot", "free_throw"):
+            hold = 48
+        if not strong or dunk:
+            hold = 6
+        # Stop before another touch. A short gap hands control smoothly
+        # back to the existing catch approach, even on a putback.
+        stop = min(len(palm), release+hold+52)
+        upcoming = np.flatnonzero(active[last+1:stop])
+        if len(upcoming):
+            stop = last+1+upcoming[0]
+        free = np.arange(last+1, stop)
+        dt = free-last
+        w = smooth((release+hold+52-free)/52)
+        if len(upcoming):
+            w *= smooth((stop-free)/min(32, stop-last))
+        if strong and not dunk:
+            # Intersect the ball with a nearly extended shoulder-to-palm
+            # reach. Select the lower point on the shot plane, rolling the
+            # hand underneath without moving the already aimed trajectory.
+            ray = ball[last]-shoulder[last]
+            r = np.linalg.norm(ball[last]-palm[last])
+            d = np.linalg.norm(ray)
+            axis = unit(ray)
+            tangent = unit(axis[2]*axis-UP, f[last])
+            cosine = np.clip((d*d+r*r-(.366*h)**2)/max(2*d*r, 1.e-8), .56, 1.)
+            normal = -cosine*axis + np.sqrt(1-cosine**2)*tangent
+            ix = np.arange(max(0, last-11), last+1)
+            ix = ix[active[ix]]
+            u = smooth((ix-last+11)/11)[:, None]
+            roll = unit((1-u)*unit(palm[ix]-ball[ix])+u*normal)
+            palm[ix] = ball[ix] + r*roll
+        anchor = (palm[last]-shoulder[last])/h
+        if strong:
+            # Finish the elbow, then let the hand fold toward the rim.
+            reach = unit(anchor+.065*f[last] - (.24 if dunk else .0)*UP)
+            end = .37*reach
+            move = 11
+        else:
+            # Peel outwards instead of following the launch vector.
+            end = .195*f[last]+.036*outward[last]+(.162 if raised else .023)*UP
+            move = 22
+        offset = anchor + smooth(dt[:, None]/move)*(end-anchor)
+        # Recover in front of the chest instead of pulling the hand
+        # directly down through the shoulder.
+        offset += .27*(1-w[:, None])*f[free]
+        palm[free] += w[:, None]*(shoulder[free]+h*offset-palm[free])
+
+        ticks = np.arange(max(0, last-31), stop)
+        age = ticks-last
+        weight = smooth((age+31)/14)
+        weight[age > 0] *= w
+        flex = -34.+82.*smooth((age+8)/18) if strong else 4.
+        pose[0, ticks] = flex
+        pose[1, ticks] = weight
+        if strong:
+            pose[2, ticks] = weight
+    return pose
