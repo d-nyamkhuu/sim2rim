@@ -1,0 +1,55 @@
+import unittest
+import numpy as np
+
+from rim.game import Game
+from rim.physics import ballistic
+from rim.rules import MOVES
+from rim.signature import opening
+
+
+class SignatureTests(unittest.TestCase):
+    def simulate(self, start="halfcourt", outcome=None):
+        game = Game("live", 1, 6., 1., "right", "man", "nba")
+        opening(game, start, outcome)
+        return game
+
+    def test_all_moves_realize_their_shots(self):
+        for name in MOVES:
+            with self.subTest(name=name):
+                game = self.simulate(name)
+                types = [e["type"] for e in game.events]
+                self.assertIn("release", types)
+                self.assertIn("score", types)
+                if name == "running_bank":
+                    self.assertIn("board_hit", types)
+                if name == "stepback_three":
+                    self.assertIn("stepback", types)
+                    self.assertEqual(game.score, [3, 0])
+
+    def test_airborne_receipts(self):
+        for outcome in ("alley_oop", "putback"):
+            game = self.simulate(outcome=outcome)
+            catch = next(e for e in game.events if e["type"] == "catch")
+            self.assertGreater(game.floor.jump[catch["tick"], catch["actor"]], 0.)
+            self.assertEqual(next(e["outcome"] for e in game.events if e["type"] == "score"), outcome)
+            if outcome == "putback":
+                self.assertTrue(any(e["type"] == "rim_hit" and e["tick"] < catch["tick"]
+                                    for e in game.events))
+
+    def test_block_is_a_touch_on_a_rising_free_ball(self):
+        g = self.simulate(outcome="block")
+        block = next(e for e in g.events if e["type"] == "block")
+        launch = next(e for e in g.events if e["type"] == "release")
+        a, b = launch["tick"], block["tick"]
+        np.testing.assert_allclose(g.ball[b], ballistic(g.ball[a], launch["velocity"], b-a))
+        self.assertGreater(g.ball[b, 2], g.ball[b-1, 2])
+        self.assertTrue(g.hands[b, block["actor"]].any())
+        self.assertEqual(g.owner[b], -1)
+        self.assertEqual(g.handler%2, 1)
+
+    def test_finish_selection(self):
+        for outcome in ("dunk", "make_hook", "make_floater", "miss_floater"):
+            game = self.simulate(outcome=outcome)
+            self.assertIn(outcome, [e.get("outcome") for e in game.events])
+        with self.assertRaises(ValueError):
+            self.simulate("stepback_three", "dunk")
