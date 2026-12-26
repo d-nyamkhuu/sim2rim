@@ -382,11 +382,14 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
         person_tols.append(tol)
 
     bench = [ob for ob in bpy.data.objects if ob.get("ignore_category")]
+    def bench_samples(mesh):
+        verts = mesh.vertices
+        return np.array([tuple(verts[int(i)].co) for i in np.linspace(0, len(verts) - 1, 16, dtype=int)])
+
     samples = {}
     for ob in bench:
-        if ob.data.name not in samples:
-            verts = ob.data.vertices
-            samples[ob.data.name] = np.array([tuple(verts[int(i)].co) for i in np.linspace(0, len(verts) - 1, 16, dtype=int)])
+        if ob.data.shape_keys is None and ob.data.name not in samples:
+            samples[ob.data.name] = bench_samples(ob.data)
     hoop_keys = [(key, ob) for key, ob in hoops.items() if key.startswith(("rim", "backboard"))]
 
     hidden = [(ob, ob.hide_viewport) for ob in bpy.data.objects if is_occluder_excluded(ob, ctx.glass)]
@@ -414,7 +417,7 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
         # Precompute static bench world corners & sample points once (recompute per frame only if animated/parented).
         static_bench = {}
         for ob in bench:
-            if ob.animation_data is None and ob.parent is None:
+            if ob.animation_data is None and ob.parent is None and ob.data.shape_keys is None:
                 M = np.asarray(ob.evaluated_get(deps).matrix_world)
                 static_bench[ob.name] = (
                     np.asarray(ob.bound_box) @ M[:3, :3].T + M[:3, 3],
@@ -480,9 +483,11 @@ def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str,
                 if (sb := static_bench.get(ob.name)) is not None:
                     corners, surface = sb
                 else:
-                    M = np.asarray(ob.evaluated_get(deps).matrix_world)
-                    corners = np.asarray(ob.bound_box) @ M[:3, :3].T + M[:3, 3]
-                    surface = samples[ob.data.name] @ M[:3, :3].T + M[:3, 3]
+                    evaluated = ob.evaluated_get(deps)
+                    M = np.asarray(evaluated.matrix_world)
+                    corners = np.asarray(evaluated.bound_box) @ M[:3, :3].T + M[:3, 3]
+                    local_samples = bench_samples(evaluated.data) if ob.data.shape_keys is not None else samples[ob.data.name]
+                    surface = local_samples @ M[:3, :3].T + M[:3, 3]
                 frame_bench.append((ob, corners, surface))
 
             for vi, vw in enumerate(views):

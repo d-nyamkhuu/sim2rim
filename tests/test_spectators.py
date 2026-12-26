@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from sim2rim.core.paths import ROOT, spectator_files
+from sim2rim.render.crowd_motion import gestures, responses
 from sim2rim.render.seating import choose_spectator
 
 CROWD = Path(ROOT, "assets", "crowd")
@@ -58,6 +59,31 @@ class SpectatorTests(unittest.TestCase):
                 self.assertGreater(len(data["F"]), 9000)
                 self.assertLess(len(data["far_F"]), 3300)
         self.assertTrue({"sit", "sit_lean", "sit_clap", "sit_wave", "stand", "stand_cheer", "stand_clap"} <= poses)
+
+    def test_event_response_respects_team_and_play_boundaries(self):
+        events = [dict(frame=0, team=1, type="made"), dict(frame=16, team=0, type="shot_start")]
+        rx = responses(48, 24, events, [14])
+        self.assertGreater(rx[1, :14].max(), 0.6)
+        self.assertTrue(np.all(rx[1, 14:] == 0))
+        self.assertTrue(np.all(rx[0, :16] == 0))
+        self.assertAlmostEqual(rx[0].max(), 0.50, delta=0.01)
+
+    def test_reactions_keep_hips_and_shoes_planted(self):
+        t = np.arange(48) / 24
+        rx = responses(48, 24, [dict(frame=1, team=0, type="made")], [])[0]
+        for path in sorted(CROWD.glob("c1_*.npz")):
+            with self.subTest(path=path.name), np.load(path) as data:
+                v, pose = data["V"], str(data["pose"])
+                fixed = v[:, 2] <= (0.60 if pose.startswith("sit") else 0.96)
+                keys = list(gestures(v, pose, t, rx, np.random.default_rng(29)))
+                self.assertEqual(len(keys), 2 + int(pose.endswith(("_clap", "_wave", "_cheer"))))
+                for _, delta, curve in keys:
+                    self.assertTrue(np.all(np.abs(curve) <= 1))
+                    self.assertTrue(np.all(delta[fixed] == 0))
+                    self.assertGreater(np.ptp(curve), 0.1)
+                    self.assertGreater(np.max(np.abs(delta)), 0.002)
+                other = next(gestures(v, pose, t, rx, np.random.default_rng(30)))
+                self.assertFalse(np.array_equal(keys[0][2], other[2]))
 
     def test_external_crowd_selection(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SIM2RIM_ASSETS_DIR=tmp):

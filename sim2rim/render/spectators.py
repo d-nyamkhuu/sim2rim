@@ -11,7 +11,8 @@ import bpy
 import numpy as np
 
 from sim2rim.core.paths import spectator_files
-from sim2rim.render.bl_dsl import ShaderGraph, animate, fill_mesh, set_ray_visibility
+from sim2rim.render.bl_dsl import ShaderGraph, animate, fill_mesh, get_verts, set_ray_visibility
+from sim2rim.render.crowd_motion import gestures, responses
 from sim2rim.render.seating import choose_spectator
 
 
@@ -225,32 +226,47 @@ def _spawn_gn_instances(col, protos, pos, yaw, rng, *, kind="sit", stand_frac=0.
 @dataclass
 class CrowdController:
     cuts: list[int] = field(default_factory=list)
-    groups: list = field(default_factory=list)
     budget: int = 0
+    attack_sign: int = 1
     labels_only: bool = False
     t: np.ndarray | None = None
     reactions: np.ndarray | None = None
     team_mats: list | None = None
     coach_mat: object = None
 
-    def setup_motion(self, ctx, col, rng, *, n_groups: int = 28, budget: int = 300) -> None:
-        T, fps = ctx.n_frames, float(ctx.cfg["fps"])
-        t, groups = np.arange(T) / fps, []
-        for g in range(n_groups):
-            e = bpy.data.objects.new(f"crowd_grp_{g}", None)
-            col.objects.link(e)
-            f, ph, amp = rng.uniform(0.12, 0.55, 3), rng.uniform(0, 6.28, 3), np.array([0.012, 0.012, 0.0]) * rng.uniform(0.5, 1.6)
-            loc = np.stack([amp[i] * (np.sin(2 * np.pi * f[i] * t + ph[i]) + 0.4 * np.sin(2 * np.pi * 2.7 * f[i] * t + 2 * ph[i]))
-                            for i in range(3)], -1)
-            animate(e, loc=loc, cuts=ctx.cuts)
-            groups.append(e)
-        reactions = np.zeros((2, T))
-        for ev in ctx.cfg.get("events", []):
-            if ev["team"] in (0, 1) and ev["type"] in ("shot_start", "made"):
-                made = ev["type"] == "made"
-                phase = np.clip((t - ev["frame"] / fps) / (1.1 if made else 0.65), 0, 1)
-                reactions[ev["team"]] += (0.14 if made else 0.08) * np.sin(np.pi * phase) ** 2
-        self.cuts, self.groups, self.budget, self.t, self.reactions = ctx.cuts, groups, budget, t, reactions
+    def setup_motion(self, ctx, *, budget: int = 140) -> None:
+        fps = float(ctx.cfg["fps"])
+        self.cuts, self.budget = ctx.cuts, budget
+        self.attack_sign = (ctx.cfg.get("replay_metadata") or {}).get("attack_sign", 1)
+        self.t = np.arange(ctx.n_frames) / fps
+        self.reactions = responses(ctx.n_frames, fps, ctx.cfg.get("events", ()), ctx.cuts)
+
+    def animate_person(self, ob, tag, rng):
+        # Private shape keys for the front rows only. No shared mesh or
+        # world transform is changed, even with a one-model library.
+        ob.data = ob.data.copy()
+        v = get_verts(ob.data, np.float64)
+        if tag.startswith(("sp_bench", "sp_staff")):
+            team = int(ob.location.x * self.attack_sign >= 0)
+            rx = self.reactions[team]
+        else:
+            team = int(rng.integers(2))
+            rx = np.maximum(self.reactions[team], 0.28 * self.reactions[1 - team])
+        delay = rng.uniform(0.08, 0.41)
+        reaction = np.zeros_like(self.t)
+        for start, end in zip([0, *self.cuts], [*self.cuts, len(self.t)]):
+            t = self.t[start:end]
+            if len(t):
+                reaction[start:end] = np.interp(t - delay, t, rx[start:end], left=0)
+        reaction *= rng.uniform(0.58, 1.16)
+        ob.shape_key_add(name="Basis")
+        curves = {}
+        for name, delta, drive in gestures(v, ob.data["crowd_pose"], self.t, reaction, rng, desk=tag == "sp_table"):
+            key = ob.shape_key_add(name=name, from_mix=False)
+            key.slider_min = -1
+            key.data.foreach_set("co", (v + delta).astype(np.float32).ravel())
+            curves[(key.path_from_id("value"), 0)] = drive
+        animate(ob.data.shape_keys, extra=curves, cuts=self.cuts)
 
 
 def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
@@ -258,10 +274,9 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
     n = len(pos)
     if n == 0:
         return 0
-    rng, ctrl = np.random.default_rng(int(rng.integers(1 << 30))), (crowd or CrowdController())
+    seed = int(rng.integers(1 << 30))
+    rng, ctrl = np.random.default_rng(seed), (crowd or CrowdController())
     if far and ctrl.labels_only:
-        if lively and ctrl.groups:
-            ctrl.budget = max(0, ctrl.budget - n)
         return n
     if far and not lively:
         protos = protos.get("far", protos)
@@ -292,27 +307,12 @@ def spawn(col, protos, pos, yaw, rng, kind="sit", stand_frac=0.03, tag="sp",
         set_ray_visibility(ob, shadow=cast_shadow, diffuse=(not far), glossy=(glossy if far else None),
                            motion_blur=False, camera_cull=far)
         col.objects.link(ob)
-        if lively and ctrl.groups and ctrl.budget > 0:
-            ctrl.budget -= 1
-            ob.parent = ctrl.groups[int(rng.integers(len(ctrl.groups)))]
-            rock = None
-            if not far and tag != "sp_table" and rng.random() < 0.05:
-                f, ph = rng.uniform(0.08, 0.3), rng.uniform(0, 6.28)
-                rock = 0.07 * np.clip(np.sin(2 * np.pi * f * ctrl.t + ph) * 1.5, -1, 1)
-            if tag.startswith(("sp_bench", "sp_staff", "sp_cs")) and ctrl.reactions is not None:
-                rx = ctrl.reactions.max(axis=0) * 0.6 if tag.startswith("sp_cs") else ctrl.reactions[int(pos[k, 0] >= 0)]
-                if rx.any():
-                    resp = np.interp(ctrl.t - (0.10 + 0.25 * abs(math.sin(float(pos[k, 0]) * 13.7))), ctrl.t, rx, left=0)
-                    rock = resp if rock is None else rock + resp
-            if rock is not None:
-                ob.rotation_mode = "XYZ"
-                if me["crowd_pose"].startswith("sit"):
-                    # Pitch around the origin under the pelvis would drive
-                    # the shoes through the tread. Swivel within the row's
-                    # original yaw allowance, preserving both contact planes.
-                    turn = angle - yaw[k]
-                    swivel = np.clip(turn - math.copysign(0.16, turn) * rock, -0.035, 0.035)
-                    animate(ob, extra={("rotation_euler", 2): yaw[k] + swivel}, cuts=ctrl.cuts)
-                else:
-                    animate(ob, extra={("rotation_euler", 1): rock}, cuts=ctrl.cuts)
+        if lively and ctrl.t is not None and (not far or ctrl.budget > 0):
+            # Keep courtside people independent of bowl attendance and
+            # labels-only pruning. Do not consume any seat selection draws.
+            motion = np.random.default_rng([seed, k, 826])
+            if not far or motion.random() < 0.62:
+                if far:
+                    ctrl.budget -= 1
+                ctrl.animate_person(ob, tag, motion)
     return n

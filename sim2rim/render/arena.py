@@ -259,7 +259,7 @@ def build_arena(ctx, col) -> None:
                                        emit_strength=env.get("board_emit", 1.2) * 0.8)) if env.get("board_texture") else None)
     crowd = CrowdController(cuts=ctx.cuts, labels_only=ctx.stage in ("cpu", "labels", "id"))
     if env.get("crowd_motion", True) and ctx.n_frames > 1:
-        crowd.setup_motion(ctx, col, rng)
+        crowd.setup_motion(ctx)
 
     n_crowd = 0
     for nm in ("far", "near", "left", "right"):
@@ -371,7 +371,7 @@ def build_gym(ctx, col) -> None:
                             team_mats=[crowd_material([rgb], team_share=0.90) for rgb in team_cols] if team_cols else None,
                             coach_mat=crowd_material(team_cols, dim=0.35, team_share=0.22) if team_cols else None)
     if env.get("crowd_motion", True) and ctx.n_frames > 1:
-        crowd.setup_motion(ctx, col, rng, n_groups=16, budget=200)
+        crowd.setup_motion(ctx, budget=80)
     n_crowd = 0
     for nm in ("far", "near"):
         if nm in skip:
