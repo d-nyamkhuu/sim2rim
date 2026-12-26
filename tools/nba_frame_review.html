@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Footage review</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.4 system-ui;
+      background: #0e1317;
+      color: #eef2f4;
+    }
+    body {
+      margin: 1.3rem auto;
+      padding: 0 1rem;
+      max-width: 1080px;
+    }
+    h1 {
+      font-size: 1.6rem;
+      margin: 0.35rem 0;
+    }
+    header,
+    .controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+    }
+    header {
+      justify-content: space-between;
+      margin-bottom: 1rem;
+    }
+    img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: #151a20;
+    }
+    button,
+    select {
+      background: #273139;
+      color: inherit;
+      border: 1px solid #58666f;
+      padding: 0.48rem 0.65rem;
+      border-radius: 0.35rem;
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+    }
+    input {
+      flex: 1;
+      min-width: 150px;
+      accent-color: #6ecac6;
+    }
+    .controls {
+      margin: 0.65rem 0;
+    }
+    p {
+      color: #bdc8ce;
+      font-size: 0.9rem;
+    }
+    a {
+      color: #8adbd3;
+    }
+    output {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+  <body>
+    <header>
+      <h1>Footage review</h1>
+      <select id="play" aria-label="Choose play"></select>
+    </header>
+    <img
+      id="image"
+      width="1040"
+      height="590"
+      alt="Original broadcast and updated render above, with shooter close-ups from the broadcast, previous render and updated render below"
+    />
+    <div class="controls">
+      <button id="back" aria-label="Previous source frame">←</button
+      ><button id="forward" aria-label="Next source frame">→</button>
+      <button id="toggle">Play</button
+      ><select id="speed" aria-label="Playback speed">
+        <option value="1">1×</option>
+        <option value=".5">½×</option>
+        <option selected value=".25">¼×</option>
+      </select>
+      <input
+        type="range"
+        id="frame"
+        min="0"
+        step="1"
+        aria-label="Source frame"
+      />
+      <button id="release">Jump to anchor</button>
+    </div>
+    <output id="readout"></output>
+    <p id="instructions">
+      Each step advances one broadcast frame and one updated render frame. The
+      previous render uses its closest sample in time. Shooter close-ups follow the player. Use
+      the wide views to judge displacement against the court. The arrow keys
+      step, and the space bar plays or pauses.
+    </p>
+    <a id="source">Source footage</a> · <a id="map">Frame map (CSV)</a>
+    <script>
+      const plays = __PLAYS__;
+      const el = (id) => document.getElementById(id);
+      const select = el("play"),
+        frame = el("frame"),
+        image = el("image"),
+        toggle = el("toggle");
+      const defaultInstructions = el("instructions").textContent;
+      const defaultAlt = image.alt;
+      let play,
+        index = 0,
+        clock = 0;
+      for (const p of plays) {
+        const o = document.createElement("option");
+        o.value = p.key;
+        o.textContent = p.title;
+        select.append(o);
+      }
+      function stop() {
+        clearInterval(clock);
+        clock = 0;
+        toggle.textContent = "Play";
+      }
+      function show(n) {
+        index = Math.max(0, Math.min(play.count - 1, n));
+        frame.value = index;
+        image.src = play.key + "/" + String(index).padStart(4, "0") + ".jpg";
+        el("readout").textContent =
+          "Source frame " +
+          (play.first + index) +
+          "  ·  Updated frame " +
+          ((play.simStart || 0) + index) +
+          " / " +
+          ((play.simStart || 0) + play.count - 1) +
+          "  ·  " +
+          play.rate.toFixed(2) +
+          " fps";
+        el("back").disabled = index === 0;
+        el("forward").disabled = index === play.count - 1;
+      }
+      function choose() {
+        stop();
+        play = plays.find((p) => p.key === select.value);
+        el("instructions").textContent = play.instructions || defaultInstructions;
+        image.alt = play.alt || defaultAlt;
+        frame.max = play.count - 1;
+        el("source").href = play.url;
+        el("map").href = play.key + "/frames.csv";
+        show(play.shot);
+      }
+      function run() {
+        stop();
+        if (index === play.count - 1) show(0);
+        toggle.textContent = "Pause";
+        clock = setInterval(
+          () => {
+            if (index === play.count - 1) {
+              stop();
+              return;
+            }
+            show(index + 1);
+          },
+          1000 / (play.rate * Number(el("speed").value)),
+        );
+      }
+      function step(n) {
+        stop();
+        show(index + n);
+      }
+      select.onchange = choose;
+      frame.oninput = () => {
+        stop();
+        show(Number(frame.value));
+      };
+      el("back").onclick = () => step(-1);
+      el("forward").onclick = () => step(1);
+      el("release").onclick = () => {
+        stop();
+        show(play.shot);
+      };
+      toggle.onclick = () => (clock ? stop() : run());
+      el("speed").onchange = () => {
+        if (clock) run();
+      };
+      window.onkeydown = (e) => {
+        if (
+          e.target.tagName === "SELECT" ||
+          (e.target === frame && e.key !== " ")
+        )
+          return;
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          step(e.key === "ArrowLeft" ? -1 : 1);
+        }
+        if (e.key === " " && e.target.tagName !== "BUTTON") {
+          e.preventDefault();
+          toggle.click();
+        }
+      };
+      choose();
+    </script>
+  </body>
+</html>

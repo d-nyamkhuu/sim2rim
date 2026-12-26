@@ -45,6 +45,7 @@ package-dir = {"sim2rim._bundled" = "assets"}
 include-package-data = false
 
 [tool.setuptools.package-data]
+"tools" = ["nba_frame_review.html"]
 "sim2rim" = ["replay_viewer.html"]
 "sim2rim.assets" = ["fonts/DejaVuSans-Bold.ttf", "fonts/LICENSE"]
 "sim2rim._bundled" = ["crowd/c1_*.npz", "hdri/indoor/*.hdr", "hdri/outdoor/*.hdr"]

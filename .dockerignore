@@ -10,6 +10,7 @@
 !sim2rim/assets/fonts/DejaVuSans-Bold.ttf
 !sim2rim/assets/fonts/LICENSE
 !tools/*.py
+!tools/nba_frame_review.html
 !tools/mpfb/setup.sh
 !tools/realism/*.py
 !tools/evaluation/*.py
