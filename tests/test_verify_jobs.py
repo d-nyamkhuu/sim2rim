@@ -63,3 +63,24 @@ class SelectedExportTests(unittest.TestCase):
         self.assertTrue(verify_clip(self.root, progress=None).ok)
         (self.root / "video.mp4").write_bytes(b"damaged")
         self.assertFalse(verify_clip(self.root, progress=None).ok)
+
+    def test_missing_implicit_narration_and_yolo_link(self):
+        cfg = ClipConfig(seed=3, duration=.1, fps=30, environment="outdoor", render=False,
+                         mpfb=False, formats=["events", "yolo"])
+        generate_clip(cfg, self.root, progress=lambda _: None)
+        self.assertTrue(verify_clip(self.root, progress=None).ok)
+        (self.root / "labels/play_by_play.json").unlink()
+        (self.root / "labels/yolo/pose/images/rgb_0002.jpg").unlink()
+        report = verify_clip(self.root, progress=None)
+        self.assertIn("Missing play-by-play", report.errors)
+        self.assertIn("yolo pose images do not cover all frames", report.errors)
+
+    def test_late_coco_annotation_is_checked(self):
+        cfg = ClipConfig(seed=3, duration=.1, fps=30, environment="outdoor", render=False, mpfb=False, formats=["coco"])
+        generate_clip(cfg, self.root, progress=lambda _: None)
+        path = self.root / "labels/coco/instances_keypoints.json"
+        data = json.loads(path.read_text())
+        data["annotations"] = [{"id": i, "image_id": 1, "category_id": 3, "bbox": [0, 0, 5, 5]} for i in range(4001)]
+        data["annotations"][-1]["bbox"][2] = -1
+        path.write_text(json.dumps(data))
+        self.assertIn("bad bbox", verify_clip(self.root, progress=None).errors[0])

@@ -83,7 +83,7 @@ def _verify_view(rep, redraw_frame, redraw):
             rep.fail("Camera frame sequence mismatch")
     if "ava" in formats and not Path(lab, "ava/actions.csv").is_file():
         rep.fail("Missing AVA actions")
-    if "play_by_play" in formats and not Path(lab, "play_by_play.json").is_file():
+    if {"events", "play_by_play"} & formats and not Path(lab, "play_by_play.json").is_file():
         rep.fail("Missing play-by-play")
     if "crops" in formats and meta.get("render") and not Path(lab, "crops/crops.jsonl").is_file():
         rep.fail("Missing crop index")
@@ -102,7 +102,7 @@ def _verify_view(rep, redraw_frame, redraw):
         if len(coco.imgs) != T:
             rep.fail(f"coco image count {len(coco.imgs)} != {T}")
         nmask_ok = nmask = 0
-        for aid, a in list(coco.anns.items())[:4000]:
+        for aid, a in coco.anns.items():
             x, y, w, h = a["bbox"]
             if w <= 0 or h <= 0 or x < -0.5 or y < -0.5 or x + w > W + 0.5 or y + h > H + 0.5:
                 rep.fail(f"bad bbox {a['bbox']}")
@@ -170,8 +170,15 @@ def _verify_view(rep, redraw_frame, redraw):
             keys = {ln.split(":", 1)[0] for ln in yaml_txt.splitlines() if ":" in ln and not ln.startswith(" ")}
             if not {"train", "val"} <= keys or "path" in keys:
                 rep.fail(f"yolo {sub}/data.yaml needs train+val keys and no relative path: key")
-        if any(not f.startswith("rgb_") for f in os.listdir(os.path.join(ydir, "detect", "images")) if f.endswith((".jpg", ".png"))):
-            rep.fail("non-rgb images inside YOLO images dir")
+            # GT-only and --drop-frames clips retain links for each frame.
+            # Only require a readable target when RGB was requested and kept.
+            images = Path(ydir, sub, "images")
+            names = {p.name for p in images.iterdir() if p.suffix in (".jpg", ".png")}
+            if names != {f"rgb_{i + 1:04d}.jpg" for i in range(T)}:
+                rep.fail(f"yolo {sub} images do not cover all frames")
+            if meta.get("render") and meta.get("storage", {}).get("keep_frames"):
+                if any(not (images / name).is_file() for name in names):
+                    rep.fail(f"yolo {sub} has broken image links")
         for sub, ncol in (("detect", 5), ("pose", 5 + 17 * 3), ("court", 5 + 33 * 3)):
             files = sorted(os.listdir(os.path.join(ydir, sub, "labels")))
             if set(files) != {f"rgb_{i + 1:04d}.txt" for i in range(T)}:
