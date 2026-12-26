@@ -222,10 +222,15 @@ class ClipConfig:
     id_pass: bool = True
     lens_distortion: bool = False
     cameras: list[str] | None = None
+    fixed_clock: bool = True
+    motion_catalog: str | None = None
+    solve_contacts: bool = False
     autonomous: bool = False
     cache_dir: str | None = None
 
     def __post_init__(self):
+        if self.motion_catalog is not None:
+            self.motion_catalog = os.fspath(self.motion_catalog)
         if self.cache_dir is not None:
             self.cache_dir = os.fspath(self.cache_dir)
 
@@ -651,6 +656,14 @@ def config_fingerprint(cfg: ClipConfig) -> str:
     """Stable hash of every ClipConfig field that affects a clip's rendered content or labels."""
     import hashlib
     d = {k: v for k, v in asdict(cfg).items() if k not in _FINGERPRINT_EXCLUDE}
+    # Every recording uses the same 120 Hz clock, including older configurations.
+    d.pop("fixed_clock")
+    catalog = d.pop("motion_catalog")
+    if catalog is not None:
+        from .sim.matching import catalog_digest
+        d["motion_catalog_sha256"] = catalog_digest(catalog)
+    if not d["solve_contacts"]:
+        d.pop("solve_contacts")
     d["engine"] = "rim"
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=_json_default).encode()).hexdigest()[:16]
 
@@ -1001,6 +1014,7 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
                    weights=cfg.outcome_weights, defense=cfg.defense, pace=cfg.pace,
                    board_shape=sample_board_shape(cfg.seed, env_type), environment=env_type,
                    required_event=cfg.required_event, max_event_attempts=cfg.max_event_attempts,
+                   fixed_clock=cfg.fixed_clock, motion_catalog=cfg.motion_catalog, solve_contacts=cfg.solve_contacts,
                    scenario_share=cfg.scenario_share, autonomous=cfg.autonomous, cache_dir=cfg.cache_dir)
     start = res["replay_metadata"]["start"]
     clock_showcase = start in clock_starts
