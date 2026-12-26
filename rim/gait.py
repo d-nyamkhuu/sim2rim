@@ -5,7 +5,7 @@ import numpy as np
 
 from .anatomy import norm, smooth, unit
 from .timeline import HZ
-from .impulse import flights, phases
+from .impulse import flight_leg, flights, phases
 
 
 def runs(mask):
@@ -45,7 +45,7 @@ class Steps:
     in_flight: np.ndarray
 
 
-def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
+def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, arcs):
     # Keep a shorter stance as speed rises. A short double-support walk
     # transitions into running with brief unsupported intervals.
     scale = speed * 1.94/height
@@ -72,8 +72,9 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
     feet[jump > 0] = False
     load = np.zeros_like(jump)
     t = np.arange(len(jump))
-    push = int(side < 0)
-    for start, stop in runs(jump > 0):
+    for arc in arcs:
+        start, stop = arc.first, arc.land
+        push = 1-arc.hand
         # One-foot push for a running takeoff, two for a set jump. Reserve
         # a swing before the plant to keep the previous step independent.
         for contact, direction in ((start-1, -1), (stop, 1)):
@@ -89,7 +90,7 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
             ground = (distance >= 0) & (jump == 0)
             plant = ground & (distance < hold)
             lead = push if direction < 0 else 1-push
-            if speed_at_plant < 1.6:
+            if not arc.running:
                 # A set jump requires no extra gathering steps from rest.
                 # When moving, transfer weight to the opposite foot before
                 # moving either shoe into its final two-foot stance.
@@ -101,7 +102,7 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
             else:
                 feet[ground & (distance >= hold) & (distance < hold+9), lead] = False
             feet[plant, lead] = True
-            feet[plant, 1-lead] = speed_at_plant < 1.6
+            feet[plant, 1-lead] = not arc.running
             # Maximum load shortly before push-off and after impact.
             load += np.where(ground, smooth(distance/13)*smooth((40-distance)/27), 0.)
     # Landing can interrupt the cadence, leaving a one-tick gap between
@@ -130,7 +131,7 @@ def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
     return feet, cycle, blur(drive, 36), load, freq
 
 
-def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, width):
+def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, arcs, width):
     h = rig.height
     sign = 1 - 2*i
     # A modest toe-out and yaw towards travel for cutting and shuffling.
@@ -144,6 +145,8 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
     facing = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
     yaw = facing + np.arctan2((heading*left).sum(1), (heading*forward).sum(1))
     pitch = np.zeros(len(root))
+    launches = {arc.first for arc in arcs if arc.kind}
+    landings = {arc.land for arc in arcs if arc.kind}
     for a, b in runs(ground):
         k = (a+b-1)//2
         # Centre the plant over distance rather than time. A player
@@ -155,6 +158,10 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
             anchor = .75*placement[b-1] + .25*anchor
         if a > 0 and jump[a-1] > 0:
             anchor = .75*placement[a] + .25*anchor
+        if b in launches:
+            anchor -= .042*h*forward[b-1]
+        if a in landings:
+            anchor += .036*h*forward[a]
         base[a:b] = anchor
         # During a pivot, aim along the middle of the hip excursion so
         # internal and external rotation share the turn. Leave the usual
@@ -177,13 +184,18 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
         # can also leave too little time for the usual toe rise.
         push = smooth((b-a-1)/(.06*HZ))
         if b < len(jump) and jump[b] > 0:
-            pitch[a:b] += .3*push*smooth(np.linspace(-1, 1, b-a))
+            lift = push*smooth(np.linspace(-1, 1, b-a))
+            pitch[a:b] += (.12-pitch[a:b] if b in launches else .3)*lift
         if a > 0 and jump[a-1] > 0:
-            pitch[a:b] += .3*push*smooth(np.linspace(1, -1, b-a))
+            touch = push*smooth(np.linspace(1, -1, b-a))
+            pitch[a:b] += (.155-pitch[a:b] if a in landings else .3)*touch
         # Always pass through a flat sole when changing the pivot.
         angles = pitch[a:b]
         for k in np.flatnonzero(angles[1:]*angles[:-1] < 0):
             angles[k+int(abs(angles[k+1]) < abs(angles[k]))] = 0.
+    target = np.zeros_like(base)
+    blend = np.zeros(len(root))
+    clearance = np.zeros(len(root))
     for a, b in runs(~ground):
         lo, hi = max(a-1, 0), min(b, len(root)-1)
         # In an incomplete first/last step the unseen end of the stride
@@ -209,19 +221,33 @@ def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, side, widt
         pitch[swing] = pitch[lo] + (pitch[hi]-pitch[lo])*weight
         intensity = min(1, duration/.18)
         base[swing] += (intensity*.018*h*sign*arc[:, None])*left[swing]
-        base[swing, 2] += intensity*h*arc*(.024 + .034*drive[swing])
-        pitch[swing] += intensity*.44*drive[swing]*arc*(1-u)
         if np.any(jump[swing] > 0):
-            # Carry the airborne feet with the root along its curved path.
-            # The driving knee rises higher than the trailing knee.
-            lead = (side == -sign)
-            offset = (.128 if lead else -.09)*h*forward[swing]
-            relative = placement[swing, :2] + offset[:, :2]
-            base[swing, :2] += (relative-base[swing, :2])*arc[:, None]
-            base[swing, 2] += jump[swing] + (.102 if lead else .03)*h*arc
-            pitch[swing] += (.12 if lead else .34)*arc
+            # The free leg can leave the floor before takeoff or return
+            # after the initial landing. Keep the flight clock common.
+            ticks = np.arange(a, b)
+            base[swing, 2] += jump[swing]
+            # When the free shoe leaves early or steps through the
+            # landing, raise it clear until its own scheduled touchdown.
+            clearance[swing] = .041*h*smooth((ticks-lo)/16)*smooth((hi-ticks)/16)
+            for flight in arcs:
+                if flight.first >= b or flight.land <= a:
+                    continue
+                point, angle, weight = flight_leg(rig, flight, i, ticks, lo, hi, root,
+                                                  forward, left)
+                active = weight > blend[swing]
+                indices = ticks[active]
+                target[indices] = point[active]
+                pitch[indices] += (angle[active]-pitch[indices])*weight[active]
+                blend[indices] = weight[active]
+        else:
+            base[swing, 2] += intensity*h*arc*(.024 + .034*drive[swing])
+            pitch[swing] += intensity*.44*drive[swing]*arc*(1-u)
     direction = np.column_stack((np.cos(yaw), np.sin(yaw), np.zeros(len(yaw))))
-    return rig.foot(base, direction, pitch)
+    shoe = rig.foot(base, direction, pitch)
+    target[:, 2] += jump
+    shift = blend[:, None]*(target-shoe[0])
+    shift[:, 2] = np.maximum(shift[:, 2], clearance-np.minimum(shoe[1][:, 2], shoe[2][:, 2]))
+    return tuple(point + shift for point in shoe)
 
 
 def _separate(shoes, feet, left, height, ball, root=None):
@@ -465,8 +491,9 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     across = abs((velocity*left).sum(axis=1))
     lateral = smooth((across/np.maximum(speed, .05)-.38)/.44)
     shuffle = lateral*smooth((speed-.25)/.75)
+    arcs = tuple(flights(runs(jump > 0), speed, shots, side))
     scheduled, cycle, drive, load, freq = _schedule(speed, turn_rate, shuffle, jump, phase,
-                                                   cadence, rig.height, side)
+                                                   cadence, rig.height, arcs)
     width = .087 + .078*defender - (.023+.04*defender)*drive
     # Step length is speed divided by twice the cycle frequency. Leave
     # space between the ankles even when the nearer foot leads the stride.
@@ -476,8 +503,7 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
     if feet is None:
         feet = scheduled
     shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
-                   velocity, drive, side, width) for i in (0, 1)]
+                   velocity, drive, arcs, width) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
     _separate(tracks, feet, left, rig.height, ball, root)
-    arcs = tuple(flights(runs(jump > 0), speed, shots, side))
     return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots))

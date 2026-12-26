@@ -53,3 +53,41 @@ class ImpulseTests(unittest.TestCase):
         self.assertEqual(gait.compression[160:].argmax(), 16)
         np.testing.assert_array_equal(gait.in_flight, self.jump > 0)
         self.assertFalse(gait.running_jump.any())
+
+    def flexion(self, motion):
+        pair = lambda k: motion.joints[:, [J["l_"+k], J["r_"+k]]]
+        leg = np.diff([pair("hip"), pair("knee"), pair("ankle")], axis=0)
+        leg /= np.linalg.norm(leg, axis=-1, keepdims=True)
+        return np.rad2deg(np.arccos(np.clip((leg[0]*leg[1]).sum(-1), -1, 1)))
+
+    def test_jumper_leaves_both_feet_long_through_release(self):
+        shot = self.pose("jumper", self.jump)
+        flex = self.flexion(shot)
+        self.assertGreater(flex[81].min(), 60.)
+        self.assertLess(flex[100:132].max(), 26.)
+        self.assertGreater(flex[176].min(), 60.)
+        self.assertTrue(shot.feet[[100, 160]].all())
+        self.assertFalse(shot.feet[101:160].any())
+        for foot in ("l_", "r_"):
+            toe = shot.joints[:, J[foot+"toe"]]
+            heel = shot.joints[:, J[foot+"heel"]]
+            self.assertLess(toe[123, 2], heel[123, 2])
+            self.assertGreater(toe[101:160, 2].min(), 0.)
+            self.assertGreater(toe[146, 0], toe[113, 0]+.18)
+            self.assertLess(np.linalg.norm(np.diff(toe[100:161], axis=0), axis=1).max()*HZ, 5.)
+
+    def test_running_finish_drives_one_knee_and_lands_on_the_lead_foot(self):
+        self.root[:, 0] = 2.1*self.t/HZ
+        for lead in (0, 1):
+            with self.subTest(hand=lead):
+                shot = self.pose("layup", self.jump, hand=lead)
+                flex = self.flexion(shot)
+                self.assertEqual(shot.feet[100].tolist(), [lead == 1, lead == 0])
+                self.assertEqual(shot.feet[160].tolist(), [lead == 0, lead == 1])
+                self.assertGreater(flex[123, lead], 75.)
+                self.assertLess(flex[123, 1-lead], 35.)
+                toes = shot.joints[:, [J["l_toe"], J["r_toe"]]]
+                self.assertGreater(toes[123, lead, 2]-toes[123, 1-lead, 2], .25)
+                self.assertGreater(toes[123, lead, 0]-toes[123, 1-lead, 0], .35)
+                self.assertGreater(toes[160, 1-lead, 2], .015)
+                self.assertLess(shot.stretch.max(), .001)

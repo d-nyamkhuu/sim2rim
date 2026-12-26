@@ -93,3 +93,48 @@ def elevation(rig, jump, depth, gait, shots):
         tall = smooth((dt+32)/29)*smooth((29-dt)/21)
         lowered = lowered*(1.-sink-tall) + .090*h*sink + .003*h*tall
     return rig.hip + np.where(jump > 0, jump, -lowered)
+
+
+def flight_leg(rig, arc, i, ticks, lo, hi, root, forward, left):
+    """Foot path relative to the ballistic pelvis, in metres.
+
+    A jump shooter leaves both legs long with a small counter-swing.
+    A runner takes off the opposite foot and drives the shooting-side
+    thigh up while the extended leg trails the flight path.
+    """
+    sign = 1-2*i
+    lead = i == arc.hand
+    begin = arc.first-1
+    duration = max(1, arc.land-begin)
+    phase = np.clip((ticks-begin)/duration, 0., 1.)
+    blend_ticks = np.clip(.18*duration, 5., 14.)
+    enter = smooth((ticks-lo)/(max(0, begin-lo)+blend_ticks))
+    exit = smooth((hi-ticks)/(max(0, hi-arc.land)+blend_ticks))
+    blend = enter*exit
+    if arc.running:
+        # Bring the driving foot under the knee before peak height,
+        # then reach back toward the ground ahead of the pelvis.
+        drive = smooth((ticks-begin+19)/36.)*smooth((arc.land-ticks-1)/(.62*duration))
+        if lead:
+            along = .054 + .124*drive
+            rise = .055 + .174*drive
+            toe_down = .21 - .12*drive
+        else:
+            trail = smooth(phase/.23)*smooth((1.-phase)/.69)
+            along = -.082-.095*trail
+            rise = .061+.032*trail
+            toe_down = .24+.29*trail
+        width = .067
+    else:
+        # The shot is released during extension. A small forward
+        # counter-swing and stagger balance the torso during descent.
+        glide = smooth((phase-.14)/.58)
+        along = -.065 + .134*glide + (.015 if lead else -.015)
+        width = .071
+        flex = np.deg2rad(14. + 12.*smooth((phase-.5)/.45)+(0. if lead else 3.))
+        radius = .49*np.cos(.5*flex)
+        rise = .533 - np.sqrt(radius**2-along**2-(width-.053)**2)
+        toe_down = .19+.14*np.sin(np.pi*phase)**2
+    target = root[ticks]+rig.height*(along[:, None]*forward[ticks]+sign*width*left[ticks])
+    target[:, 2] = rig.height*rise
+    return target, toe_down, blend

@@ -21,7 +21,7 @@ class Motion:
     support: np.ndarray
 
 
-def _swing_reach(hip, ankle, ground, span):
+def _swing_reach(hip, ankle, ground, span, flight=0.):
     """Ease a free leg into extension before solving its knee angle.
 
     A target passing out of reach during a cut can drive the knee into
@@ -34,6 +34,9 @@ def _swing_reach(hip, ankle, ground, span):
     previous = np.maximum.accumulate(np.where(ground, ticks, -duration))
     following = np.minimum.accumulate(np.where(ground, ticks, len(ticks)+duration)[::-1])[::-1]
     swing = smooth(np.minimum(ticks-previous, following-ticks)/duration)
+    # A ballistic jump already has a prescribed knee angle. Leave the
+    # extension reserve for ground strides and their recovery.
+    swing *= 1. - flight
     # Equal leg segments at 6 to 26 degrees of flexion give this reach.
     # A quadratic transition matches both velocity and position at the
     # two joins, leaving already-bent legs and all planted targets intact.
@@ -71,10 +74,11 @@ def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots=())
     pelvis[:, 2] = np.where(jump > 0, nominal, np.minimum(capped, nominal-blur(anticipate, 6)))
     p[:, J["pelvis"]] = pelvis
     stretch = np.empty((len(p), 2))
+    flight = np.maximum.reduce((gait.in_flight, gait.push, gait.landing))
     for i, prefix in enumerate(("l_", "r_")):
         hip = pelvis + offset[:, i]
         pole = f + (1-2*i)*(.14 + .18*defender[:, None])*left
-        target = _swing_reach(hip, gait.ankle[:, i], gait.feet[:, i], sum(rig.leg))
+        target = _swing_reach(hip, gait.ankle[:, i], gait.feet[:, i], sum(rig.leg), flight)
         knee, ankle, error = limb(hip, target, pole, *rig.leg, (6, 146))
         # A free shoe follows the solved ankle. Report any failure to put
         # a supporting shoe at its prescribed contact instead of stretching.
