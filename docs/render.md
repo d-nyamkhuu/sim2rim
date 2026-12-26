@@ -18,7 +18,16 @@ The input is a `rim.replay/1` archive. PNG renders one selected frame. MP4 rende
 | hd | 1280 | 720 | 12 |
 | final | 1920 | 1080 | 32 |
 
-The defaults are `--preset preview --view side --venue arena --fps 24`. The other venues are `practice`, `outdoor` and `showcase`. Court dimensions come from the recording's `meta.court`, defaulting to `nba`. The venue changes the presentation only.
+The defaults are `--preset preview --view side --venue arena --fps 24`. The other venues are `practice`, `outdoor` and `showcase`. The rendering venue controls presentation. The recording fixes physical dimensions before rendering. For example, create a WNBA game with the smaller ball and a fan-shaped board in a practice gym.
+
+```sh
+python -m rim.game --scenario live --court wnba --board-shape fan --environment practice --out practice.npz
+python -m rim.render practice.npz still.png --venue practice --view side
+```
+
+The native and production paths share the league presets in [CourtSpec](../sim2rim/core/court.py). WNBA ball radius is 0.1155 m. The three other presets use 0.1194 m. All four use a 3.048 m rim height, including the production FIBA preset. The front face sits 0.375 m behind the FIBA rim centre and 0.381 m behind the other rims. Both board shapes have a 0.05 m thickness. Native hardware masks include opaque frame, padding and support but omit clear glass and net cord.
+
+The simulation uses the `environment` setting to locate the ball containment walls. In `gym` and `practice`, they sit 2.25 m beyond the baselines and 1.60 m beyond the sidelines. The other presets use a 4 m apron. These limits are collision boundaries. Venue scenery is decorative.
 
 `--start N` is a zero-based frame index at the requested output rate. `--frames N` limits the length of a video or Blender scene. The renderer plans the full camera track before selecting the interval. For lens distortion, supply `--distortion K1 K2 P1 P2 K3` in the same order as the label exporter. The default is an undistorted pinhole camera.
 
@@ -44,4 +53,4 @@ width, height, samples = PRESETS["hd"]
 labels = annotate(replay, views=("broadcast",), fps=24, width=width, height=height)
 ```
 
-Use identical frame rate, view, image dimensions and lens coefficients for rendering and annotation. Select the same output interval from the labels when slicing a clip. The Blender renderer uses the calibrated 36 mm horizontal sensor and world transform from `rim.camera.camera_track`. Player shape keys and facial landmarks are evaluated by `rim.skin.skin`. Spin is a cosmetic backspin estimate for free flight. It freezes during recorded hand contact.
+Use identical frame rate, view, image dimensions and lens coefficients for rendering and annotation. Select the same output interval from the labels when slicing a clip. The Blender renderer uses the calibrated 36 mm horizontal sensor and world transform from `rim.camera.camera_track`. Player shape keys and facial landmarks are evaluated by `rim.skin.skin`. Both viewers integrate the same world-space spin at 120 Hz. The model estimates launch spin from the event and speed, reduces it over time, and applies angular impulses at fractional contacts with the floor, rim, board or wall. A catch arrests free spin. The net dampens rotation, and a camera cut resets orientation. The model keeps gravity-only parabolic motion between impacts. It omits aerodynamic drag and Magnus lift, and spin does not feed back into the rebound trajectory.
