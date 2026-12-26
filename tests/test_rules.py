@@ -1,0 +1,56 @@
+from types import SimpleNamespace
+import unittest
+from rim.rules import (
+    OUTCOMES,
+    STARTS,
+    Infeasible,
+    EventSearchError,
+    sample_outcome,
+    search,
+)
+
+
+class Requests(unittest.TestCase):
+    def test_catalog(self):
+        self.assertEqual(len(set(OUTCOMES)), 23)
+        self.assertEqual(len(set(STARTS)), 38)
+
+    def test_order_independent_weights(self):
+        a = dict(dunk=0.2, alley_oop=0.4, block=0.4)
+        b = dict(reversed(list(a.items())))
+        self.assertEqual({sample_outcome(s, a) for s in range(50)}, set(a))
+        for s in range(50):
+            self.assertEqual(sample_outcome(s, a), sample_outcome(s, b))
+        self.assertEqual(sample_outcome(1, {"block": 1e308}), "block")
+        for bad in (
+            {},
+            {"oops": 1},
+            {"dunk": 0},
+            {"block": float("inf")},
+            {"block": -1},
+        ):
+            with self.assertRaises(ValueError):
+                sample_outcome(1, bad)
+
+    def test_retry_exclusively_on_realized_events(self):
+        def trial(seed):
+            if seed == 6:
+                raise Infeasible("catch")
+            events = [dict(type="pass", kind="bounce")]
+            if seed == 8:
+                events.append(dict(type="score", kind="layup", outcome="make_layup"))
+            return SimpleNamespace(events=events, meta=dict(request="make_layup"))
+
+        with self.assertRaises(EventSearchError) as exhausted:
+            search(trial, 6, "make_layup", 2)
+        self.assertEqual([a["seed"] for a in exhausted.exception.attempts], [6, 7])
+        requested = "pass:bounce,make_layup,made:layup"
+        result = search(trial, 6, requested, 3)
+        self.assertEqual(result.meta["event_attempts"][-1], {"seed": 8})
+        with self.assertRaisesRegex(ValueError, "positive"):
+            search(trial, 1, "miss", 0)
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            search(lambda _: self.fail_config(), 1, "dunk", 1)
+
+    def fail_config(self):
+        raise ValueError("configuration")
