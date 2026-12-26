@@ -28,6 +28,14 @@ class UniformTests(unittest.TestCase):
         dist = _binding_distance(v, [[i, (i + 1) % 4, 4] for i in range(4)])
         np.testing.assert_allclose(dist, [0, 0, 0, 0, 0.07 / np.sqrt(2)], atol=1e-9)
 
+    def test_jersey_keeps_the_rounded_cut_at_a_body_mesh_step(self):
+        body = np.array([[-0.16, 0.015, 1.1], [0, 0.10, 1.13], [0.16, 0.015, 1.1]])
+        shell = body.copy()
+        shell[:, 2] = 1.1
+        weights = np.tile([1., 0., 0.], (3, 1))
+        _waist_panel(shell, body, weights, ["pelvis", "thigh_l", "thigh_r"], 1.1, 1, True, body)
+        self.assertLess(np.ptp(shell[:, 2]), 0.01)
+
     def test_waist_layers_share_bind_weights_through_hip_rotation(self):
         names = ["pelvis", "thigh_l", "thigh_r"]
         body = np.array([[0.18, 0.02, 1.1], [0, 0.12, 1.1], [-0.18, 0.02, 1.1]])

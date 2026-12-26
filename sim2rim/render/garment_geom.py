@@ -263,7 +263,9 @@ def _waist_panel(verts, skin, weights, names, hip_z, scale, jersey, body):
     verts[:, 0] += blend * ((width + ease) * np.cos(a) - verts[:, 0])
     verts[:, 1] += blend * ((depth + ease + 0.033 * scale) * np.sin(a) - 0.025 * scale - verts[:, 1])
     if jersey:
-        verts[:, 2] += blend * (z + scale * (0.022 + 0.005 * np.sin(4 * u)) - verts[:, 2])
+        # Retain the rounded cut height from _fit_shell_edges. Replacing
+        # it with the original body sample would reinstate one-face steps.
+        verts[:, 2] += blend * scale * (0.022 + 0.005 * np.sin(4 * u))
 
 
 def _drape_jersey(verts, skin, normals, polys, clearance, hip_z, chest_z, tree):
