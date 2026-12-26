@@ -766,6 +766,7 @@ def simulate(scenario="layup", seed=1, duration=6., *, pace=1., hand="right",
         raise ValueError("Attack sign must be +1 or -1")
     game = Game(scenario, seed, duration, pace, hand, defense, court, warmup=warmup,
                 board_shape=board_shape, environment=environment)
+    game.meta["attack_sign"] = int(attack_sign)
     replay = game.play(opening)
     replay.meta["attack_sign"] = int(attack_sign)
     if attack_sign < 0:
