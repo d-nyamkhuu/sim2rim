@@ -361,6 +361,8 @@ def _finish(game, move, outcome):
         contest = _plan_block(game, launch, v, release, f)
     game.event("gather", actor, begin)
     game.advance(takeoff, plant, "shoot")
+    if contest is None:
+        game.contest(release, goal)
     game.advance(release, goal, "shoot")
     return kind, contest
 

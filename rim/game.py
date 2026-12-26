@@ -478,6 +478,24 @@ class Game:
         floor.locked[actor] = end
         return True
 
+    def contest(self, release, target):
+        """Read the last plant. Only a balanced defender leaves the floor."""
+        floor, actor = self.floor, self.handler
+        opponents = sides(actor)[1]
+        gap = distance(self.xy[opponents], self.xy[actor])
+        guard = int(opponents[gap.argmin()])
+        space = gap.min()
+        if space >= 2.25 or floor.locked[guard] > self.t:
+            return
+        # A squared-up marker sees the gather. A helper arriving from
+        # the side needs another step to turn and locate the release.
+        square = floor.facing[self.t, guard] @ unit(self.xy[actor]-self.xy[guard])
+        read = np.clip((square-.1)/.75, 0., 1.) * np.clip(2.7-space, 0., 1.)
+        delay = max(2, int(round(floor.delay[guard//2]-20*read)))
+        self.advance(min(release, self.t+delay), target, "shoot")
+        airborne = square > .1 and self._jump(guard, self.t+53, against=actor)
+        self.event("contest", guard, airborne=bool(airborne))
+
     def shot(self, kind="jumper", make=None, restart=True, *, period_end=False):
         actor = self.handler
         start = self.t
@@ -518,13 +536,7 @@ class Game:
             if kind != "set_shot" and self._jump(actor, land):
                 self.event("takeoff", tick=takeoff)
                 self.event("land", tick=land)
-            opponents = sides(actor)[1]
-            guard = int(opponents[distance(self.xy[opponents], target).argmin()])
-            if distance(target, self.xy[guard]) < 2.25:
-                challenge = min(release, takeoff+int(self.floor.delay[guard//2]))
-                self.advance(challenge, target, "shoot")
-                airborne = self._jump(guard, challenge+53, against=actor)
-                self.event("contest", guard, challenge, airborne=airborne)
+            self.contest(release, target)
         self.advance(release, target, "shoot", paused=paused)
         launch = shooting.gather(self, start, release, kind)
         length = distance(launch[:2], hoop[:2])

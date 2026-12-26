@@ -1,7 +1,7 @@
 """Coordinated footwork goals and continuous court motion for two lineups."""
 import numpy as np
 
-from .routes import unit
+from .routes import right, unit
 from .strategy import distance, sides
 from .timeline import HZ, rng
 
@@ -135,6 +135,25 @@ class Floor:
             goals[pair] = ball + .72*unit(hoop-ball) + [[0., .76], [0., -.76]]
         targets[defense] = goals
 
+    def _closeout(self, targets, handler, defense):
+        """Brake on approach and stay on one shoulder of a running shooter."""
+        now = self.xy[self.t]
+        gap = distance(now[defense], now[handler])
+        guard = defense[gap.argmin()]
+        if gap.min() > 2.6:
+            return
+        drive = self.velocity[handler]
+        ahead = unit(drive)
+        if np.linalg.norm(drive) > 1.35 and drive @ unit(self.hoop(handler)-now[handler]) > 1.:
+            # Match the runner's velocity at the edge of the landing
+            # lane. An airborne defender can no longer sidestep.
+            side = right(ahead)
+            lateral = np.copysign(.85, (now[guard]-now[handler]) @ side)
+            targets[guard] = now[handler] + .62*ahead + lateral*side + drive/3.35
+        else:
+            # Shorten the last two steps to avoid flying past a pull-up.
+            targets[guard] -= .1*self.velocity[guard]
+
     def _goals(self, handler, goal, action, target, focus, chase, crossing=None):
         t = self.t
         attack, defense = sides(handler)
@@ -163,6 +182,8 @@ class Floor:
             if big != cutter and distance(ball, now[big]) < 4.5:
                 targets[big] = ball + 1.75*unit(hoop-ball) + [0, sign*.88]
         self._cover(targets, handler, attack, defense, hoop)
+        if action == "shoot":
+            self._closeout(targets, handler, defense)
         if action == "rebound":
             # Crash with one rebounder from each side. The others box out
             # around them or retreat to protect the transition.

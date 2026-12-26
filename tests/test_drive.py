@@ -38,3 +38,27 @@ class DriveTests(unittest.TestCase):
         self.assertGreater((np.diff(path[:, 0])*HZ).min(), 1.5)
         facing = game.floor.facing[:tick(game, "gather"), 0]
         self.assertGreater(np.ptp(facing[:, 1]), .55)
+
+    def test_contest_reads_the_plant_before_release_with_a_clear_landing(self):
+        for start, outcome, seed in (("halfcourt", "make_layup", 13),
+                                     ("halfcourt", "make_jumper", 13),
+                                     ("stepback_three", None, 1),
+                                     ("behind_back_drive", None, 1)):
+            with self.subTest(start=start, outcome=outcome):
+                game = finish(start, outcome, seed)
+                release = tick(game, "release")
+                event = next(e for e in game.events if e["type"] == "contest")
+                guard = event["actor"]
+                self.assertTrue(event["airborne"])
+                self.assertGreater(event["tick"], tick(game, "takeoff"))
+                self.assertGreater(game.floor.jump[release, guard], .1)
+                xy = game.floor.xy[event["tick"]:tick(game, "land")]
+                self.assertGreater(np.linalg.norm(xy[:, guard]-xy[:, 0], axis=1).min(), .8)
+
+    def test_late_help_has_to_turn_and_stays_grounded(self):
+        game = Game("live", 1, 3., 1., "right", "man", "nba")
+        game.floor.facing[0, 1] = [1., 0.]
+        game.contest(23, game.xy[0])
+        self.assertGreater(game.t, 12)
+        self.assertFalse(game.events[-1]["airborne"])
+        self.assertFalse(game.floor.jump[:, 1].any())
