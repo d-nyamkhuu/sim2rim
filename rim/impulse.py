@@ -1,0 +1,95 @@
+"""Timing and lower-limb kinematics for jumping and planted shot releases."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .anatomy import smooth
+from .timeline import HZ
+
+
+@dataclass(frozen=True)
+class Flight:
+    first: int             # first unsupported tick above the floor
+    land: int              # first tick on the ground
+    kind: str
+    hand: int
+    running: bool
+
+
+def flights(intervals, speed, shots, side):
+    """Recognize the plant from the action and approach, before scheduling."""
+    for first, land in intervals:
+        kind, hand = next(((kind, hand) for release, kind, hand in shots
+                           if first <= release < land), ("", int(side > 0)))
+        running = kind in ("layup", "alley_oop_layup", "floater", "finger_roll",
+                           "reverse_layup", "running_bank")
+        if not kind or kind in ("dunk", "alley_oop"):
+            approach = speed[max(0, first-25):first+1]
+            running = max(approach.mean(), speed[first]) >= 1.6
+        yield Flight(first, land, kind, hand, running)
+
+
+def phases(jump, arcs, shots):
+    """Compression and extension cues shared by feet, pelvis and torso."""
+    t = np.arange(len(jump))
+    compression, push, landing, running = np.zeros((4, len(t)))
+    for arc in arcs:
+        takeoff = arc.first-1
+        before, after = takeoff-t, t-arc.land
+        if arc.running:
+            running = np.maximum(running, smooth((36-before)/23)*smooth((36-after)/23))
+        push = np.maximum(push, smooth((20-before)/20)*smooth((before+13)/13))
+        landing = np.maximum(landing, smooth((after+9)/9)*smooth((18-after)/18))
+        # Decelerate before the load, extend into flight, then absorb
+        # the impulse over the first part of the recovery.
+        for distance, peak, end in ((before, 16 if arc.running else 19, 49),
+                                    (after, 16, 50)):
+            depth = smooth(distance/peak)*smooth((end-distance)/(end-peak))
+            compression = np.maximum(compression, depth)
+    for tick, kind, hand in shots:
+        if kind in ("set_shot", "free_throw"):
+            dt = tick-t
+            push = np.maximum(push, smooth((30-dt)/28)*smooth((dt+26)/18))
+            compression = np.maximum(compression, smooth((61-dt)/29)*smooth((dt-3)/29))
+    compression[jump > 0] = 0.
+    return compression, push, landing, running, (jump > 0).astype(float)
+
+
+def elevation(rig, jump, depth, gait, shots):
+    """Hip height for the ground reaction and the authored free flight."""
+    h = rig.height
+    base = depth*h
+    lowered = base.copy()
+    nearest = np.full(len(base), 50)
+    t = np.arange(len(base))
+    for arc in gait.arcs:
+        for tick, direction in ((arc.first-1, -1), (arc.land, 1)):
+            if not 0 <= tick < len(base):
+                continue
+            # The initial slope equals the measured launch/impact velocity.
+            # The zero slope at the deepest point joins a longer recovery
+            # without a second bounce. Faster approaches take a shorter dip.
+            slope = jump[tick-direction]
+            peak = (16 if arc.running else 19) if direction < 0 else 16
+            depth_at_rest = .076 if arc.running and direction < 0 else .093
+            travel = np.clip(.5*slope*peak, .066*h, .125*h)
+            dip = max(depth_at_rest*h, travel)
+            d = (t-tick)*direction
+            mask = (d >= 0) & (d < nearest) & (jump == 0.)
+            nearest[mask] = d[mask]
+            # Neighbouring jumps can share a load, but not a takeoff
+            # tangent. Assign the boundaries to their nearest contact.
+            u = np.clip(d/peak, 0., 1.)
+            load = smooth(u)*dip + slope*peak*u*(1-u)**2
+            restore = smooth((d-peak)/(50-peak))
+            profile = load*(1.-restore)+base*restore
+            lowered[mask] = profile[mask]
+    for tick, kind, hand in shots:
+        if kind not in ("set_shot", "free_throw"):
+            continue
+        dt = t-tick
+        sink = smooth((dt+61)/29)*smooth((-dt-3)/29)
+        tall = smooth((dt+32)/29)*smooth((29-dt)/21)
+        lowered = lowered*(1.-sink-tall) + .090*h*sink + .003*h*tall
+    return rig.hip + np.where(jump > 0, jump, -lowered)

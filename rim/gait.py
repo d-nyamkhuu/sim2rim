@@ -5,6 +5,7 @@ import numpy as np
 
 from .anatomy import norm, smooth, unit
 from .timeline import HZ
+from .impulse import flights, phases
 
 
 def runs(mask):
@@ -36,6 +37,12 @@ class Steps:
     ankle: np.ndarray
     heel: np.ndarray
     toe: np.ndarray
+    arcs: tuple
+    compression: np.ndarray
+    push: np.ndarray
+    landing: np.ndarray
+    running_jump: np.ndarray
+    in_flight: np.ndarray
 
 
 def _schedule(speed, turn_rate, shuffle, jump, phase, cadence, height, side):
@@ -450,7 +457,7 @@ def _turn_shoe(shoe, pivot, direction, yaw, rock):
         point[:, 1] += s*x+(c-1)*y
 
 
-def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None):
+def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, ball=None, shots=()):
     velocity = blur(rate(root), 8)
     yaw = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
     turn_rate = blur(abs(rate(yaw)), 8)
@@ -472,4 +479,5 @@ def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side, 
                    velocity, drive, side, width) for i in (0, 1)]
     tracks = tuple(np.stack(pair, axis=1) for pair in zip(*shoes))
     _separate(tracks, feet, left, rig.height, ball, root)
-    return Steps(feet, cycle, velocity, drive, load, *tracks)
+    arcs = tuple(flights(runs(jump > 0), speed, shots, side))
+    return Steps(feet, cycle, velocity, drive, load, *tracks, arcs, *phases(jump, arcs, shots))

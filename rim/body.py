@@ -5,6 +5,7 @@ from numbers import Real
 import numpy as np
 
 from .anatomy import UP, Rig, axes, limb, norm, smooth, unit, xyz
+from .impulse import elevation
 from .gait import blur, runs, steps
 from .timeline import HZ, J, JOINTS
 from .upper import _arm_intent, _torso
@@ -43,32 +44,15 @@ def _swing_reach(hip, ankle, ground, span):
     return ankle - unit(delta, -UP)*(shorten*span)[:, None]
 
 
-def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath):
+def _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots=()):
     h = rig.height
     bob = np.cos(4*np.pi*gait.cycle)*gait.drive
     # Keep officials and inactive players upright. Ball handlers settle
     # into a ready stance, while defenders sit lower over a wider base.
     depth = .009 + .023*ready + .011*bob + .0015*breath
     depth += defender*(.102-.075*ready)
-    depth += (.072-.026*defender)*gait.load
     pelvis = root.copy()
-    pelvis[:, 2] = rig.hip + jump - h*depth
-    # Interpolate between the loaded stance and the airborne arc. At the
-    # floor boundary match the vertical speed of the first/last flight
-    # interval, without moving any airborne samples or changing takeoff time.
-    for start, stop in runs(jump > 0):
-        pelvis[start:stop, 2] = rig.hip + jump[start:stop]
-        for k, sign in ((start-1, -1), (stop, 1)):
-            if not 0 <= k < len(p):
-                continue
-            distance = np.arange(15)
-            ix = k+sign*distance
-            ix = ix[(ix >= 0) & (ix < len(p))]
-            ix = ix[jump[ix] == 0]
-            u = abs(ix-k)/14
-            tangent = jump[k-sign]*14
-            loaded = max(h*depth[ix[-1]], tangent/3)
-            pelvis[ix, 2] = rig.hip - loaded*smooth(u) - tangent*u*(1-u)**2
+    pelvis[:, 2] = elevation(rig, jump, depth, gait, shots)
     offset = .053*h*left[:, None]*np.array([1., -1.])[None, :, None]
     # The lower of the two feasible hip heights bounds the pelvis. Smooth
     # the adjustment in both directions without crossing the stance limit.
@@ -256,7 +240,7 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
 def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots):
     reach = np.empty((len(p), 2))
     h = rig.height
-    intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender)
+    intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, shots=shots)
     for i, (prefix, outward, swing, palm) in enumerate(intent):
         shoulder = p[:, J[prefix+"shoulder"]]
         goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
@@ -329,7 +313,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
         feet = track(feet, (2,), bool)
     if targets is not None:
         targets = track(targets, (2, 3))
-    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side, ball)
+    gait = steps(rig, root, f, left, jump, phase, cadence, defender, feet, side, ball, shots)
     p = np.empty((n, len(JOINTS), 3))
     # Anticipate short hand contacts and keep a stable stance across
     # dribble gaps. Breathing and weight shifts fade out during movement.
@@ -339,7 +323,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     rhythm = 2*np.pi*(phase + np.arange(n)*cadence/HZ*.34)
     breath = (1-ready)*np.sin(rhythm)
     sway = (1-ready)*np.sin(.76*rhythm+phase)
-    stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath)
-    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=shots)
+    stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots)
+    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=shots, ball=ball)
     reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

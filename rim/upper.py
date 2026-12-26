@@ -7,7 +7,7 @@ from .gait import blur, rate, runs
 from .timeline import HZ, J
 
 
-def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=()):
+def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(), ball=None):
     h = rig.height
     speed = norm(gait.velocity)
     # Cap the transient acceleration before filtering. A reversal in the
@@ -57,7 +57,7 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=())
         p[:, J[prefix+"eye"]] = head + h*(.048*nose + .013*crown + sign*.017*ear)
 
 
-def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender):
+def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, shots=()):
     """Yield each free palm target before the approach and contact solve."""
     contest = np.zeros(len(p))
     if defender.any():
