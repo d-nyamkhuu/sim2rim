@@ -257,3 +257,17 @@ class ProductionBridge(unittest.TestCase):
         self.assertEqual(windup["action"][0], "pass_handoff")
         self.assertEqual(result["frames"][event["frame"]]["ball_holder"], 2)
         self.assertIsNone(result["frames"][0]["pass_target"])
+
+    def test_handoff_grips_do_not_share_the_same_side_of_the_ball(self):
+        result = simulate(1.2, HZ, seed=1, start="dho", environment="gym")
+        send = next(e["tick"] for e in result["events"] if e["type"] == "pass")
+        pad = [LABELS.index(name) for name in ("l_hand", "r_hand")]
+        for frame in result["frames"][send - 15 : send + 15]:
+            a, b = frame["joints"][[0, 2]][:, pad]
+            separation = np.linalg.norm(a[:, None] - b[None], axis=2)
+            self.assertGreater(separation.min(), .18)
+        before, after = result["frames"][send : send + 2]
+        for frame, player in ((before, 0), (after, 2)):
+            self.assertEqual(frame["hand_contact"][player].sum(), 1)
+            palm = frame["joints"][player, pad][frame["hand_contact"][player]][0]
+            self.assertAlmostEqual(np.linalg.norm(palm - frame["ball_pos"]), result["court"].ball_radius, places=5)

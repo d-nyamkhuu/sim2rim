@@ -132,6 +132,34 @@ def opening(game, event):
     raise ValueError(f"Unknown in-play move {event}")
 
 
+def _handoff(game):
+    """Offer one side of the ball, then let the receiver close the free hand."""
+    formation(game, p0=(6.0, 1.0), p2=(5.8, 4.1), p1=(7.1, -0.12))
+    route(game, 2, 96, [6.0, 1.96], [6.0, 1.0])
+    route(game, 0, 96, [6.0, 1.0], [6.0, 2.0])
+    game.hold(78)
+    # The handoff starts while the passer still controls the ball. Keep
+    # the receiver in the native clock throughout that reach.
+    game.advance(94, game.xy[0], "pass", target=2)
+    game.carry(78)
+    game.ball[78:95] += np.linspace(0.0, 1.0, 17)[:, None] * np.array(
+        [0.0, 0.09, 0.0]
+    )
+    game.event("pass", kind="handoff", target=2)
+    game.owner[94] = -1
+    game.advance(95, game.xy[0], "pass", target=2)
+    game.ball[95] = game.ball[94]
+    game.give(2)
+    game.event("catch")
+    game.event("handoff", kind="dho")
+    # The players face each other, so their right hands reach opposite
+    # hemispheres. Withdraw the passer's guide hand before the receiver
+    # arrives. Let the receiver secure the near side after the exchange.
+    game.hands[68:95, 0, 0] = False
+    game.hold(21)
+    game.hands[95:116, 2, 0] = False
+
+
 def set_play(game, start):
     if start == "pnr":
         _roll(game)
@@ -142,24 +170,7 @@ def set_play(game, start):
     elif start == "post_iso":
         _post(game)
     elif start == "dho":
-        formation(game, p0=(6.0, 1.0), p2=(5.8, 4.1), p1=(7.1, -0.12))
-        route(game, 2, 96, [6.0, 1.96], [6.0, 1.0])
-        route(game, 0, 96, [6.0, 1.0], [6.0, 2.0])
-        game.hold(78)
-        # The handoff starts while the passer still controls the ball. Keep
-        # the receiver in the native clock throughout that reach.
-        game.advance(94, game.xy[0], "pass", target=2)
-        game.carry(78)
-        game.ball[78:95] += np.linspace(0.0, 1.0, 17)[:, None] * np.array(
-            [0.0, 0.09, 0.0]
-        )
-        game.event("pass", kind="handoff", target=2)
-        game.owner[94] = -1
-        game.advance(95, game.xy[0], "pass", target=2)
-        game.ball[95] = game.ball[94]
-        game.give(2)
-        game.event("catch")
-        game.event("handoff", kind="dho")
+        _handoff(game)
     elif start == "drive_kick":
         game.drive(np.array([8.4, 0.75]), cycles=3)
         game.pass_to(4)
