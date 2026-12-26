@@ -1,0 +1,140 @@
+"""Footfall scheduling and shoe trajectories on the court."""
+from dataclasses import dataclass
+
+import numpy as np
+
+from .anatomy import norm, smooth, unit
+from .timeline import HZ
+
+
+def runs(mask):
+    """Half-open intervals of true samples, including partial edge intervals."""
+    values = np.diff(mask.astype(np.int8), prepend=0, append=0)
+    return zip(np.flatnonzero(values > 0), np.flatnonzero(values < 0))
+
+
+def blur(v, radius):
+    """Binomial filter, replicating endpoints of short clips."""
+    result = v
+    for _ in range(radius):
+        pad = np.pad(result, [(1, 1)] + [(0, 0)]*(v.ndim-1), mode="edge")
+        result = .25*(pad[2:] + pad[:-2]) + .5*result
+    return result
+
+
+def rate(v):
+    return np.gradient(v, axis=0)*HZ if len(v) > 1 else np.zeros_like(v)
+
+
+@dataclass
+class Steps:
+    feet: np.ndarray
+    cycle: np.ndarray
+    velocity: np.ndarray
+    drive: np.ndarray
+    load: np.ndarray
+    ankle: np.ndarray
+    heel: np.ndarray
+    toe: np.ndarray
+
+
+def _schedule(speed, jump, phase, cadence, height, side):
+    # Keep a shorter stance as speed rises. A short double-support walk
+    # transitions into running with brief unsupported intervals.
+    scale = speed * 1.94/height
+    drive = smooth((scale-.035)/.65)
+    freq = np.minimum(2.55, (.88 + .238*scale)*cadence) * drive
+    cycle = np.cumsum(freq)/HZ + phase
+    duty = np.minimum(.64 - .28*smooth((scale-1.)/3.5),
+                      .43*height*freq/np.maximum(speed, .05))
+    duty = np.where(scale < .65, .64, np.maximum(.21, duty))
+    left = abs((cycle + .5) % 1 - .5)
+    feet = np.column_stack((left, .5 - left)) <= .5*duty[:, None]
+    feet[scale < .065] = True
+    feet[jump > 0] = False
+    load = np.zeros_like(jump)
+    t = np.arange(len(jump))
+    push = int(side < 0)
+    for start, stop in runs(jump > 0):
+        # One-foot push for a running takeoff, two for a set jump. Reserve
+        # a swing before the plant to keep the previous step independent.
+        for contact, direction in ((start-1, -1), (stop, 1)):
+            if contact < 0 or contact >= len(t):
+                continue
+            distance = (t-contact)*direction
+            speed_at_plant = speed[contact]
+            hold = int(np.clip(.32*height*HZ/max(.1, speed_at_plant), 9, 18))
+            ground = (distance >= 0) & (jump == 0)
+            plant = ground & (distance < hold)
+            lead = push if direction < 0 else 1-push
+            feet[ground & (distance >= hold) & (distance < hold+9), lead] = False
+            feet[plant, lead] = True
+            feet[plant, 1-lead] = speed_at_plant < 1.6
+            # Maximum load shortly before push-off and after impact.
+            load += np.where(ground, smooth(distance/13)*smooth((40-distance)/27), 0.)
+    return feet, cycle, drive, load
+
+
+def _shoe(rig, i, ground, root, forward, left, jump, velocity, drive, defender, side):
+    h = rig.height
+    sign = 1 - 2*i
+    width = (.125 if defender else .087) - .023*drive
+    # A modest toe-out and yaw towards travel for cutting and shuffling.
+    travel = unit(velocity, forward)
+    approach = (velocity*forward).sum(axis=-1)
+    heading = unit(forward + sign*.105*left + .34*drive[:, None]*travel)
+    placement = root + sign*h*width[:, None]*left
+    base, yaw = placement.copy(), heading.copy()
+    pitch = np.zeros(len(root))
+    for a, b in runs(ground):
+        k = (a+b-1)//2
+        base[a:b] = placement[k]
+        yaw[a:b] = heading[k]
+        progress = np.linspace(0, 1, b-a) if b-a > 1 else np.array([.5])
+        # Landing heel, full sole and toe pivot at push-off. Reverse the
+        # sequence for backpedalling. Taper the roll in a lateral shuffle.
+        along = np.clip(approach[k]/2., -1, 1)
+        if along < 0:
+            progress = 1-progress
+        pitch[a:b] = abs(along)*(.38*smooth((progress-.61)/.39)
+                                  - .105*smooth(1-progress/.27))
+        if b < len(jump) and jump[b] > 0:
+            pitch[a:b] += .21*smooth(np.linspace(-1, 1, b-a))
+    for a, b in runs(~ground):
+        lo, hi = max(a-1, 0), min(b, len(root)-1)
+        u = (np.arange(a, b) - lo)/max(1, hi-lo)
+        weight = smooth(u)
+        arc = np.sin(np.pi*u)**2
+        duration = (hi-lo)/HZ
+        swing = slice(a, b)
+        # Rotating the shoe around the ankle makes its toes clear the
+        # floor until the next heel strike. Arc has zero endpoint velocity.
+        yaw[swing] = unit(yaw[lo] + (yaw[hi]-yaw[lo])*weight[:, None], heading[swing])
+        base[swing] = base[lo] + (base[hi]-base[lo])*weight[:, None]
+        pitch[swing] = pitch[lo] + (pitch[hi]-pitch[lo])*weight
+        intensity = min(1, duration/.18)
+        base[swing] += (intensity*.018*h*sign*arc[:, None])*left[swing]
+        base[swing, 2] += intensity*h*arc*(.024 + .034*drive[swing])
+        pitch[swing] += intensity*.44*drive[swing]*arc*(1-u)
+        if np.any(jump[swing] > 0):
+            # Carry the airborne feet with the root along its curved path.
+            # The driving knee rises higher than the trailing knee.
+            lead = (side == -sign)
+            offset = (.128 if lead else -.09)*h*forward[swing]
+            relative = placement[swing, :2] + offset[:, :2]
+            base[swing, :2] += (relative-base[swing, :2])*arc[:, None]
+            base[swing, 2] += jump[swing] + (.102 if lead else .03)*h*arc
+            pitch[swing] += (.12 if lead else .34)*arc
+    return rig.foot(base, yaw, pitch)
+
+
+def steps(rig, root, forward, left, jump, phase, cadence, defender, feet, side):
+    velocity = blur(rate(root), 8)
+    scheduled, cycle, drive, load = _schedule(norm(velocity), jump, phase, cadence,
+                                             rig.height, side)
+    if feet is None:
+        feet = scheduled
+    shoes = [_shoe(rig, i, feet[:, i], root, forward, left, jump,
+                   velocity, drive, defender, side) for i in (0, 1)]
+    return Steps(feet, cycle, velocity, drive, load,
+                 *(np.stack(pair, axis=1) for pair in zip(*shoes)))

@@ -1,0 +1,44 @@
+import unittest
+
+import numpy as np
+
+from rim.anatomy import Rig, axes
+from rim.gait import runs, steps
+
+
+class Footwork(unittest.TestCase):
+    def run_path(self, turn, speed=3., jump=None):
+        t = np.arange(360)/120
+        forward, left = axes(np.column_stack((np.cos(turn*t), np.sin(turn*t))))
+        path = np.cumsum(forward, axis=0)*speed/120
+        return steps(Rig(1.91), path, forward, left, np.zeros_like(t) if jump is None else jump,
+                     .2, 1., False, None, 1)
+
+    def test_pivots_stay_put_through_turns(self):
+        gait = self.run_path(.7)
+        for i in (0, 1):
+            self.assertGreater(len(list(runs(gait.feet[:, i]))), 3)
+            self.assertGreater(gait.toe[:, i, 2].max(), .08)
+            for a, b in runs(gait.feet[:, i]):
+                for shoe in gait.heel, gait.toe:
+                    points = shoe[a:b, i]
+                    grounded = points[points[:, 2] < 1e-8]
+                    if len(grounded):
+                        self.assertLess(np.ptp(grounded, axis=0).max(), 1e-10)
+                floor = np.minimum(gait.heel[a:b, i, 2], gait.toe[a:b, i, 2])
+                np.testing.assert_allclose(floor, 0, atol=1e-12)
+
+    def test_load_and_takeoff(self):
+        t = np.arange(360)/120
+        jump = np.maximum(0, 4.905*(t-1)*(1.5-t))
+        gait = self.run_path(0., jump=jump)
+        self.assertFalse(gait.feet[jump > 0].any())
+        self.assertTrue(gait.feet[120, 0] and gait.feet[180, 1])
+        self.assertGreater(gait.load[107], .95)
+        self.assertGreater(gait.load[193], .95)
+        self.assertGreater(gait.toe[150, 1, 2], gait.toe[150, 0, 2])
+
+    def test_set_stance(self):
+        gait = self.run_path(0, 0)
+        self.assertTrue(gait.feet.all())
+        np.testing.assert_allclose(np.ptp(gait.toe, axis=0), 0)
