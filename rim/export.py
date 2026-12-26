@@ -8,7 +8,7 @@ from .timeline import HZ, J
 from .world import validate
 
 FORMATS = ("coco", "yolo", "pose", "mot", "tracknet", "court", "events",
-           "actions", "play_by_play", "masks")
+           "actions", "play_by_play", "masks", "crops")
 _POSE = ("nose", "l_eye", "r_eye", "l_ear", "r_ear", "l_shoulder", "r_shoulder",
          "l_elbow", "r_elbow", "l_wrist", "r_wrist", "l_hip", "r_hip", "l_knee",
          "r_knee", "l_ankle", "r_ankle")
@@ -143,7 +143,7 @@ def _play_by_play(master):
         yield f"{event['tick']/HZ:08.3f}  {role}  {event_name}{target}{points}\n"
 
 
-def export(master, destination, formats=("coco",)):
+def export(master, destination, formats=("coco",), *, video=None):
     """Write one view to a fresh output directory. Return paths to generated files."""
     validate(master)
     root = Path(destination)
@@ -152,8 +152,13 @@ def export(master, destination, formats=("coco",)):
         raise ValueError(f"Expected distinct formats from {FORMATS}")
     if "masks" in formats and not master["masks"]:
         raise ValueError("Generate the master with masks=True first")
+    if "crops" in formats and video is None:
+        raise ValueError("Crops require matching video")
     root.mkdir(parents=True, exist_ok=True)
     paths = []
+    if video is not None:
+        from .images import extract
+        paths.extend(extract(master, root, video, "crops" in formats))
     for fmt in formats:
         if fmt == "coco":
             paths.extend(_coco(master, root))
