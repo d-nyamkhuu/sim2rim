@@ -18,6 +18,41 @@ from tools.realism.audit_clip import load_rig
 
 
 class ArmMotion(unittest.TestCase):
+    def test_residual_roll_keeps_finger_distances_when_the_elbow_cannot_move(self):
+        # An elbow at the end of its safe swivel arc can still rotate
+        # the forearm-hand assembly around the ball. The second frame
+        # places the wrist beside the ribs so only the palm can turn.
+        elbow = np.zeros((3, 3))
+        shoulder = elbow + [0., 0., .32]
+        wrist = elbow + [.30, 0., 0.]
+        ball = elbow + [.54, .04, 0.]
+        pelvis = np.array([[.0, .6, -.2], [.34, .2, -.2], [.0, .6, -.2]])
+        fore = unit(wrist-elbow)
+        fwd, palm, thumb = np.eye(3)
+        cases = [(sign, side, angle, limit) for sign, side in ((1., "r"), (-1., "l"))
+                 for angle, limit in ((90., 84.9), (-85., -79.9))]
+        for sign, side, angle, limit in cases:
+            with self.subTest(side=side, angle=angle):
+                rotation = rp._axis_rotation(fore, sign*np.radians([angle, angle, 30.]))
+                contact = wrist + rotation @ np.array([.16, .032, .01])
+                sol = {"upperarm_"+side: (None, shoulder, elbow),
+                       "lowerarm_"+side: (rotation.copy(), elbow, wrist),
+                       "hand_"+side: (rotation.copy(), wrist, wrist + .1*fore),
+                       "pelvis": (None, pelvis), "neck_01": (None, pelvis + [0., 0., .6])}
+                rp._turn_forearm_grip(sol, side, (fwd, (palm, thumb), None), ball,
+                                       shoulder + [0., 0., .4], 2., np.zeros(3), 60)
+                R, wr, _ = sol["hand_"+side]
+                F = sol["lowerarm_"+side][0]
+                np.testing.assert_allclose(F[0], R[0], atol=1.e-10)
+                np.testing.assert_array_equal(F[1:], rotation[1:])
+                roll = rp._forearm_twist(R, thumb, shoulder, elbow, wr, sign)[0]
+                np.testing.assert_allclose(np.degrees(roll), [limit, limit, 30.], atol=.01)
+                np.testing.assert_allclose(norm(wr-elbow), .3, atol=1.e-10)
+                np.testing.assert_array_equal(wr[1:], wrist[1:])
+                np.testing.assert_array_equal(R[2], rotation[2])
+                finger = wr + R @ np.array([.16, .032, .01])
+                np.testing.assert_allclose(norm(finger-ball), norm(contact-ball), atol=1.e-10)
+
     def test_elbow_swivel_preserves_lengths_across_extension_and_roll_fade(self):
         # Elbow at the apex of two equal segments. Sweep through the
         # 15..25 degree fade used when first aiming the palm, then go

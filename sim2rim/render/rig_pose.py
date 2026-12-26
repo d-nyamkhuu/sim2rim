@@ -265,6 +265,24 @@ def _thumb_roll(shoulder, elbow, wrist, thumb, sign):
     return tw, np.arccos(np.clip((up * fo).sum(-1), -1.0, 1.0)), fo
 
 
+def _roll_boundary(roll, axis, ref, sign):
+    """Plane bounding the thumb direction, allowing for float32 rig positions."""
+    limit = np.where(roll < 0., -_TWIST[0] + np.radians(.1), _TWIST[1] - np.radians(.1))
+    return ref - (sign / np.tan(limit))[:, None] * np.cross(axis, ref)
+
+
+def _plane_crossing(line, normal, target):
+    """Shortest turn about line to put the target in the plane."""
+    # Rodrigues' formula gives dot(rotated normal, target) = a cos(t) + b sin(t) + c.
+    parallel = line * np.sum(line * normal, axis=1, keepdims=True)
+    a = np.sum((normal - parallel) * target, axis=1)
+    b = np.sum(np.cross(line, normal) * target, axis=1)
+    c = np.sum(parallel * target, axis=1)
+    phase = np.arctan2(b, a)
+    width = np.arccos(np.clip(-c / np.maximum(np.hypot(a, b), 1.e-10), -1., 1.))
+    return phase - np.copysign(width, phase)
+
+
 def _fit_elbow_roll(shoulder, elbow, wrist, thumb, fingers, sign, segment, fps, obstacles=None):
     """Recover residual forearm roll by swivelling the elbow, keeping the entire hand fixed.
 
@@ -283,16 +301,7 @@ def _fit_elbow_roll(shoulder, elbow, wrist, thumb, fingers, sign, segment, fps, 
     line = _nrm(wrist - shoulder)
     hinge = np.cross(fore, shoulder - elbow)
     ref = _nrm(np.cross(hinge[i], fore[i]))
-    limit = np.where(roll[i] < lo, lo, hi)
-    normal = ref - (sign / np.tan(limit))[:, None] * np.cross(fore[i], ref)
-    # Rodrigues' formula gives dot(rotated normal, thumb) = a cos(t) + b sin(t) + c.
-    parallel = line[i] * np.sum(line[i] * normal, axis=1, keepdims=True)
-    a = np.sum((normal - parallel) * thumb[i], axis=1)
-    b = np.sum(np.cross(line[i], normal) * thumb[i], axis=1)
-    c = np.sum(parallel * thumb[i], axis=1)
-    phase = np.arctan2(b, a)
-    width = np.arccos(np.clip(-c / np.maximum(np.hypot(a, b), 1.e-10), -1., 1.))
-    swivel = phase - np.copysign(width, phase)
+    swivel = _plane_crossing(line[i], _roll_boundary(roll[i], fore[i], ref, sign), thumb[i])
     # Near extension the same large swivel costs very little elbow travel.
     # Bound the forearm swing to eight degrees and never reverse the pole.
     sine = np.linalg.norm(np.cross(line, fore), axis=1)
@@ -341,6 +350,81 @@ def _fit_elbow_roll(shoulder, elbow, wrist, thumb, fingers, sign, segment, fps, 
     ok = valid.any(axis=1)
     out[i[ok]] = poles[ok, valid[ok].argmax(axis=1)]
     return out
+
+
+def _turn_forearm_grip(sol, side, axes, ball, skull, height, segment, fps):
+    """Recover roll when the elbow reaches its swing or clearance limit.
+
+    A small rigid turn about the line from elbow to ball center preserves
+    the elbow, both bone lengths, wrist bend and every finger's distance
+    from the sphere. Here the thumb moves and the upper arm stays fixed,
+    so the boundary plane uses the opposite sign to the elbow swivel.
+    """
+    forward, (palm, across), _ = axes
+    sign = 1. if side == "r" else -1.
+    _, sh, el = sol["upperarm_" + side]
+    fore, hand = "lowerarm_" + side, "hand_" + side
+    F = sol[fore][0]
+    R, wr, tip = sol[hand]
+    thumb = R @ across
+    roll, flex, axis = _thumb_roll(sh, el, wr, thumb, sign)
+    # Include the approach to a grip, when the fingers already need
+    # to clear the ball. A distant ball should not guide a free hand.
+    near = np.linalg.norm(wr - ball, axis=1) < .22 * height
+    i = np.flatnonzero(near & ((roll < -_TWIST[0]) | (roll > _TWIST[1])) & (flex > 1.e-5))
+    if not len(i):
+        return
+    line = _nrm(ball[i] - el[i])
+    ref = _nrm(np.cross(np.cross(axis[i], thumb[i]), axis[i]))
+    normal = _roll_boundary(roll[i], axis[i], ref, -sign)
+    turn = _plane_crossing(line, normal, sh[i] - el[i])
+    delta = _axis_rotation(line, turn)
+    wrist = el[i] + np.einsum("tij,tj->ti", delta, wr[i] - el[i])
+    # Near the ribs or at a travel limit, leave the wrist in place and
+    # turn the palm about the wrist-ball line. This keeps all contact
+    # distances but requires checking wrist flexion and deviation.
+    pelvis, neck = sol["pelvis"][1][i], sol["neck_01"][1][i]
+    turn_limit = min(np.radians(8.), _TWIST_RATE / fps)
+    fixed = (_seg_dist(wrist, pelvis, neck) < .12 * height) | (np.abs(turn) > turn_limit)
+    fixed |= np.linalg.norm(wrist - wr[i], axis=1) > 1. / fps
+    wrist_valid = np.ones(len(i), bool)
+    if fixed.any():
+        k = i[fixed]
+        ray = _nrm(ball[k] - wr[k])
+        ref = _nrm(np.cross(np.cross(axis[k], sh[k] - el[k]), axis[k]))
+        plane = _roll_boundary(roll[k], axis[k], ref, sign)
+        turn[fixed] = _plane_crossing(-ray, plane, thumb[k])
+        delta[fixed] = _axis_rotation(ray, turn[fixed])
+        wrist[fixed] = wr[k]
+        pose = delta[fixed] @ R[k]
+        bounded = _limit_wrist(pose, forward, axis[k], palm, across)
+        wrist_valid[fixed] = np.max(np.abs(bounded - pose), axis=(1, 2)) < 1.e-6
+    next_roll, bend, _ = _forearm_twist(delta @ R[i], across, sh[i], el[i], wrist, sign)
+    valid = (next_roll >= -_TWIST[0]) & (next_roll <= _TWIST[1])
+    valid &= (bend >= .5 * flex[i]) & (bend <= np.radians(149.))
+    valid &= wrist_valid & (np.abs(turn) <= turn_limit)
+    clearance = np.minimum(.16 * height, np.linalg.norm(wr[i] - skull[i], axis=1))
+    valid &= np.linalg.norm(wrist - skull[i], axis=1) >= clearance
+    # Two neighbouring corrections can oppose each other. Limit their
+    # relative turn and translation to the same budget as an isolated
+    # one, keeping the more constrained key in case of a conflict.
+    adjacent = (np.diff(i) == 1) & (np.diff(segment[i]) == 0) & valid[:-1] & valid[1:]
+    cosine = .5 * (np.sum(delta[1:] * delta[:-1], axis=(1, 2)) - 1.)
+    speed = np.linalg.norm(np.diff(wrist - wr[i], axis=0), axis=1) * fps
+    conflicts = np.flatnonzero(adjacent & ((cosine < np.cos(turn_limit)) | (speed > 1.)))
+    valid[conflicts + (np.abs(turn[conflicts]) > np.abs(turn[conflicts+1]))] = False
+    j = i[valid]
+    if not len(j):
+        return
+    delta = delta[valid]
+    new_wr, new_tip = wr.copy(), tip.copy()
+    new_wr[j] = wrist[valid]
+    new_tip[j] = new_wr[j] + np.einsum("tij,tj->ti", delta, tip[j] - wr[j])
+    moving = ~fixed[valid]
+    F[j[moving]] = delta[moving] @ F[j[moving]]
+    R[j] = delta @ R[j]
+    sol[fore] = F, el, new_wr
+    sol[hand] = R, new_wr, new_tip
 
 
 def _limit_twist(R, local_across, shoulder, elbow, wrist, sign, segment, fps):
@@ -797,6 +881,7 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
                                    1. if side == "r" else -1., segment, fps, obstacles)
             if pole is not el:
                 _place_arm(sol, side, pole, wr, rotation)
+            _turn_forearm_grip(sol, side, hand_axes[side], ball, skull, height, segment, fps)
     return curves
 
 
