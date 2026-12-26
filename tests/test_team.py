@@ -1,0 +1,48 @@
+import unittest
+
+import numpy as np
+
+from rim.dimensions import COURTS
+from rim.routes import proposals, request, routes
+from rim.strategy import DEFENSES
+from rim.team import Floor, lineup, opening
+from rim.timeline import HZ
+
+
+class TeamTests(unittest.TestCase):
+    def floor(self, defense="man", tracks=()):
+        court = COURTS["nba"]
+        xy = opening(7, court, "layup", "right")
+        return Floor(361, court, 7, defense, 1., xy, tracks)
+
+    def test_roster_roles(self):
+        roster = lineup(17, request("layup", 17)["actors"])
+        self.assertEqual([p["id"] for p in roster], list(range(13)))
+        self.assertEqual([p["team"] for p in roster], [0, 1]*5 + [-1]*3)
+        self.assertEqual([p["role"] for p in roster[:3]], ["shooter", "defender", "passer"])
+        self.assertEqual([p["role"] for p in roster[10:]], ["official"]*3)
+
+    def test_coverages(self):
+        results = []
+        for defense in DEFENSES:
+            floor = self.floor(defense)
+            floor.move(240, 0, [10, -1.5], "drive")
+            floor.move(360, 0, [10, -1.5], "pass", target=4)
+            self.assertTrue(np.isfinite(floor.xy).all())
+            i, j = np.triu_indices(13, 1)
+            gap = np.linalg.norm(floor.xy[:, i]-floor.xy[:, j], axis=2)
+            self.assertGreater(gap.min(), .75)
+            speeds = np.linalg.norm(np.diff(floor.xy, axis=0), axis=2)*HZ
+            self.assertLess(speeds.max(), 8.)
+            self.assertTrue((speeds.max(axis=0) > .1).all())
+            np.testing.assert_allclose(np.linalg.norm(floor.facing, axis=-1), 1.)
+            results.append(floor.xy[-1, 1:10:2])
+        self.assertGreater(np.std(results, axis=0).mean(), .1)
+
+    def test_priority_of_committed_routes(self):
+        req = request("layup")
+        tracks, _ = routes(req, next(proposals(req, 1)))
+        floor = self.floor(tracks=tracks)
+        floor.move(360, 0, np.asarray(req["rim"][:2]), "drive")
+        for i, track in enumerate(tracks):
+            np.testing.assert_array_equal(floor.xy[:360, i], track.xy)

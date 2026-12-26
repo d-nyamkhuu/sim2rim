@@ -1,0 +1,257 @@
+"""Coordinated footwork goals and continuous court motion for two lineups."""
+import numpy as np
+
+from .routes import unit
+from .strategy import distance, sides
+from .timeline import HZ, rng
+
+
+def lineup(seed, core=()):
+    roster = []
+    positions = ("PG", "SG", "SF", "PF", "C")
+    for i in range(13):
+        if i < 10:
+            height = float(rng(seed, f"height-{i}").uniform(1.82, 2.1))
+            person = dict(id=i, team=i%2, height=height, role="player",
+                          position=positions[i//2], number=(3, 11, 24, 33, 45)[i//2])
+        else:
+            height = float(rng(seed, f"height-{i}").uniform(1.73, 1.92))
+            person = dict(id=i, team=-1, height=height, role="official",
+                          position=("lead", "trail", "center")[i-10])
+        if i < len(core):
+            person.update(core[i])
+        roster.append(person)
+    return roster
+
+
+def opening(seed, court, kind, hand):
+    """Start with a spaced floor and goal-side marks. Coordinates face +X."""
+    if kind == "outlet":
+        attack = [[-4, 3], [-13, 1], [-2.5, -4.8], [-7, -1.7], [-9, 4.8]]
+        guard = [[-6, 2], [-10.5, .5], [0, -4.2], [-5, -1.6], [-6, 5.3]]
+    else:
+        attack = [[4.4, -.4], [7, 4.8], [11.3, -6.6], [4., -4.5], [11., 5.9]]
+        guard = [[5.9, -.2], [9.4, 3.2], [11.5, -4.8], [5.4, -3.6], [11.6, 4.2]]
+    xy = np.empty((13, 2))
+    xy[:10:2], xy[1:10:2] = attack, guard
+    xy[:10] += rng(seed, "formation").uniform(-.28, .28, (10, 2))
+    xy[:10, 1] *= 1 if hand == "right" else -1
+    x, y = court.length/2, court.width/2
+    xy[10:] = [[x+.58, 3.4], [1., y+.47], [7., -y-.42]]
+    if kind == "outlet":
+        xy[10:] = [[-x-.58, -3.4], [-3., y+.47], [-8., -y-.42]]
+    return xy
+
+
+def cap(vector, limit):
+    norm = np.linalg.norm(vector, axis=-1)
+    return vector * np.minimum(1., limit/np.maximum(norm, 1e-7))[:, None]
+
+
+class Floor:
+    """Integrate steering at up to four ticks per step, interpolating each tick.
+
+    Known directed tracks are immovable through their contact window. The
+    surrounding players still account for them during avoidance and coverage.
+    """
+    def __init__(self, ticks, court, seed, defense, pace, xy, tracks=()):
+        self.xy = np.zeros((ticks, 13, 2))
+        self.facing = np.zeros_like(self.xy)
+        self.jump = np.zeros((ticks, 13))
+        self.defend = np.zeros_like(self.jump)
+        self.xy[0] = xy
+        self.facing[0] = unit(xy[0]-xy)
+        self.facing[0, 0] = [1., 0.]
+        self.locked = np.zeros(13, int)
+        for i, a in enumerate(tracks):
+            n = len(a.xy)
+            self.locked[i] = n-1
+            self.xy[:n, i] = a.xy
+            self.facing[:n, i] = a.facing
+            self.jump[:n, i] = a.jump
+        self.velocity = np.zeros_like(xy)
+        self.fatigue = np.zeros(13)
+        self.court, self.defense, self.pace = court, defense, pace
+        self.t = 0
+        style = rng(seed, "defense")
+        self.delay = style.integers(14, 32, 5)
+        self.anticipation = style.uniform(.12, .36, (5, 1))
+        self.speeds = style.uniform(4.6, 5.55, 13)
+        self.marks = np.arange(5)
+        self.phase = style.random(5)
+        self.half = np.array([court.length, court.width])/2
+        self.switches = []
+
+    def hoop(self, handler):
+        return np.array(self.court.rim[:2])*(1-2*(handler%2))
+
+    def _cover(self, targets, handler, offense, defense, hoop):
+        t = self.t
+        now = self.xy[t]
+        ball = now[handler]
+        delayed = self.xy[np.maximum(0, t-self.delay), offense]
+        predict = delayed + self.anticipation*self.velocity[offense]
+        if self.defense == "switch":
+            # Trade a pair of marks when a screen leaves both defenders closer
+            # to the opposite player. Hysteresis avoids rapid assignment flips.
+            costs = distance(now[defense, None], predict[None, self.marks])
+            gain = costs.diagonal()[:, None]+costs.diagonal() - costs - costs.T
+            i, j = np.unravel_index(gain.argmax(), gain.shape)
+            if gain[i, j] > 1.1 and max(costs[i, j], costs[j, i]) < 3.6:
+                self.marks[[i, j]] = self.marks[[j, i]]
+                self.switches.append(dict(type="switch", tick=t, actor=int(defense[i]),
+                                          other=int(defense[j])))
+        marked = predict[self.marks]
+        depth = distance(marked, hoop)
+        gap = np.where(offense[self.marks] == handler, 1.1, 1.55)
+        if self.defense == "press":
+            gap[:] = .84
+        goals = marked + unit(hoop-marked)*np.minimum(.58*depth, gap)[:, None]
+        far = distance(marked, ball) > 3.
+        goals[far] += unit(ball-marked[far])*.68
+        if self.defense.startswith("zone"):
+            zone = ([[-5, -2], [-5, 2], [-2, -4], [-2, 4], [-1.7, 0]]
+                    if self.defense == "zone_23" else
+                    [[-5.7, 0], [-4.2, -3.7], [-4.2, 3.7], [-1.8, -2], [-1.8, 2]])
+            anchor = hoop + np.array(zone)*np.sign(hoop[0])
+            help_side = anchor + .23*(ball - anchor)
+            nearest = distance(help_side, ball).argmin()
+            help_side[nearest] = ball + unit(hoop-ball)*1.08
+            # Sprint back to the paint before picking up the zone.
+            w = np.clip((15.-distance(ball, hoop))/6, 0., 1.)
+            goals = goals*(1.-w) + help_side*w
+        if self.defense == "trap":
+            pair = distance(now[defense], ball).argsort()[:2]
+            goals[pair] = ball + .72*unit(hoop-ball) + [[0., .76], [0., -.76]]
+        targets[defense] = goals
+
+    def _goals(self, handler, goal, action, target, focus, chase):
+        t = self.t
+        attack, defense = sides(handler)
+        now = self.xy[t]
+        hoop = self.hoop(handler)
+        sign = np.sign(hoop[0])
+        ball = now[handler]
+        # Fill the wings and run both lanes in transition. A weak-side player
+        # dives through the lane while the opposite wing lifts into space.
+        shape = np.array([[-7.9, 0], [-5.8, 5.1], [-1.25, -6.6],
+                          [-5.5, -4.9], [-1.95, 4.6]])
+        wave = 2*np.pi*(self.phase+t*self.pace/(HZ*6))
+        shape[:, 0] += .77*np.cos(wave)
+        shape[:, 1] += .65*np.sin(wave)
+        shape[:, 0] -= max(0., distance(hoop, ball)-10.)*.75
+        targets = now.copy()
+        targets[attack] = hoop+sign*shape
+        targets[handler] = goal
+        if action == "pass":
+            targets[target] = now[target]+.22*self.velocity[target]
+        if action == "drive" and distance(hoop, ball) < 10:
+            off = attack[attack != handler]
+            cutter = off[np.argmin((now[off, 1]*np.sign(ball[1])))]
+            targets[cutter] = hoop + sign*np.array([-1.9, -1.8*np.sign(ball[1])])
+            big = off[-1]
+            if big != cutter and distance(ball, now[big]) < 4.5:
+                targets[big] = ball + 1.75*unit(hoop-ball) + [0, sign*.88]
+        self._cover(targets, handler, attack, defense, hoop)
+        if action == "rebound":
+            # Crash with one rebounder from each side. The others box out
+            # around them or retreat to protect the transition.
+            for team in (attack, defense):
+                nearest = team[distance(now[team], focus).argmin()]
+                targets[nearest] = focus - .29*unit(focus-now[nearest])
+                outer = team[team != nearest]
+                targets[outer] = .56*targets[outer]+.44*(focus+1.7*unit(now[outer]-focus))
+        if chase >= 0:
+            targets[chase] = focus - .31*unit(focus-now[chase])
+        targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
+        if action == "inbound":
+            targets[handler] = goal
+        x, y = self.half
+        # End-line officials move along the baseline. During transition one
+        # runs the sideline while the opposite baseline comes into coverage.
+        lead = 10 if sign > 0 else 11
+        trail = 21-lead
+        targets[lead] = [sign*(x+.59), sign*3.3 + .19*ball[1]]
+        targets[trail] = [ball[0]-sign*4.1, y+.62]
+        targets[12] = [ball[0]+sign*2.4, -y-.51]
+        targets[10:, 0] = np.clip(targets[10:, 0], -x-.59, x+.59)
+        for i in (10, 11):
+            if abs(now[i, 1]) < y and abs(now[i, 0]-targets[i, 0]) > 1:
+                targets[i] = [np.sign(now[i, 0])*(x+.59), y+.6]
+            elif i == lead and abs(now[i, 0]-targets[i, 0]) > .52:
+                targets[i, 1] = y+.6
+        return targets, defense
+
+    def _avoid(self, desired, fixed):
+        now, v = self.xy[self.t], self.velocity
+        gap = now[:, None]-now
+        delta = v[:, None]-v
+        approach = -np.sum(gap*delta, axis=2)/np.maximum(.01, np.sum(delta*delta, axis=2))
+        future = gap + np.clip(approach, 0., .31)[:, :, None]*delta
+        width = np.linalg.norm(future, axis=2)
+        # A small tangential component lets two directly opposed paths pass.
+        apart = unit(future+.19*gap+.12*np.stack([-gap[..., 1], gap[..., 0]], axis=2))
+        weight = np.maximum(0., 1.13-width)
+        push = apart * (weight*(2.8+1.8*fixed))[:, :, None]
+        return desired + push.sum(axis=1)
+
+    def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1):
+        """Commit the next route through stop, leaving earlier ticks untouched."""
+        stop = int(stop)
+        while self.t < stop:
+            t = self.t
+            fixed = self.locked > t
+            step = min(4, stop-t)
+            if fixed.any():
+                step = min(step, int(self.locked[fixed].min()-t))
+            end, dt = t+step, step/HZ
+            now, v = self.xy[t], self.velocity
+            targets, defense = self._goals(handler, goal, action, target, focus, chase)
+            if fixed.any():
+                v[fixed] = (self.xy[end, fixed]-now[fixed])/dt
+            speed = self.speeds*(1.-.23*self.fatigue)*min(1.17, self.pace)
+            desired = cap(3.35*(targets-now), speed)
+            desired = cap(self._avoid(desired, fixed), speed)
+            acceleration = cap((desired-v)*6.2, 10.8)
+            air = self.jump[t] > 0
+            acceleration[air] = 0.
+            next_v = v + dt*acceleration
+            next_v[fixed] = v[fixed]
+            next_xy = now + dt*(v+next_v)/2
+            # Enforce nonpenetration, splitting any residual correction across
+            # the mobile participants. The locked route has right of way.
+            free = ~(fixed | air)
+            for _ in range(3):
+                delta = next_xy[:, None]-next_xy
+                gap = np.linalg.norm(delta, axis=-1)
+                depth = np.maximum(0., .81-gap)
+                np.fill_diagonal(depth, 0.)
+                if not depth.any():
+                    break
+                correction = depth / np.maximum(1., free[:, None]*1.+free)
+                next_xy[free] += (unit(delta)*correction[:, :, None]).sum(axis=1)[free]
+            look = now[handler] if focus is None else focus
+            carry = np.clip(np.linalg.norm(next_v, axis=1)/5., 0., 1.)[:, None]
+            gaze = unit(look-now)
+            gaze[defense] = unit(.8*gaze[defense] + .2*unit(now[handler]-now[defense]))
+            travel = unit(next_v)
+            gaze = unit((1.-.78*carry)*gaze + .78*carry*travel)
+            gaze[handler] = unit((now[target] if action == "pass" else self.hoop(handler))-now[handler])
+            if action == "inbound":
+                gaze[handler] = unit(-now[handler])
+            angle = np.arctan2(*self.facing[t].T[::-1])
+            turn = (np.arctan2(*gaze.T[::-1])-angle+np.pi)%(2*np.pi)-np.pi
+            delta_yaw = np.clip(turn*6., -5.8, 5.8)*dt
+            u = np.arange(1, step+1)[:, None]/step
+            nxt = slice(t+1, end+1)
+            yaw = angle + u*delta_yaw
+            self.facing[nxt, ~fixed] = np.stack((np.cos(yaw), np.sin(yaw)), -1)[:, ~fixed]
+            self.xy[nxt, ~fixed] = (now + u[:, :, None]*(next_xy-now))[:, ~fixed]
+            stance = np.zeros(13)
+            stance[defense] = 1.
+            self.defend[t:end] = stance
+            self.defend[end] = stance
+            velocity = (next_xy-now)/dt
+            self.velocity = cap(velocity+.5*dt*acceleration*(~fixed[:, None]), speed+1.)
+            self.fatigue = np.clip(self.fatigue + dt*(.0016*np.sum(velocity**2, axis=1)-.005), 0., 1.)
+            self.t = end
