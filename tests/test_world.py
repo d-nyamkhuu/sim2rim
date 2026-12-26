@@ -57,3 +57,18 @@ class WorldTests(unittest.TestCase):
                 validate(master)
         with self.assertRaises(ValueError):
             annotate(self.replay, ("side", "side"))
+
+    def test_header_validation(self):
+        for field, value in (
+            ("view", "missing"),
+            ("masks", 1),
+            ("width", 0),
+            ("ticks", 360.5),
+            ("fps", True),
+        ):
+            with self.assertRaises(ValueError):
+                validate({**self.master, field: value})
+        bad = copy.deepcopy(self.master)
+        bad["actors"][0]["role"] = ""
+        with self.assertRaises(ValueError):
+            validate(bad)

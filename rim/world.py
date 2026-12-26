@@ -1,10 +1,12 @@
 """Build synchronized, JSON-compatible master records from a committed replay."""
 
 import json
+from fractions import Fraction
+from math import ceil
 
 import numpy as np
 
-from .camera import ZERO, Camera, camera_track
+from .camera import VIEWS, ZERO, Camera, camera_track
 from .dimensions import COURTS
 from .raster import Raster, ball_mesh, triangulate
 from .skin import skin
@@ -212,19 +214,43 @@ def _validate(master):
         raise ValueError("Unsupported master record")
     fps, width, height = master["fps"], master["width"], master["height"]
     frames, actors = master["frames"], master["actors"]
-    if not frames or fps <= 0 or len(frames) != int(np.ceil(master["ticks"] * fps / HZ - 1e-10)):
+    if any(type(v) is not int or v <= 0 for v in (width, height, master["ticks"])):
+        raise ValueError("Invalid frame dimensions or tick count")
+    if (
+        master["view"] not in VIEWS
+        or type(master["masks"]) is not bool
+        or not isinstance(master["meta"], dict)
+    ):
+        raise ValueError("Invalid master header")
+    if type(fps) not in (int, float):
+        raise ValueError("Invalid frame rate")
+    rate = Fraction(str(fps)).limit_denominator(1_000_000)
+    if not frames or rate <= 0 or len(frames) != ceil(master["ticks"] * rate / HZ):
         raise ValueError("Invalid timeline")
     ids = list(range(len(actors)))
     if not actors or [a["id"] for a in actors] != ids:
         raise ValueError("Invalid actor table")
+    for actor in actors:
+        if (
+            type(actor["id"]) is not int
+            or type(actor["team"]) is not int
+            or not isinstance(actor["role"], str)
+            or not actor["role"].strip()
+            or type(actor["height"]) not in (float, int)
+            or actor["height"] <= 0
+        ):
+            raise ValueError("Invalid actor attributes")
     last = -1
     for event in master["events"]:
         tick = event["tick"]
-        frame = min(int(np.ceil(tick * fps / HZ - 1e-10)), len(frames) - 1)
+        if any(type(event[k]) is not int for k in ("actor", "tick", "frame")):
+            raise ValueError("Event indices must be integers")
+        frame = min(ceil(tick * rate / HZ), len(frames) - 1)
         if (
             not 0 <= tick < master["ticks"]
             or tick < last
-            or not event["type"]
+            or not isinstance(event["type"], str)
+            or not event["type"].strip()
             or event["actor"] not in [-1, *ids]
             or event["frame"] != frame
         ):
@@ -234,9 +260,15 @@ def _validate(master):
     if not names:
         raise ValueError("Missing court geometry")
     for index, frame in enumerate(frames):
-        if frame["frame"] != index or abs(frame["time"] - index / fps) > 1e-7:
+        if (
+            type(frame["frame"]) is not int
+            or frame["frame"] != index
+            or abs(frame["time"] - float(index / rate)) > 1e-7
+        ):
             raise ValueError("Invalid frame order")
         data = frame["camera"]
+        if np.shape(data["K"]) != (3, 3) or np.shape(data["t"]) != (3,):
+            raise ValueError("Invalid camera matrix dimensions")
         rotation = np.array(data["R"])
         eye = -rotation.T @ np.array(data["t"])
         camera = Camera(
@@ -258,12 +290,13 @@ def _validate(master):
             for contact in ("feet", "hands"):
                 if len(player[contact]) != 2 or any(type(v) is not bool for v in player[contact]):
                     raise ValueError("Invalid contact flags")
-            if np.shape(player["simulation_xyz"]) != (len(JOINTS), 3):
+            pose = np.asarray(player["simulation_xyz"])
+            if pose.shape != (len(JOINTS), 3) or pose.dtype.kind not in "ifu":
                 raise ValueError("Malformed simulation pose")
             _check_points(camera, player["xyz"], player["keypoints"], len(JOINTS))
             _check_region(player, width, height, master["masks"])
         ball = frame["ball"]
-        if ball["owner"] not in [-1, *ids]:
+        if type(ball["owner"]) is not int or ball["owner"] not in [-1, *ids]:
             raise ValueError("Unknown ball owner")
         _check_points(camera, [ball["xyz"]], ball["keypoints"], 1)
         _check_region(ball, width, height, master["masks"])
