@@ -1,0 +1,85 @@
+"""Small end-to-end production checks with real procedural assets, without Blender."""
+from importlib.util import find_spec
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+
+
+@unittest.skipUnless(all(find_spec(name) for name in ("cv2", "PIL", "scipy")), "requires the production extra")
+class ProductionTest(unittest.TestCase):
+    def test_environments_and_labels(self):
+        from rim.timeline import JOINTS
+        from sim2rim import ClipConfig, generate_clip
+        from sim2rim.export import ALL_FORMATS, resolve_formats
+        from sim2rim.pipeline import ENVIRONMENTS, is_clip_done
+        from sim2rim.world import WorldTimeline
+
+        self.assertEqual(set(ENVIRONMENTS), {"arena", "gym", "practice", "outdoor"})
+        self.assertEqual(resolve_formats(["all"]), (list(ALL_FORMATS), False))
+        for seed, (venue, court) in enumerate(zip(sorted(set(ENVIRONMENTS)), ("nba", "ncaa", "fiba", "wnba"))):
+            with self.subTest(venue=venue), TemporaryDirectory() as directory:
+                root = Path(directory) / "clip"
+                cameras = ["broadcast_main", "baseline_low"]
+                cfg = ClipConfig(seed=seed, duration=0.1, fps=30, start="halfcourt", cameras=cameras,
+                                 environment=venue, court=court, render=False, mpfb=False, lens_distortion=True)
+                generate_clip(cfg, str(root), progress=lambda _: None)
+                self.assertTrue(is_clip_done(str(root), cfg))
+                world = WorldTimeline.load(root / "world.npz")
+                self.assertEqual(world.meta["joints"], list(JOINTS))
+                self.assertEqual(world.meta["clock"]["tick_hz"], 120)
+                self.assertEqual(world.arrays["joints"].shape, (3, 13, 29, 3))
+                self.assertEqual(world.arrays["hand_contact"].shape, (3, 13, 2))
+                for camera in cameras:
+                    view = root / "views" / camera
+                    scene = json.loads((view / "scene.json").read_text())
+                    self.assertEqual(scene["env"]["type"], venue)
+                    self.assertEqual(scene["court"], court)
+                    self.assertTrue((root / scene["floor"]["texture"]).is_file())
+                    self.assertEqual(scene["camera"], camera)
+                    rows = [json.loads(line) for line in (view / "master.jsonl").read_text().splitlines()]
+                    self.assertEqual(len(rows), 3)
+                    for i, row in enumerate(rows):
+                        self.assertEqual(row["game"]["shot_clock"], world.arrays["shot_clock"][i])
+                        self.assertEqual(row["game"]["paused"], world.arrays["paused"][i])
+                        self.assertEqual(len(row["objects"]), 13)
+                        for actor in row["objects"]:
+                            pid = actor["track_id"]
+                            self.assertEqual(actor["hand_contact"], world.arrays["hand_contact"][i, pid].tolist())
+                            self.assertEqual(actor["team"], pid % 2 if pid < 10 else -1)
+                    with np.load(view / "gt.npz", allow_pickle=False) as gt:
+                        for key in ("joints", "ball_pos", "foot_contact", "hand_contact", "game_clock", "shot_clock"):
+                            np.testing.assert_array_equal(gt[key], world.arrays[key])
+                        self.assertEqual(gt["dist_coeffs"].shape, (3, 5))
+                    for path in ("coco/instances_keypoints.json", "yolo/pose/labels/rgb_0001.txt",
+                                 "events/Labels-v2.json", "tracknet/Label.csv", "ava/actions.csv",
+                                 "camera/cameras.json", "play_by_play.json"):
+                        self.assertTrue((view / "labels" / path).is_file(), path)
+
+    def test_pivot_from_simultaneous_plant(self):
+        from sim2rim.sim.footwork import GatherTracker
+        tracker = GatherTracker()
+        tracker.update(3, (True, True), 0)
+        tracker.update(3, (False, True), 1)
+        self.assertEqual((tracker.pivot, tracker.steps), (1, 0))
+        tracker.update(3, (True, True), 2)
+        self.assertEqual((tracker.pivot, tracker.steps), (1, 1))
+        tracker.update(4, (True, False), 3)
+        tracker.update(4, (True, True), 4)
+        tracker.update(4, (False, True), 5)
+        self.assertEqual(tracker.pivot, 0)
+
+    def test_clock_showcase_uses_the_arena_board_from_the_start(self):
+        from unittest.mock import patch
+        from sim2rim import pipeline
+
+        # Seed 8 normally draws a fan board in a practice gym.
+        cfg = pipeline.ClipConfig(seed=8, start="buzzer_beater", duration=0.1, render=False, mpfb=False)
+        with TemporaryDirectory() as root, patch.object(pipeline, "simulate", wraps=pipeline.simulate) as run:
+            pipeline.prepare_clip(cfg, root, progress=lambda _: None)
+            scene = json.loads((Path(root) / "scene.json").read_text())
+            self.assertEqual(run.call_args.kwargs["environment"], "arena")
+            self.assertEqual(run.call_args.kwargs["board_shape"], scene["hoop"]["board_shape"])
+            self.assertTrue(scene["hoop"]["shot_clock"])

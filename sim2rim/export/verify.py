@@ -1,0 +1,176 @@
+"""Verify exported clip label files with real consumers (COCO, YOLO, MOT, TrackNet, Events)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+
+@dataclass
+class VerificationReport:
+    clip_dir: str
+    ok: bool = True
+    errors: list[str] = field(default_factory=list)
+    summary: dict = field(default_factory=dict)
+    redraw_path: str | None = None
+
+    def fail(self, msg: str) -> None:
+        self.ok = False
+        self.errors.append(msg)
+
+
+def _read_yolo(path: str | os.PathLike) -> list[list[float]]:
+    with open(path) as f:
+        return [[float(x) for x in line.split()] for line in f if line.strip()]
+
+
+def verify_clip(clip_dir: str | os.PathLike, *, redraw_frame: int | None = None,
+                redraw: bool = True, progress=print) -> VerificationReport:
+    """Validate COCO, YOLO, MOT, TrackNet, and event exports for a clip."""
+    try:
+        from pycocotools.coco import COCO
+    except ModuleNotFoundError as exc:
+        raise ImportError("pycocotools is required for `sim2rim verify`; install the production extra") from exc
+
+    clip_dir = str(clip_dir)
+    lab = os.path.join(clip_dir, "labels")
+    clip = json.loads(Path(lab, "clip.json").read_text())
+    W, H, T = clip["width"], clip["height"], clip["n_frames"]
+    rep = VerificationReport(clip_dir=clip_dir)
+
+    coco = COCO(os.path.join(lab, "coco", "instances_keypoints.json"))
+    rep.summary.update(coco_images=len(coco.imgs), coco_anns=len(coco.anns))
+    if len(coco.imgs) != T:
+        rep.fail(f"coco image count {len(coco.imgs)} != {T}")
+    nmask_ok = nmask = 0
+    for aid, a in list(coco.anns.items())[:4000]:
+        x, y, w, h = a["bbox"]
+        if w <= 0 or h <= 0 or x < -0.5 or y < -0.5 or x + w > W + 0.5 or y + h > H + 0.5:
+            rep.fail(f"bad bbox {a['bbox']}")
+            break
+        if "segmentation" in a:
+            m = coco.annToMask(a)
+            nmask += 1
+            ys, xs = np.nonzero(m)
+            if len(xs) and a["category_id"] in (1, 2, 3):
+                if xs.min() < x - 1 or xs.max() > x + w + 1 or ys.min() < y - 1 or ys.max() > y + h + 1:
+                    rep.fail(f"mask outside bbox ann {aid}")
+                    break
+                if a["iscrowd"]:
+                    ref = np.zeros((H, W), dtype=bool)
+                    ref[int(y):int(y + h), int(x):int(x + w)] = True
+                else:
+                    value = 200 if a["category_id"] == 3 else a["track_id"] + 1  # ball = INST_VALUES["ball"]
+                    ref = np.array(Image.open(os.path.join(lab, "masks", f"inst_{a['image_id']:04d}.png"))) == value
+                if (ref != m.astype(bool)).sum() == 0:
+                    nmask_ok += 1
+                else:
+                    rep.fail(f"RLE mismatch ann {aid}")
+                    break
+        if a["category_id"] in (1, 2):
+            kp = np.array(a["keypoints"]).reshape(-1, 3)
+            if kp.shape != (17, 3) or a["num_keypoints"] != int((kp[:, 2] > 0).sum()):
+                rep.fail(f"keypoint shape/num mismatch ann {aid}")
+                break
+    rep.summary["coco_masks_exact"] = f"{nmask_ok}/{nmask}"
+    rep.summary["coco_court_anns"] = len(COCO(os.path.join(lab, "coco", "court_keypoints.json")).anns)
+
+    # Amodal boxes come from the mesh, visible boxes from the ID mask: for an unoccluded, untruncated person they
+    # must agree up to a few pixels. A large excess means stray geometry is leaking into bbox / MOT / AVA boxes.
+    n_tight = n_bloated = 0
+    with open(os.path.join(lab, "master.jsonl")) as mf:
+        for line in mf:
+            for o in json.loads(line)["objects"]:
+                if not o["in_view"] or "bbox_visible" not in o or o["occlusion"] > 0.02 or o["truncation"] > 0.02:
+                    continue
+                b, v = o["bbox"], o["bbox_visible"]
+                tol_x, tol_y = max(6.0, 0.15 * (v[2] - v[0])), max(6.0, 0.15 * (v[3] - v[1]))
+                n_tight += 1
+                if v[0] - b[0] > tol_x or b[2] - v[2] > tol_x or v[1] - b[1] > tol_y or b[3] - v[3] > tol_y:
+                    n_bloated += 1
+    rep.summary["amodal_vs_visible"] = f"{n_tight - n_bloated}/{n_tight}"
+    if n_tight and n_bloated > max(2, 0.02 * n_tight):
+        rep.fail(f"{n_bloated}/{n_tight} unoccluded person boxes are much larger than their visible pixels")
+
+    ydir = os.path.join(lab, "yolo")
+    for sub in ("detect", "pose", "court"):
+        if os.path.islink(os.path.join(ydir, sub, "images")):
+            rep.fail(f"yolo {sub}/images is a directory symlink (Ultralytics resolves it and loses /images/)")
+        yaml_txt = Path(ydir, sub, "data.yaml").read_text()
+        keys = {ln.split(":", 1)[0] for ln in yaml_txt.splitlines() if ":" in ln and not ln.startswith(" ")}
+        if not {"train", "val"} <= keys or "path" in keys:
+            rep.fail(f"yolo {sub}/data.yaml needs train+val keys and no relative path: key")
+    if any(not f.startswith("rgb_") for f in os.listdir(os.path.join(ydir, "detect", "images")) if f.endswith((".jpg", ".png"))):
+        rep.fail("non-rgb images inside YOLO images dir")
+    for sub, ncol in (("detect", 5), ("pose", 5 + 17 * 3), ("court", 5 + 33 * 3)):
+        for f in sorted(os.listdir(os.path.join(ydir, sub, "labels")))[:T]:
+            for row in _read_yolo(os.path.join(ydir, sub, "labels", f)):
+                if len(row) != ncol:
+                    rep.fail(f"yolo {sub} ncol {len(row)} != {ncol}")
+                    break
+                if not all(0 <= v <= 1 for v in row[1:5]):
+                    rep.fail(f"yolo {sub} box not normalized {row[:5]}")
+                    break
+
+    mot = os.path.join(lab, "mot", clip["clip_id"])
+    gt = np.atleast_2d(np.loadtxt(os.path.join(mot, "gt", "gt.txt"), delimiter=","))
+    if gt[:, 0].min() < 1 or gt[:, 0].max() > T:
+        rep.fail("MOT frame range")
+    if f"seqLength={T}" not in Path(mot, "seqinfo.ini").read_text():
+        rep.fail("seqinfo mismatch")
+    if len(os.listdir(os.path.join(mot, "img1"))) != T:
+        rep.fail("MOT img1 count")
+    if len(gt) and ((gt[:, 4] <= 0).any() or (gt[:, 5] <= 0).any() or (gt[:, 2] < 0.5).any() or (gt[:, 3] < 0.5).any()
+                    or (gt[:, 2] - 1 + gt[:, 4] > W + 0.5).any() or (gt[:, 3] - 1 + gt[:, 5] > H + 0.5).any()):
+        rep.fail("MOT box outside the image or empty")
+    rep.summary["mot_rows"] = len(gt)
+
+    tn = Path(lab, "tracknet", "Label.csv").read_text().strip().splitlines()
+    if tn[0] != "Frame,Visibility,X,Y" or len(tn) != T + 1:
+        rep.fail("tracknet csv header/length")
+    rep.summary["tracknet_visible"] = sum(1 for r in tn[1:] if r.split(",")[1] == "1")
+    if any(not (0 <= float(c[2]) < W and 0 <= float(c[3]) < H) for c in (r.split(",") for r in tn[1:]) if c[1] == "1"):
+        rep.fail("tracknet visible ball centre outside the image")
+    if os.path.isfile(ava_p := os.path.join(lab, "ava", "actions.csv")):
+        for row in Path(ava_p).read_text().split():
+            c = row.split(",")
+            if not c[1].isdigit() or not all(0 <= float(v) <= 1 for v in c[2:6]):
+                rep.fail(f"ava row needs an integer timestamp and normalised box: {row}")
+                break
+    rep.summary["events"] = len(json.loads(Path(lab, "events", "Labels-v2.json").read_text())["annotations"])
+
+    if redraw:
+        fi = redraw_frame if redraw_frame is not None else T // 2
+        if os.path.isfile(img_path := os.path.join(clip_dir, "frames", f"rgb_{fi + 1:04d}.jpg")):
+            im = Image.open(img_path).convert("RGB")
+            d = ImageDraw.Draw(im)
+            for a in coco.loadAnns(coco.getAnnIds(imgIds=[fi + 1])):
+                x, y, w, h = a["bbox"]
+                d.rectangle([x, y, x + w, y + h], outline=(0, 255, 0), width=1)
+                for u, v, vis in (np.array(a["keypoints"]).reshape(-1, 3) if "keypoints" in a else ()):
+                    if vis:
+                        d.ellipse([u - 2, v - 2, u + 2, v + 2], fill=(255, 255, 255) if vis == 2 else (120, 120, 120))
+            for _, xc, yc, w, h in _read_yolo(os.path.join(ydir, "detect", "labels", f"rgb_{fi + 1:04d}.txt")):
+                d.rectangle([(xc - w / 2) * W, (yc - h / 2) * H, (xc + w / 2) * W, (yc + h / 2) * H], outline=(255, 0, 255), width=1)
+            for row in _read_yolo(os.path.join(ydir, "court", "labels", f"rgb_{fi + 1:04d}.txt")):
+                for i, (u, v, vis) in enumerate(np.array(row[5:]).reshape(-1, 3)):
+                    if vis:
+                        d.text((u * W, v * H), str(i), fill=(0, 255, 255))
+            for r in gt[gt[:, 0] == fi + 1]:
+                d.rectangle([r[2] - 1, r[3] - 1, r[2] - 1 + r[4], r[3] - 1 + r[5]], outline=(255, 255, 0), width=1)
+            if (row := tn[fi + 1].split(","))[1] == "1":
+                x, y = float(row[2]), float(row[3])
+                d.ellipse([x - 4, y - 4, x + 4, y + 4], outline=(255, 128, 0), width=2)
+            out = os.path.join(clip_dir, f"verify_{fi:04d}.png")
+            im.save(out)
+            rep.redraw_path = out
+
+    if progress:
+        progress(f"[sim2rim/verify] {clip_dir}: {'ALL OK' if rep.ok else 'FAILED'} {rep.summary}")
+        for err in rep.errors:
+            progress(f"  FAIL: {err}")
+    return rep

@@ -5,12 +5,27 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rim"
 version = "0.1.0"
-description = "Tick-based basketball simulation and replay"
+description = "Tick-based basketball simulation, replay and synthetic training footage"
 requires-python = ">=3.11"
+license = {file = "LICENSE"}
 dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+production = [
+    "pillow>=10",
+    "opencv-python-headless>=4.9",
+    "scipy>=1.11",
+    "trimesh>=4.0",
+    "pycocotools>=2.0.7",
+]
+hf = ["pyarrow>=18", "huggingface_hub>=0.26"]
 
 [project.scripts]
 rim = "rim.__main__:main"
+sim2rim = "sim2rim.cli:main"
 
-[tool.setuptools]
-packages = ["rim"]
+[tool.setuptools.packages.find]
+include = ["rim", "rim.*", "sim2rim", "sim2rim.*"]
+
+[tool.setuptools.package-data]
+"sim2rim.assets" = ["fonts/*"]
