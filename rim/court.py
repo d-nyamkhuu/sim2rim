@@ -6,6 +6,8 @@ import numpy as np
 import bpy
 from mathutils import Vector
 
+from .dimensions import board_faces
+
 
 def link(name, data):
     item = bpy.data.objects.new(name, data)
@@ -108,9 +110,10 @@ def tube(name, paths, r, mat):
     return link(name, data)
 
 
-def ball():
+def ball(radius):
+    seam = radius - .002
     leather = material("Leather", "f35915", 0.56)
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=32, radius=0.12)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=32, radius=radius)
     obj = bpy.context.object
     obj.name = "Ball"
     obj.data.materials.append(leather)
@@ -119,15 +122,15 @@ def ball():
     seams = material("Rubber", "201613")
     theta = np.linspace(0, tau, 97)
     paths = [
-        [(0.118 * cos(t), 0.118 * sin(t), 0.0) for t in theta],
-        [(0.118 * cos(t), 0.0, 0.118 * sin(t)) for t in theta],
+        [(seam * cos(t), seam * sin(t), 0.0) for t in theta],
+        [(seam * cos(t), 0.0, seam * sin(t)) for t in theta],
     ]
     for side in (-1, 1):
         path = []
         for t in theta:
             a = side * (0.46 + 0.72 * sin(t) ** 2)
             path.append(
-                (0.118 * cos(a) * cos(t), 0.118 * sin(a), 0.118 * cos(a) * sin(t))
+                (seam * cos(a) * cos(t), seam * sin(a), seam * cos(a) * sin(t))
             )
         paths.append(path)
     tube("Channels", paths, 0.0035, seams).parent = obj
@@ -198,9 +201,8 @@ def build(dimensions, venue="arena"):
             x += step
     batch.rect(0, 0, 0.05, Y * 2, 0.002, ink)
     batch.arc(0, 0, dimensions.circle, 0.055, 0.003, ink)
-    batch.arc(0, 0, 1.7, 0.035, 0.003, ink)
-    batch.arc(0, 0, 0.67, 1.34, 0.004, paint)
-    batch.arc(0, 0, 1.25, 0.055, 0.005, white)
+    if dimensions.inner_circle_radius:
+        batch.arc(0, 0, dimensions.inner_circle_radius, dimensions.line_width, 0.005, white)
     surrounds = []
     for s in (-1, 1):
         x = abs(rim[0]) * s
@@ -237,10 +239,11 @@ def build(dimensions, venue="arena"):
                 0.003,
                 ink,
             )
-            batch.rect(s * (X - 8.55), d * (Y - 0.45), 0.055, 0.90, 0.003, ink)
-            for dx in (2.12, 2.43, 3.32, 4.29, 5.25):
+            batch.rect(s * (X - dimensions.hash_from_baseline), d * (Y - 0.45), 0.055, 0.90, 0.003, ink)
+            positions, mark = dimensions.lane_marks
+            for dx in positions:
                 batch.rect(
-                    s * (X - dx), d * (lane / 2 + 0.12), 0.055, 0.24, 0.004, white
+                    s * (X - dx), d * (lane / 2 + mark / 2), dimensions.line_width, mark, 0.004, white
                 )
         # Clear acrylic backboard, padded lower edge, frame and target.
         board = s * dimensions.board
@@ -253,14 +256,12 @@ def build(dimensions, venue="arena"):
         )
         tree.links.new(tree.nodes.get("Principled BSDF").outputs[0], mix.inputs[2])
         tree.links.new(mix.outputs[0], tree.nodes.get("Material Output").inputs[0])
-        batch.box(board, 0, h + 0.38, 0.012, 1.83, 1.07, acrylic)
+        trim = {"glass": acrylic, "frame": metal, "padding": blue}
+        for name, face in board_faces(dimensions, s):
+            batch.face(face, trim[name])
         for d in (-1, 1):
-            batch.box(board, d * 0.915, h + 0.38, 0.06, 0.047, 1.09, metal)
-            batch.box(board, d * 0.881, h + 0.38, 0.024, 0.031, 1.05, white)
             batch.box(board, d * 0.29, h + 0.235, 0.024, 0.040, 0.46, white)
             batch.box(board, 0, h + 0.235 + d * 0.21, 0.024, 0.61, 0.04, white)
-            batch.box(board, 0, h + 0.38 + d * 0.53, 0.060, 1.86, 0.045, metal)
-        batch.box(board, 0, h - 0.16, 0.12, 1.87, 0.12, blue)
         batch.box(board - s * 0.074, 0, h - 0.02, 0.18, 0.16, 0.08, red)
         batch.box(s * (X + 1.25), 0, 1.45, 0.60, 1.04, 2.91, blue)
         batch.box(s * (X + 1.25), 0, 1.9, 0.36, 0.51, 3.8, metal)
@@ -273,15 +274,16 @@ def build(dimensions, venue="arena"):
             0.26,
             blue,
         )
+        ring = dimensions.rim_radius + dimensions.rim_tube
         tube(
             "Rim",
             [
                 [
-                    (x + 0.2406 * cos(t), 0.2406 * sin(t), h)
+                    (x + ring * cos(t), ring * sin(t), h)
                     for t in np.linspace(0, tau, 97)
                 ]
             ],
-            0.012,
+            dimensions.rim_tube,
             red,
         )
         paths = []

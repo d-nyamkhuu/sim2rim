@@ -7,7 +7,7 @@ from math import ceil
 import numpy as np
 
 from .camera import VIEWS, ZERO, Camera, camera_track
-from .dimensions import COURTS
+from .dimensions import recorded_court
 from .raster import Raster, ball_mesh, basket_mesh, triangulate
 from .skin import skin
 from .timeline import HZ, JOINTS, Replay
@@ -77,7 +77,7 @@ def annotate(
         name: camera_track(replay, fps, name, width, height, distortion=distortion, samples=samples)
         for name in views
     }
-    dimensions = COURTS[replay.meta.get("court", "nba")]
+    dimensions = recorded_court(replay.meta)
     court = dimensions.landmarks()
     hardware = basket_mesh(dimensions)
     locations = np.array(list(court.values()))
@@ -102,14 +102,14 @@ def annotate(
         for name in views
     }
     faces = {}
-    sphere, sphere_faces = ball_mesh()
+    sphere, sphere_faces = ball_mesh(dimensions.ball_radius)
     ball_id = len(replay.actors)
     for frame, time in enumerate(samples["time"]):
         ball = samples["ball"][frame]
         geometry = []
         for i, actor in enumerate(replay.actors):
             joints = samples["joints"][frame, i]
-            mesh = skin(joints, actor, build=i not in faces, ball=ball)
+            mesh = skin(joints, actor, build=i not in faces, ball=ball, ball_radius=dimensions.ball_radius)
             if i not in faces:
                 faces[i] = triangulate(mesh.faces)
             geometry.append((mesh.vertices(), mesh.landmarks))

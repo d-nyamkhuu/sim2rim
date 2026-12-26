@@ -6,6 +6,7 @@ from itertools import pairwise
 import numpy as np
 
 from .camera import Camera
+from .dimensions import board_faces
 from .physics import RADIUS
 
 
@@ -16,13 +17,13 @@ def triangulate(faces):
     )
 
 
-@lru_cache(maxsize=1)
-def ball_mesh():
+@lru_cache(maxsize=4)
+def ball_mesh(radius=RADIUS):
     rings, segments = 24, 40
     theta, phi = np.meshgrid(
         np.arange(segments) * 2 * np.pi / segments, np.linspace(0.0, np.pi, rings + 1)
     )
-    vertices = RADIUS * np.stack(
+    vertices = radius * np.stack(
         (np.sin(phi) * np.cos(theta), np.sin(phi) * np.sin(theta), np.cos(phi)), axis=-1
     ).reshape(-1, 3)
     quads = []
@@ -200,13 +201,14 @@ def basket_mesh(court):
     for side in (-1, 1):
         b = side * court.board
         post = side * (court.length / 2 + 1.25)
+        for label, quad in board_faces(court, side):
+            if label != "glass":
+                base = len(vertices)
+                vertices.extend(quad)
+                faces.append(tuple(range(base, base+4)))
         for d in (-1, 1):
-            box(b, d * 0.915, h + 0.38, 0.06, 0.047, 1.09)
-            box(b, d * 0.881, h + 0.38, 0.024, 0.031, 1.05)
             box(b, d * 0.29, h + 0.235, 0.024, 0.040, 0.46)
             box(b, 0, h + 0.235 + d * 0.21, 0.024, 0.61, 0.04)
-            box(b, 0, h + 0.38 + d * 0.53, 0.06, 1.86, 0.045)
-        box(b, 0, h - 0.16, 0.12, 1.87, 0.12)
         box(b - side * 0.074, 0, h - 0.02, 0.18, 0.16, 0.08)
         box(post, 0, 1.45, 0.60, 1.04, 2.91)
         box(post, 0, 1.9, 0.36, 0.51, 3.8)
@@ -214,12 +216,12 @@ def basket_mesh(court):
         base = len(vertices)
         for i, theta in enumerate(np.arange(96) * np.pi / 48):
             for j, phi in enumerate(np.arange(8) * np.pi / 4):
-                r = 0.2406 + 0.012 * np.cos(phi)
+                r = court.rim_radius + court.rim_tube * (1 + np.cos(phi))
                 vertices.append(
                     (
                         side * court.rim[0] + r * np.cos(theta),
                         r * np.sin(theta),
-                        h + 0.012 * np.sin(phi),
+                        h + court.rim_tube * np.sin(phi),
                     )
                 )
                 faces.append(

@@ -68,3 +68,18 @@ class RasterTests(unittest.TestCase):
         raster.draw(1, ball + center, triangles)
         self.assertEqual(raster.region(1, False)["bbox"], [0] * 4)
         self.assertEqual(raster.keypoints([center], 1, 0.13)[0][2], 1)
+
+    def test_league_ball_and_board_frames(self):
+        from rim.dimensions import board_faces, court_for
+        from rim.raster import basket_mesh
+        for shape in ("fan", "rect"):
+            c = court_for("wnba", shape)
+            sphere, faces = ball_mesh(c.ball_radius)
+            np.testing.assert_allclose(np.linalg.norm(sphere, axis=1), c.ball_radius)
+            frame, triangles = basket_mesh(c)
+            self.assertLess(triangles.max(), len(frame))
+            front = next(board_faces(c, 1))[1]
+            np.testing.assert_equal(front[:, 0], c.board)
+            np.testing.assert_equal(front[:, 1:], c.board_profile())
+            for point in front:
+                self.assertTrue((frame == point).all(axis=1).any())

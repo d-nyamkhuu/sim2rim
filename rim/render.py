@@ -11,7 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import numpy as np
 from .timeline import HZ, Replay
-from .dimensions import COURTS
+from .dimensions import recorded_court
 from .skin import skin
 from .spin import matrices, rotation_track
 from .camera import camera_track, VIEWS, ZERO
@@ -122,7 +122,7 @@ def render(args):
         distortion=args.distortion,
         samples=samples,
     )
-    rotations = ball_rotations(replay)
+    rotations = rotation_track(replay)[0]
     still = args.output.suffix.lower() == ".png"
     bake = args.output.suffix.lower() == ".blend"
     if bake and any(args.distortion):
@@ -153,8 +153,9 @@ def render(args):
     scene["rim_venue"] = args.venue
     scene["rim_view"] = args.view
     scene["rim_first_frame"] = args.start
-    surrounds = court.build(COURTS[replay.meta.get("court", "nba")], args.venue)
-    ball = court.ball()
+    dimensions = recorded_court(replay.meta)
+    surrounds = court.build(dimensions, args.venue)
+    ball = court.ball(dimensions.ball_radius)
     players = [
         player(a, j) for a, j in zip(replay.actors, samples["joints"][args.start])
     ]
@@ -175,9 +176,9 @@ def render(args):
                 item.visible_camera = bool(direction @ calibration.rotation[2] >= -1e-6)
             ball.location = samples["ball"][frame]
             tick = min(len(replay) - 1, int(frame * HZ / args.fps))
-            ball.rotation_quaternion = Matrix(rotations[tick].tolist()).to_quaternion()
+            ball.rotation_quaternion = rotations[tick].tolist()
             for a, obj, j in zip(replay.actors, players, samples["joints"][frame]):
-                vertices = skin(j, a, False, ball=samples["ball"][frame]).vertices()
+                vertices = skin(j, a, False, ball=samples["ball"][frame], ball_radius=dimensions.ball_radius).vertices()
                 if bake:
                     # Absolute keys interpolate the baked mesh without external
                     # files, drivers or code execution when reopened in Blender.
