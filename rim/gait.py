@@ -58,6 +58,26 @@ def _schedule(speed, turn_rate, jump, phase, cadence, height, side):
     left = abs((cycle + .5) % 1 - .5)
     feet = np.column_stack((left, .5 - left)) <= .5*duty[:, None]
     feet[freq < 1.e-7] = True
+    # A changing duty factor can briefly open a swing for just a tick or
+    # two. Borrow up to 0.1 s from neighboring double support so the shoe
+    # can actually get to its next plant. Leave the jump schedule in charge
+    # of the final push and landing.
+    minimum = HZ//10
+    for i in (0, 1):
+        for a, b in runs(~feet[:, i]):
+            if a == 0 or b == len(feet) or b-a >= minimum:
+                continue
+            while b-a < minimum:
+                before = a > 1 and feet[a-1].all() and feet[a-2, i]
+                after = b+1 < len(feet) and feet[b].all() and feet[b+1, i]
+                if not (before or after):
+                    break
+                if before:
+                    a -= 1
+                    feet[a, i] = False
+                if after and b-a < minimum:
+                    feet[b, i] = False
+                    b += 1
     feet[jump > 0] = False
     load = np.zeros_like(jump)
     t = np.arange(len(jump))

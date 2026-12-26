@@ -101,3 +101,15 @@ class Footwork(unittest.TestCase):
         shoe = gait.toe[:, 0]-gait.heel[:, 0]
         yaw = np.unwrap(np.arctan2(shoe[:, 1], shoe[:, 0]))
         self.assertLess(abs(np.diff(yaw)).max(), .1)
+
+    def test_shuffle_speed_changes_allow_time_for_each_swing(self):
+        t = np.arange(2*HZ)/HZ
+        speed = .1 + np.abs(np.sin(t*4))*.55
+        root = np.column_stack((np.cumsum(speed)/HZ, t*0, t*0))
+        forward, left = axes(np.tile([1., 0.], (len(t), 1)))
+        gait = steps(Rig(1.94), root, forward, left, t*0, .1, 1., False, None, 1)
+        self.assertTrue(gait.feet.any(axis=1).all())
+        for foot in gait.feet.T:
+            for a, b in runs(~foot):
+                if a and b < len(t):
+                    self.assertGreaterEqual(b-a, HZ//10)
