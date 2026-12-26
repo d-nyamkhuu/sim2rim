@@ -43,10 +43,10 @@ class Sightlines:
         b = np.maximum(s, s * f + half) + margin
         return sorted(zip(a[blocked], b[blocked]))
 
-    def spans(self, half, front, z_top):
+    def spans(self, half, front, z_top, *, gates=()):
         """Continuous buildable lengths across a riser or a fascia."""
         start = -half
-        for a, b in self.holes(front, z_top):
+        for a, b in sorted([*self.holes(front, z_top), *gates]):
             if min(a, half) > start + 0.05:
                 yield start, min(a, half)
             start = max(start, b)
@@ -65,6 +65,20 @@ class Sightlines:
     def P(self, s, d, z):
         s, d, z = np.broadcast_arrays(s, d, z)
         return self.o + s[..., None] * self.u + d[..., None] * self.v + z[..., None] * [0.0, 0.0, 1.0]
+
+
+def lower_bowl_profile(cameras, width, depth):
+    """Keep the rake below low sideline cameras, with a shared profile at the corners."""
+    setback = abs(cameras[:, 1]) - width
+    above_floor = setback > 4.2
+    slope = np.min(cameras[above_floor, 2] / setback[above_floor], initial=0.34 / depth)
+    # Very low handheld/phone views still need a local opening.
+    slope = max(0.30, slope)
+    rise = slope * depth
+    z0 = min(0.46, 1.6 * slope - 0.14)
+    # First head is 0.2 m behind the apron, with 8 cm sightline allowance.
+    apron = max(0.98, (z0 + 1.59) / slope - 4.4)
+    return z0, apron, rise
 
 
 class Tier:
@@ -93,7 +107,7 @@ class Tier:
     def top(self):
         return self.d0 + self.rows * self.depth, self.z0 + self.rows * self.riser
 
-    def positions(self, *, head=1.42):
+    def positions(self, *, head=1.50):
         """Foot plane below the pelvis, oriented toward the court.
 
         The next wooden tread doubles as the seat in a retractable bleacher.
@@ -104,8 +118,16 @@ class Tier:
             s = self.s[abs(self.s) <= self.half_span(i) - 0.40]
             d = self.d0 + (i + 1) * self.depth + (-0.32 if self.seats else 0.12)
             z = self.z0 + i * self.riser
-            s = s[self.sight.clear(s, d - 0.38, z + head)]
+            # The cut through the tread can be wider than the one at the
+            # seat. Require the pedestal (or the next wooden bench) to remain.
+            front = self.d0 + i * self.depth - (0 if i else self.apron)
+            supported = self.sight.clear(s, front, z, margin=0.45)
+            if not self.seats:
+                supported &= self.sight.clear(s, d - 0.12, z + self.riser, margin=0.45)
+            s = s[supported & self.sight.clear(s, d - 0.38, z + head)]
             rows.append((s, np.full(len(s), i), self.sight.P(s, d, z)))
+        if not rows:
+            return np.empty((0, 3)), np.empty(0), np.empty(0, int), np.empty(0)
         s, i, pos = (np.concatenate(values) for values in zip(*rows))
         return pos, np.full(len(s), self.yaw), i, s
 

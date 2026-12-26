@@ -4,7 +4,7 @@ from importlib.util import find_spec
 
 import numpy as np
 
-from sim2rim.render.seating import Sightlines, Tier, occupancy
+from sim2rim.render.seating import Sightlines, Tier, lower_bowl_profile, occupancy
 
 L, W = 14.3256, 7.62
 # Broadcast + baseline from the seed 13 arena, with a wide and floor camera.
@@ -14,7 +14,7 @@ RIG = np.array([[1.066, -25.73, 7.177], [18.464, 2.698, 0.861], [0, -24, 15], [8
 def lower(nm, cameras=RIG):
     side = nm in ("near", "far")
     return Tier(nm, Sightlines(nm, L, W, cameras), L + 5 if side else W + 4.2, 4.2 if side else 5,
-                0.46, 15, 0.9, 0.34, apron=0.58)
+                0.46, 15, 0.9, 0.34, apron=0.98)
 
 
 class SeatingTests(unittest.TestCase):
@@ -41,9 +41,34 @@ class SeatingTests(unittest.TestCase):
         for p, u in zip(positions, s):
             d = -p[1] - W - 0.38
             f = d / 10
-            if f <= 1 and p[2] + 1.42 >= f * 2.5:
+            if f <= 1 and p[2] + 1.50 >= f * 2.5:
                 self.assertGreater(abs(u + 2 * f), L * (1 - f) + 0.39)
         self.assertTrue(set(s).issubset(set(st.positions(head=0.9)[3])))
+
+    def test_baseline_cut_has_no_floating_chairs_or_blocking_boards(self):
+        st = lower("right", [[L + 8, 0, 0.8]])
+        sight = st.sight
+        board = list(sight.spans(W, 4.805, 0.9))
+        self.assertEqual(len(board), 2)
+        self.assertTrue(all(a * b > 0 for a, b in board))
+        for head in (0.9, 1.5):
+            _, _, rows, seats = st.positions(head=head)
+            for row in range(st.rows):
+                front = st.d0 + row * st.depth - (0 if row else st.apron)
+                spans = list(sight.spans(st.half_span(row), front, st.z0 + row * st.riser))
+                for s in seats[rows == row]:
+                    self.assertTrue(any(a <= s - 0.25 and s + 0.25 <= b for a, b in spans))
+
+    def test_low_broadcast_rake_and_empty_bleachers(self):
+        cp = np.array([[0, -W - 20, 6.]])
+        z0, apron, rise = lower_bowl_profile(cp, W, 0.9)
+        sight = Sightlines("near", L, W, cp)
+        for rig in (sight, Sightlines("near", L, W, [])):
+            st = Tier("near", rig, L + 5, 4.2, z0, 16, 0.9, rise, apron=apron)
+            self.assertEqual(len(st.positions()[0]), len(st.positions(head=0.9)[0]))
+            self.assertGreater(len(st.positions()[0]), 1000)
+        bench = Tier("near", sight, L, 3, 0.1, 1, 0.78, 0.445, seats=False)
+        self.assertEqual(bench.positions()[0].shape, (0, 3))
 
     def test_corners_and_bleacher_support(self):
         sideline, end = lower("far"), lower("left")

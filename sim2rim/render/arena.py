@@ -17,7 +17,7 @@ from sim2rim.render.bl_dsl import (
     tag_far_bg,
 )
 from sim2rim.render.context import bench_colors
-from sim2rim.render.seating import Sightlines, Tier, occupancy
+from sim2rim.render.seating import Sightlines, Tier, lower_bowl_profile, occupancy
 from sim2rim.render.spectators import CrowdController, crowd_material, load_protos, spawn
 
 _Z = np.array([0.0, 0.0, 1.0])
@@ -76,6 +76,24 @@ def _chairs(name, pos, yaw, fabric, frame, col, *, tier=False):
         parts("_frame", legs + [(-0.215, y, 0.57, (0.026, 0.024, 0.39)) for y in (-0.22, 0.22)], frame)
 
 
+def _entry_steps(st, col, mat, z_base, run):
+    """Connect the two outer aisles to floor or concourse through breaks in the fascia."""
+    front = st.d0 - st.apron
+    outer = max(s for s in st.aisles if s + 0.60 < st.half - run)
+    clear = st.sight.clear([-outer, outer], front - run, st.z0, margin=0.75)
+    gates = [(s - 0.59, s + 0.59) for s, ok in zip((-outer, outer), clear) if ok]
+    count = max(1, math.ceil((st.z0 - z_base) / 0.20) - 1)
+    centers, sizes = [], []
+    for a, b in gates:
+        for i in range(count):
+            h = (i + 1) * (st.z0 - z_base) / (count + 1)
+            centers.append(st.sight.P((a + b) / 2, front - run + (i + 0.5) * run / count, z_base + h / 2))
+            sizes.append([b - a, run / count, h])
+    if centers:
+        tag_far_bg(boxes_mesh(f"entry_steps_{st.nm}", centers, sizes, mat, col, yaw=st.yaw + math.pi / 2))
+    return gates
+
+
 def build_tier(st, col, m_step, m_trim, m_seat=None, m_front=None):
     """Build the treads, two-step aisle stairs, safety strips and seat hardware."""
     P = st.sight.P
@@ -102,7 +120,8 @@ def build_tier(st, col, m_step, m_trim, m_seat=None, m_front=None):
             tag_far_bg(boxes_mesh(f"{tag}_{st.nm}", centers, sizes, mat, col, yaw=yaw))
     if m_front is not None:
         front = st.d0 - st.apron - 0.01
-        for a, b in st.sight.spans(st.half_span(0), front, st.z0 + 0.14):
+        gates = _entry_steps(st, col, m_step, 0.0, 0.58) if st.seats else []
+        for a, b in st.sight.spans(st.half_span(0), front, st.z0 + 0.14, gates=gates):
             tag_far_bg(add_box(f"front_{st.nm}", np.abs(st.sight.u) * (b - a) + np.abs(st.sight.v) * 0.02 + _Z * (st.z0 + 0.14),
                                P((a + b) / 2, front, (st.z0 + 0.14) / 2), m_front, col))
     if st.seats:
@@ -110,9 +129,9 @@ def build_tier(st, col, m_step, m_trim, m_seat=None, m_front=None):
         _chairs(f"seats_{st.nm}", pos, st.yaw, m_seat, m_step, col, tier=True)
 
 
-def _scorers_table(col, width, depth, height, y, mat):
-    add_box("scorers_table", (width, depth, 0.055), (0, y, height - 0.0275), mat, col)
-    add_box("scorers_fascia", (width, 0.05, height - 0.055), (0, y - depth / 2 + 0.025, (height - 0.055) / 2), mat, col)
+def _scorers_table(col, width, depth, height, y, mat, *, x=0):
+    add_box("scorers_table", (width, depth, 0.055), (x, y, height - 0.0275), mat, col)
+    add_box("scorers_fascia", (width, 0.05, height - 0.055), (x, y - depth / 2 + 0.025, (height - 0.055) / 2), mat, col)
 
 
 def _chairs_people(col, pos, yaw, m_chair, protos, rng, fill, tag, crowd: CrowdController | None = None):
@@ -121,11 +140,14 @@ def _chairs_people(col, pos, yaw, m_chair, protos, rng, fill, tag, crowd: CrowdC
     return spawn(col, protos, pos[occ], np.full(int(occ.sum()), yaw), rng, stand_frac=0.0, tag=f"sp_{tag}", lively=True, crowd=crowd)
 
 
-def bench_staff(col, protos, rng, c, y_front, x_sides=(-1, 1), x0=5.0, x1=11.5, sgn=1, crowd=None):
+def bench_staff(col, protos, rng, c, y_front, x_sides=(-1, 1), x0=5.0, x1=11.5, sgn=1, crowd=None, sight=None):
     n = 0
     for side in x_sides:
         k = min(int(rng.integers(1, 3)), max(1, int((x1 - x0) / 1.1)))
         xs = side * (x0 + (np.arange(k) + rng.uniform(0.25, 0.75, k)) * (x1 - x0) / k)
+        if sight is not None:
+            xs = xs[sight.clear(xs, y_front - c.half_width - 0.35, 2.0)]
+            k = len(xs)
         pos = np.stack([xs, np.full(k, y_front) + sgn * rng.uniform(-0.04, 0.04, k), np.zeros(k)], -1)
         n += spawn(col, protos, pos, np.full(k, -sgn * math.pi / 2) + rng.normal(0, 0.25, k), rng,
                    kind="coach", tag=f"sp_staff{side}", lively=True, crowd=crowd)
@@ -140,30 +162,34 @@ def courtside(col, env, c, protos, rng, cp, team_cols, crowd: CrowdController):
                                           emit_strength=env.get("board_emit", 1.2), uv_scale=(1, 1)))
                 if env.get("board_texture") else m_table)
     for nm, sgn in (("far", 1), ("near", -1)):
-        if nm == "far" and np.any((cp[:, 1] > W) & (cp[:, 2] < 4.0)):
-            continue
+        # Trim a local corridor for lenses sharing the apron. Floor seating
+        # remains part of the real occlusion and ID passes in every view.
+        sight = Sightlines(nm, L, W, cp[(cp[:, 2] < 4.0) & (cp[:, 1] * sgn < W + 4.2)])
         y_t, yaw_face = sgn * (W + 1.9), -sgn * math.pi / 2
         if nm == "far":
-            _scorers_table(col, 9, 0.75, 0.78, y_t, m_table)
-            quad("table_front", [(-4.5, y_t - sgn * 0.38, 0.02), (4.5, y_t - sgn * 0.38, 0.02),
-                                 (4.5, y_t - sgn * 0.38, 0.76), (-4.5, y_t - sgn * 0.38, 0.76)], m_tfront, col)
             xs = np.arange(-4.0, 4.01, 0.62)
+            seated = np.zeros(len(xs), bool)
+            for a, b in sight.spans(4.5, 1.52, 0.78):
+                _scorers_table(col, b - a, 0.75, 0.78, y_t, m_table, x=(a + b) / 2)
+                quad("table_front", [(a, y_t - 0.38, 0.02), (b, y_t - 0.38, 0.02),
+                                     (b, y_t - 0.38, 0.76), (a, y_t - 0.38, 0.76)], m_tfront, col)
+                seated |= (xs > a + 0.28) & (xs < b - 0.28)
+            xs = xs[seated & sight.clear(xs, 2.12, 1.5)]
             n += _chairs_people(col, np.stack([xs, np.full(len(xs), y_t + sgn * 0.88), np.zeros(len(xs))], -1),
                                 yaw_face, m_chair, protos, rng, 0.9, "table", crowd)
             crowd.team_mats = [crowd_material([rgb], team_share=0.90) for rgb in team_cols] if team_cols else None
             crowd.coach_mat = crowd_material(team_cols, dim=0.35, team_share=0.22) if team_cols else None
             for side in (-1, 1):
                 xs = side * (5.6 + np.arange(13) * 0.6)
-                pos = np.stack([xs, np.full(len(xs), y_t + sgn * 0.75), np.zeros(len(xs))], -1)
-                n += _chairs_people(col, pos, yaw_face, m_chair, protos, rng, 0.58, f"bench{side}", crowd)
-                n += _chairs_people(col, pos + [0, sgn * 0.95, 0], yaw_face, m_chair, protos, rng, 0.9, f"bench2{side}", crowd)
-            n += bench_staff(col, protos, rng, c, y_t - sgn * 0.45, sgn=sgn, crowd=crowd)
+                for d, tag, fill in ((2.65, "bench", 0.58), (3.60, "bench2", 0.9)):
+                    keep = sight.clear(xs, d - 0.66, 1.5)
+                    n += _chairs_people(col, sight.P(xs[keep], d, 0), yaw_face, m_chair, protos, rng, fill, f"{tag}{side}", crowd)
+            n += bench_staff(col, protos, rng, c, y_t - sgn * 0.30, sgn=sgn, crowd=crowd, sight=sight)
         else:
-            # A handheld lens can share the floor with the front row. Trim its
-            # local corridor only. Keep floor spectators as labelled occluders.
-            sight = Sightlines(nm, L, W, cp[cp[:, 2] < 4.0])
             xs = np.arange(-L + 0.9, L - 0.8, 0.60)
-            for r, d in enumerate((2.65, 3.60)):
+            for r, d in enumerate((2.90, 3.85)):
+                if not r and np.any((cp[:, 2] < 4.0) & (-cp[:, 1] >= W + 4.2)):
+                    continue  # Single courtside row below a low tripod in the stands.
                 keep = sight.clear(-xs, d - 0.66, 1.45)
                 n += _chairs_people(col, sight.P(-xs[keep], d, 0), yaw_face, m_chair, protos, rng, 0.92, f"cs{r}", crowd)
     for sgn in (1, -1):
@@ -209,8 +235,9 @@ def build_arena(ctx, col) -> None:
     protos = load_protos(ctx.root, crowd_material(team_cols, team_share=float(rng.choice([0.05, 0.12, 0.2, 0.35]))))
     fill = float(np.clip(env.get("crowd_fill", rng.uniform(0.55, 0.97)), 0, 1))
 
-    d_side, d_base, z0, front_apron, gap = 4.2, 5.0, 0.46, 0.58, 1.6
-    lo_rows, lo_depth, lo_rise = int(rng.integers(13, 18)), 0.90, 0.34
+    d_side, d_base, gap = 4.2, 5.0, 1.6
+    lo_rows, lo_depth = int(rng.integers(13, 18)), 0.90
+    z0, front_apron, lo_rise = lower_bowl_profile(cp, W, lo_depth)
     up_rows, up_depth, up_rise = int(rng.integers(9, 14)), 0.90, 0.48
     lo_d = lo_rows * lo_depth + front_apron
     Lw = max(L + d_base + lo_d + gap + up_rows * up_depth + 1.0, float(np.abs(cp[:, 0]).max()) + 4.0)
@@ -245,7 +272,7 @@ def build_arena(ctx, col) -> None:
         build_tier(lo, col, m_step, m_trim, m_seat, m_wall)
         d1, z1 = lo.top()
         upper_half = half + lo_d + gap
-        up = Tier(nm, sight, upper_half, d1 + gap, z_up0, up_rows, up_depth, up_rise, aisle_every=7.2)
+        up = Tier(nm, sight, upper_half, d1 + gap, z_up0, up_rows, up_depth, up_rise, apron=0.28, aisle_every=7.2)
         build_tier(up, col, m_step, m_trim, m_seat)
         c_segs = list(sight.spans(upper_half if side else upper_half - gap, d1, z1))
         if c_segs:
@@ -255,7 +282,8 @@ def build_arena(ctx, col) -> None:
                 [[b - a, gap, 0.3] for a, b in c_segs], m_step, col, yaw=lo.yaw + math.pi / 2,
             ))
         fr = d1 + gap - 0.02
-        for a, b in sight.spans(upper_half, fr, z_up0 + 0.35):
+        gates = _entry_steps(up, col, m_step, z1, gap)
+        for a, b in sight.spans(upper_half, fr, z_up0 + 0.35, gates=gates):
             u0, u1 = (a + upper_half) / 25, (b + upper_half) / 25
             tag_far_bg(quad(f"fascia_{nm}", [sight.P(a, fr, z1), sight.P(b, fr, z1),
                                               sight.P(b, fr, z_up0 + 0.35), sight.P(a, fr, z_up0 + 0.35)],
@@ -274,16 +302,18 @@ def build_arena(ctx, col) -> None:
         hb = 0.9
         m_board = no_emit_sampling(material("boards", image=env["board_texture"], rough=0.5, emission=(1, 1, 1),
                                             emit_strength=env.get("board_emit", 1.2), uv_scale=(3, 1)))
-        for nm, (cx, cy, sx, sy) in {"far": (0, W + d_side - 0.12, 2 * L, 0.15), "left": (-(L + d_base - 0.12), 0, 0.15, 2 * W),
-                                     "right": (L + d_base - 0.12, 0, 0.15, 2 * W)}.items():
-            if nm == "far" and "far" in skip:
+        for nm in ("far", "left", "right"):
+            if nm in skip:
                 continue
-            v, f, _ = box(sx, sy, hb, (cx, cy, hb / 2))
-            me = tag_far_bg(mesh_object(f"board_{nm}", v, f, None, m_board, col, smooth=False)).data
-            loop_uv = [(((co.x + L) / (2 * L) if cy > 0 else 1.0 - (co.x + L) / (2 * L)) if sx > sy else
-                        ((co.y + W) / (2 * W) if cx < 0 else 1.0 - (co.y + W) / (2 * W)), co.z / hb)
-                       for poly in me.polygons for li in poly.loop_indices for co in (me.vertices[me.loops[li].vertex_index].co,)]
-            me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.asarray(loop_uv, np.float32).ravel())
+            sight = Sightlines(nm, L, W, cp)
+            half = sight.extent
+            d = (d_side if nm == "far" else d_base) - 0.12
+            for a, b in sight.spans(half, d - 0.075, hb):
+                size = abs(sight.u) * (b - a) + abs(sight.v) * 0.15 + _Z * hb
+                v, f, _ = box(*size, sight.P((a + b) / 2, d, hb / 2))
+                # Compute UVs in the uncut strip to keep the artwork aligned across gaps.
+                uv = [((np.dot(co, sight.u) + half) / (2 * half), co[2] / hb) for co in v]
+                tag_far_bg(mesh_object(f"board_{nm}", v, f, uv, m_board, col, smooth=False))
 
     n_crowd += courtside(col, env, c, protos, rng, cp, team_cols, crowd)
     scoreboard(ctx, col, Hw)
