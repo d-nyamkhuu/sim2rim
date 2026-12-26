@@ -617,9 +617,15 @@ class Game:
         feet = np.empty((n, 13, 2), bool)
         events = sorted([e for e in (*self.events, *floor.switches) if 0 <= e["tick"] < n],
                         key=lambda e: e["tick"])
-        # Static preroll settles the pose solver. The replay clock starts
-        # at the first live tick and never counts this off-camera interval.
+        # Continue the declared approach into tick zero. Stationary starts
+        # hold still. The preroll is cropped before publishing replay time.
         indices = np.maximum(np.arange(-self.preroll, context), 0)
+        prior = np.arange(-self.preroll, 0)[:, None]/HZ
+        velocity = np.asarray([a.get("velocity", [0., 0.]) for a in self.actors])
+        initial = self.owner[0]
+        offset = prior*velocity[initial] if initial >= 0 else np.zeros((self.preroll, 2))
+        extended_ball = self.ball[indices]
+        extended_ball[:self.preroll, :2] += offset
         visible = slice(self.preroll, self.preroll+n)
         stance = blur(floor.defend[indices], 56)
         ball = self.ball[:context]
@@ -635,12 +641,17 @@ class Game:
                 if e["actor"] == i and e["type"] == "release":
                     hoop = np.array(self.court.rim) * [1-2*(i%2), 1, 1]
                     look[max(0, e["tick"]-45):e["tick"]+7] = hoop
-            motion = solve(person["height"], floor.xy[indices, i], face[indices], ball[indices],
+            path = floor.xy[indices, i]
+            path[:self.preroll] += prior*velocity[i]
+            targets = targets[indices]
+            targets[:self.preroll, :, :2] += offset[:, None, :]
+            focus = look[indices]
+            focus[:self.preroll, :2] += offset
+            motion = solve(person["height"], path, face[indices], extended_ball,
                            self.hands[indices, i], jump=floor.jump[indices, i],
                            phase=self.style[i, 0], cadence=self.style[i, 1],
                            defender=stance[:, i], side=-1 if person["left_handed"] else 1,
-                           targets=targets[indices],
-                           focus=look[indices])
+                           targets=targets, focus=focus)
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
         score = [0, 0]

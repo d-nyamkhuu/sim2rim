@@ -62,6 +62,20 @@ class GameOptions(unittest.TestCase):
             times.append(next(e["tick"] for e in r.events if e["type"] == "pass"))
         self.assertTrue(all(a > b for a, b in zip(times, times[1:])))
 
+    def test_directed_preroll_preserves_running_approach(self):
+        from unittest.mock import patch
+        from rim.game import solve
+        with patch("rim.game.solve", wraps=solve) as solver:
+            r = simulate("layup", 1, 2., warmup=.3)
+        lead = r.meta["warmup_ticks"]
+        for actor in (0, 1, 2):
+            xy = solver.call_args_list[actor].args[1]
+            before = np.diff(xy[:lead+1], axis=0)*HZ
+            velocity = r.actors[actor]["velocity"]
+            np.testing.assert_allclose(before, np.broadcast_to(velocity, before.shape))
+            np.testing.assert_allclose(xy[lead], r.actors[actor]["xy"])
+        self.assertGreater(np.linalg.norm(r.actors[0]["velocity"]), 3.)
+
     def test_invalid_options(self):
         for kw in (dict(warmup=-.1), dict(warmup=np.nan), dict(attack_sign=0)):
             with self.assertRaises(ValueError):
