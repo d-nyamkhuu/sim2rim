@@ -31,7 +31,23 @@ def _carry(hands, ball, pelvis, h):
     return blur(control, 64)
 
 
-def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(), ball=None):
+def _marking(root, left, gait, opponents, side):
+    """Read which shoulder needs to protect space, without reaching for contact."""
+    if opponents is None or not gait.free.any():
+        return np.zeros((len(root), 2))
+    gap = opponents-root[:, None, :2]
+    distance = norm(gap)
+    lateral = (gap*left[:, None, :2]).sum(2)
+    # Blend threats on each side. A nearest-player switch must not
+    # snap an elbow across the chest. Break ties with the lead hand.
+    near = smooth((3.05-distance)/1.72)
+    toward = smooth(.5+(lateral-.23*side)/1.08)
+    pressure = np.column_stack(((near*toward).max(1), (near*(1.-toward)).max(1)))
+    seen = pressure[np.maximum(0, np.arange(len(root))-gait.delay)]
+    return blur(seen, 90)
+
+
+def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding, shots=(), ball=None):
     h = rig.height
     pelvis = p[:, J["pelvis"]]
     ball = focus if ball is None else ball
@@ -85,6 +101,11 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
         # outside leg to see both the passer and the basket.
         side += .056*gait.split
         yaw += .18*gait.split
+        # Turn the guarding shoulder into a nearby cutter. Let the
+        # shoulder lead as the forearm comes up between the two players.
+        protect = gait.free*(guarding[:, 1]-guarding[:, 0])
+        yaw += .16*protect
+        side += .046*protect
         lean += .057*abs(gait.split)
         # Keep a running player's line of sight nearer the next step.
         # Players who are set can follow more of the arc with their head.
@@ -174,7 +195,7 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=(),
         p[:, J[prefix+"eye"]] = head + h*(.048*nose + .013*crown + sign*.017*ear)
 
 
-def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
+def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side, guarding):
     """Yield each free palm target before the approach and contact solve."""
     contest = np.zeros(len(p))
     control = _carry(hands, ball, p[:, J["pelvis"]], rig.height)
@@ -213,20 +234,7 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
             # Near the midline, prefer the dominant hand.
             lead_left[a:b] = relative[a] @ left[a] >= .045*rig.height*side
     h = rig.height
-    if gait.free.any():
-        # Match the pendulum to travel, preserving one shoulder for the
-        # ball during a slide. In a hold, let the wrists hang close to the
-        # thighs until a pass approaches from that side.
-        along = blur((gait.velocity*f).sum(1), 45)
-        across = blur((gait.velocity*left).sum(1), 45)
-        run = smooth((abs(along)-.65)/2.)
-        shoulders = unit(p[:, J["l_shoulder"]]-p[:, J["r_shoulder"]])
-        chest = np.cross(shoulders, UP)
-        observed = ball[np.maximum(0, np.arange(len(p))-gait.delay)]
-        ray = observed-p[:, J["chest"]]
-        passing = smooth((5.-norm(ray[:, :2]))/3.)*smooth(((ray*f).sum(1)-.7)/1.4)
-        passing = blur(passing, 68)*gait.settle
-        side_ball = blur(np.clip((ray*left).sum(1)/1.4, -1., 1.), 60)
+    carriage = _free_carriage(p, f, left, gait, ball, defender, guarding) if gait.free.any() else None
     for i, prefix in enumerate(("l_", "r_")):
         sign = 1-2*i
         outward = sign*left
@@ -284,17 +292,62 @@ def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side):
                 free += arc[:, None]*(.155*f+.042*outward)
                 # A grounded closeout takes priority over the running arms.
                 mix = gait.free*(1.-recovery)
-        if gait.free.any():
-            # Open the near palm toward the passing lane. Carry the
-            # trailing hand lower, then drive it forward on the next step.
-            lead = .5+.5*sign*np.tanh(across)
-            show = (.58+.42*sign*side_ball)*passing
-            idle_lift = .09*show + .045*defender + gait.slide*(.035+.07*lead)
-            width = .028 + .04*defender + gait.slide*(.026+.073*lead)
-            stride = swing*np.tanh(along)
-            reach = .058 + .082*show + .03*gait.settle + .045*stride
-            idle = reach[:, None]*chest + width[:, None]*outward - (.342-idle_lift[:, None])*UP
-            pump = (.112+.144*stride[:, None])*f + .03*outward - (.196-.088*stride[:, None])*UP
-            target = idle + run[:, None]*(pump-idle)
+        tuck = wrist_angle = np.zeros(len(p))
+        if carriage is not None:
+            target, tuck, wrist_angle = next(carriage)
             free += mix[:, None]*(target-free)
-        yield prefix, outward, swing, shoulder + h*free
+            tuck = mix*tuck
+            wrist_angle = mix*wrist_angle
+        yield prefix, outward, swing, shoulder + h*free, tuck, wrist_angle
+
+
+def _free_carriage(p, f, left, gait, ball, defender, guarding):
+    """Shoulder-relative palm offsets, elbow tuck and wrist bend for open play."""
+    t = np.arange(len(p))
+    observed = ball[np.maximum(0, t-gait.delay)]
+    ray = observed-p[:, J["chest"]]
+    passing = smooth((5.-norm(ray[:, :2]))/3.)*smooth(((ray*f).sum(1)-.7)/1.4)
+    passing = blur(passing, 68)*gait.settle
+    side_ball = blur(np.clip((ray*left).sum(1)/1.4, -1., 1.), 60)
+    # An opening develops as the shot descends. Keep a hand free
+    # toward the ball rather than lifting both arms at release.
+    drop = observed[np.maximum(t-32, 0), 2]-observed[:, 2]
+    falling = blur(smooth(drop/.93)*(1.-gait.settle), 84)
+    shoulders = unit(p[:, J["l_shoulder"]]-p[:, J["r_shoulder"]])
+    chest = np.cross(shoulders, UP)
+    along = blur((gait.velocity*f).sum(1), 45)
+    across = blur((gait.velocity*left).sum(1), 45)
+    run = smooth((abs(along)-.65)/2.)
+    cut = blur(smooth((norm(gait.velocity)-.55)/1.65)*(1.-run), 72)
+    brace = guarding[np.maximum(0, t-7)]
+    # Only an unmarked player is free to offer an outlet. Under
+    # pressure the inside arm stays loaded until the opponent clears.
+    open_lane = 1.-smooth(brace.max(1)/.29)
+    for i, sign in enumerate((1., -1.)):
+        outward = sign*left
+        stride = sign*np.sin(2*np.pi*gait.cycle)*gait.drive*np.tanh(along)
+        # A nearby opponent draws the inside forearm across the ribs.
+        # The far hand opens into the lane as the ball becomes available.
+        cover = smooth(brace[:, i]/.72)
+        lead = .5+.5*sign*np.tanh(across)
+        drive = cut*(.22+.78*lead)
+        near = .5+.5*sign*side_ball
+        show = (.16+.84*near)*passing*(1.-.65*cover)
+        lane = brace[:, 1-i]*(1.-gait.settle)
+        spread = (1.-cover)*np.maximum(lane, falling*near*open_lane)
+        # Let the shoe plant first and carry a bent elbow through the
+        # ensuing weight transfer, even as forward speed crosses zero.
+        reach = .047+.043*stride+.085*drive+.106*show
+        width = .025+.061*defender+.085*drive
+        height = -.348+.047*defender+.135*drive+.113*show
+        target = reach[:, None]*chest + width[:, None]*outward + height[:, None]*UP
+        target += spread[:, None]*(.125*chest+.248*outward-.084*UP-target)
+        shield = .176*chest+.058*outward-.126*UP
+        target += cover[:, None]*(shield-target)
+        pump = (.112+.144*stride[:, None])*f + .03*outward - (.196-.088*stride[:, None])*UP
+        target += run[:, None]*(pump-target)
+        # Keep the elbow under a hanging hand, opening the bend plane
+        # on a reach. A presented wrist unfolds as the palm moves out.
+        tuck = .30-.14*spread-.14*drive
+        wrist = (1.-run)*(13.*cover-10.*show+7.*drive-6.*spread)
+        yield target, tuck, wrist

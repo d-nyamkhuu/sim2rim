@@ -9,7 +9,7 @@ from .anatomy import UP, Rig, axes, limb, norm, smooth, unit, xyz
 from .impulse import elevation
 from .gait import blur, relocate, runs, steps
 from .timeline import HZ, J, JOINTS
-from .upper import RECEIVE_TICKS, _arm_intent, _torso, receptions
+from .upper import RECEIVE_TICKS, _arm_intent, _marking, _torso, receptions
 
 
 @dataclass
@@ -245,14 +245,15 @@ def _clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
     return True
 
 
-def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defender, ball_radius, finish, catching):
+def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defender,
+               ball_radius, finish, catching, tuck, wrist_angle):
     h = rig.height
     desired = palm.copy()
     for attempt in range(5):
         direction = unit(desired-shoulder)
         # The elbow moves backward as the hand drops and forward on a
         # high finish. Keep lateral space between elbow and rib cage.
-        pole = np.cross(left, direction) + .48*outward
+        pole = np.cross(left, direction) + (.48-tuck[:, None])*outward
         if finish is not None:
             pole -= .39*finish[2, :, None]*outward
         # A rearward reach passes outside the rib cage. Continuing the
@@ -273,7 +274,7 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
             cross = blur(envelope.max(1), 18)*(1.-back)
             pole += cross[:, None]*(.8*f + .48*outward - .9*UP - pole)
         flex = _wrist_flexion(active, ball, desired, shoulder, swing, defender, rig, finish)
-        elbow, wrist, palm, error = _articulated_arm(shoulder, desired, pole, rig.arm, flex)
+        elbow, wrist, palm, error = _articulated_arm(shoulder, desired, pole, rig.arm, flex+wrist_angle)
 
         if ball_radius is None or attempt == 4:
             break
@@ -282,7 +283,7 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
     return elbow, wrist, palm, error
 
 
-def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side):
+def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side, guarding):
     reach = np.empty((len(p), 2))
     h = rig.height
     receive = receptions(hands)
@@ -297,8 +298,8 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
     for a, b in runs(hands.all(1)):
         window = smooth((ticks-a+20)/16)*smooth((b+8-ticks)/12)
         catching = np.maximum(catching, window)
-    intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side)
-    for i, (prefix, outward, swing, palm) in enumerate(intent):
+    intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side, guarding)
+    for i, (prefix, outward, swing, palm, tuck, wrist_angle) in enumerate(intent):
         shoulder = p[:, J[prefix+"shoulder"]]
         goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
         active = hands[:, i]
@@ -306,7 +307,7 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
         finish = (shooting.follow(shots, i, h, palm, shoulder, f, outward, ball, active)
                   if shots else None)
         elbow, wrist, palm, error = _reach_arm(rig, shoulder, palm, f, left, outward, ball, active,
-                                               swing, defender, ball_radius, finish, catching)
+                                               swing, defender, ball_radius, finish, catching, tuck, wrist_angle)
         for name, point in (("elbow", elbow), ("wrist", wrist), ("hand", palm)):
             p[:, J[prefix+name]] = point
         reach[:, i] = error*active
@@ -329,7 +330,7 @@ def _balance(p, feet):
 
 def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
           defender=False, feet=None, targets=None, side=1, focus=None, ball_radius=None,
-          shots=(), reversals=(), off_ball=False):
+          shots=(), reversals=(), off_ball=False, opponents=None):
     """Solve a T-tick candidate. All arrays use metres and left/right order.
 
     XY is the pelvis path, facing is a horizontal forward vector, jump is
@@ -341,6 +342,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     Reversals are ticks of maximum forward travel on a stepback.
     Defender is a scalar or a [T] blend between attacking and guarding.
     off_ball lets free players slide and turn into cuts between touches.
+    opponents gives optional [T, players, 2] court positions to guard space.
     The caller owns acceptance and the ball. No motion inputs are modified.
     """
     rig = Rig(height)
@@ -374,6 +376,10 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
         feet = track(feet, (2,), bool)
     if targets is not None:
         targets = track(targets, (2, 3))
+    if opponents is not None:
+        if np.ndim(opponents) != 3 or not np.shape(opponents)[1]:
+            raise ValueError("Expected a nonempty group of opponent tracks")
+        opponents = track(opponents, (np.shape(opponents)[1], 2))
     free, facing = None, f
     if off_ball:
         f, free = relocate(root, f, left, hands, jump, defender, ball)
@@ -390,6 +396,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     breath = (1-ready)*np.sin(rhythm)
     sway = (1-ready)*np.sin(.76*rhythm+phase)
     stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots)
-    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, shots=shots, ball=ball)
-    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side)
+    guarding = _marking(root, left, gait, opponents, side)
+    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding, shots=shots, ball=ball)
+    reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side, guarding)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

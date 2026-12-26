@@ -849,12 +849,18 @@ class Game:
             targets[:self.preroll, :, :2] += offset[:, None, :]
             focus = look[indices]
             focus[:self.preroll, :2] += offset
+            # Use the same approach for markers as for the player.
+            opponents = None
+            if i < 10:
+                team = slice(1-i%2, 10, 2)
+                opponents = floor.xy[indices, team]
+                opponents[:self.preroll] += prior[:, None]*velocity[team]
             motion = solve(person["height"], path, face[indices], extended_ball,
                            self.hands[indices, i], jump=floor.jump[indices, i],
                            phase=self.style[i, 0], cadence=self.style[i, 1],
                            defender=stance[:, i], side=-1 if person["left_handed"] else 1,
                            targets=targets, focus=focus, ball_radius=self.court.ball_radius,
-                           shots=shots, reversals=reversals, off_ball=i < 10)
+                           shots=shots, reversals=reversals, off_ball=i < 10, opponents=opponents)
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
 

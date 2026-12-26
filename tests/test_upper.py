@@ -67,6 +67,66 @@ class UpperBody(unittest.TestCase):
             np.testing.assert_allclose(free[20:119, palms], close[20:119, palms], atol=1.e-8)
             self.assertGreater(norm(free[-1, palms]-close[-1, palms]).max(), .08)
 
+    def test_nearby_cutter_draws_one_forearm_up_from_the_hold(self):
+        xy, f, ball, hands = inputs()
+        ball[:] = [6., 0., 1.4]
+        t = np.arange(len(xy))
+        for sign, marked, other in ((1., "l_", "r_"), (-1., "r_", "l_")):
+            # The cutter runs past a stationary wing. A second, distant
+            # opponent should not change which arm protects the space.
+            opponents = np.zeros((len(t), 2, 2))
+            opponents[:, 0, 0] = (t-100)*3.6/HZ
+            opponents[:, 0, 1] = sign*1.1
+            opponents[:, 1] = [0., -5.*sign]
+            route = (1.94, xy, f, ball, hands)
+            body = solve(*route, off_ball=True, opponents=opponents)
+            p = body.joints
+            self.assertTrue(body.feet.all())
+            def arm(prefix):
+                return p[:, J[prefix+"hand"]]-p[:, J[prefix+"shoulder"]]
+            self.assertGreater(arm(marked)[120, 2]-arm(other)[120, 2], .25)
+            self.assertLess(arm(marked)[-1, 2], arm(marked)[120, 2]-.25)
+            # The feet can be staggered either way. Compare the turn
+            # relative to the same hold without the cutter.
+            clear = solve(*route, off_ball=True).joints
+            lead = J[marked+"shoulder"]
+            trail = J[other+"shoulder"]
+            self.assertGreater(p[120, lead, 0]-p[120, trail, 0],
+                               clear[120, lead, 0]-clear[120, trail, 0]+.035)
+            self.assertLess(norm(np.diff(arm(marked), axis=0)).max()*HZ, 5.)
+            chain = p[:, [J[marked+j] for j in ("shoulder", "elbow", "wrist", "hand")]]
+            axes = np.diff(chain, axis=1)
+            np.testing.assert_allclose(np.ptp(norm(axes), axis=0), 0., atol=1.e-8)
+            axes /= norm(axes)[:, :, None]
+            flex = np.degrees(np.arccos((axes[:, :-1]*axes[:, 1:]).sum(2)))
+            self.assertGreater(flex[120, 0]-flex[0, 0], 35.)
+            self.assertGreater(flex[120, 1]-flex[0, 1], 8.)
+            reversed_order = solve(*route, off_ball=True, opponents=opponents[:, ::-1])
+            np.testing.assert_array_equal(reversed_order.joints, p)
+
+    def test_only_the_open_wing_reaches_for_an_outlet_as_the_shot_drops(self):
+        xy, f, ball, hands = inputs()
+        ball[:] = [5., 2., 5.6]
+        ball[:, 2] -= 3.2*np.clip((np.arange(len(xy))-87)/90, 0., 1.)
+        def lift(opponents):
+            p = solve(1.94, xy, f, ball, hands, off_ball=True, opponents=opponents).joints
+            height = p[:, J["l_hand"], 2]-p[:, J["l_shoulder"], 2]
+            return height[160]-height[60]
+        self.assertGreater(lift(None), .25)
+        self.assertLess(abs(lift(np.tile([[[0., 2.28]]], (len(xy), 1, 1)))), .05)
+
+    def test_marker_cannot_steer_a_catch_or_its_approach(self):
+        xy, f, ball, hands = inputs()
+        ball[:] = [.48, 0., 1.48]
+        hands[105:170] = True
+        opponents = np.tile([[[.65, -1.1]]], (len(xy), 1, 1))
+        route = (1.94, xy, f, ball, hands)
+        p = solve(*route, off_ball=True, opponents=opponents).joints
+        clear = solve(*route, off_ball=True).joints
+        self.assertGreater(norm(p[0, J["r_hand"]]-clear[0, J["r_hand"]]), .2)
+        arms = [J[s+j] for s in ("l_", "r_") for j in ("shoulder", "elbow", "wrist", "hand")]
+        np.testing.assert_allclose(p[47:211, arms], clear[47:211, arms], atol=1.e-8)
+
     def test_loading_and_extension_mirror_with_shooting_side(self):
         h = 1.94
         xy, f, ball, hands = inputs()
