@@ -6,7 +6,6 @@ import numpy as np
 
 from .timeline import rng
 
-
 CORE = ("halfcourt", "jump_ball", "inbound", "transition", "free_throw")
 PHASES = ("pregame_warmup", "tipoff", "timeout", "break", "period_end", "game_end")
 SETS = (

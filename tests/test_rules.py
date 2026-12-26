@@ -1,10 +1,11 @@
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
+
 from rim.rules import (
     OUTCOMES,
     STARTS,
-    Infeasible,
     EventSearchError,
+    Infeasible,
     sample_outcome,
     search,
 )
@@ -16,7 +17,7 @@ class Requests(unittest.TestCase):
         self.assertEqual(len(set(STARTS)), 38)
 
     def test_order_independent_weights(self):
-        a = dict(dunk=0.2, alley_oop=0.4, block=0.4)
+        a = {"dunk": 0.2, "alley_oop": 0.4, "block": 0.4}
         b = dict(reversed(list(a.items())))
         self.assertEqual({sample_outcome(s, a) for s in range(50)}, set(a))
         for s in range(50):
@@ -36,10 +37,12 @@ class Requests(unittest.TestCase):
         def trial(seed):
             if seed == 6:
                 raise Infeasible("catch")
-            events = [dict(type="pass", kind="bounce")]
+            events = [{"type": "pass", "kind": "bounce"}]
             if seed == 8:
-                events.append(dict(type="score", kind="layup", outcome="make_layup"))
-            return SimpleNamespace(events=events, meta=dict(request="make_layup"))
+                events.append(
+                    {"type": "score", "kind": "layup", "outcome": "make_layup"}
+                )
+            return SimpleNamespace(events=events, meta={"request": "make_layup"})
 
         with self.assertRaises(EventSearchError) as exhausted:
             search(trial, 6, "make_layup", 2)
