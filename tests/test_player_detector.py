@@ -104,6 +104,7 @@ class PlayerDetectorTest(unittest.TestCase):
             regions.features = np.zeros((2, 1798), np.float32)
             with patch.object(d, "Extractor") as extractor, patch.object(d.cv2, "VideoCapture") as video:
                 extractor.return_value.return_value = regions
+                extractor.return_value.info = {"test": True}
                 stream = video.return_value
                 stream.isOpened.return_value = True
                 stream.get.return_value = 2
@@ -145,6 +146,9 @@ class PlayerDetectorTest(unittest.TestCase):
                 self.assertEqual(meta["count_status"], "matched")
                 self.assertEqual(meta["source_sha256"], d.t.digest(args.image))
                 self.assertEqual(meta["min_score"], 0)
+                self.assertEqual(meta["detector_sha256"], d.t.digest(Path(d.__file__)))
+                self.assertEqual(meta["extractor"], {"test": True})
+                self.assertEqual(meta["export_sha256"], d.t.digest(args.out))
 
     def test_unique_labels_respect_partial_players_and_proposal_order(self):
         # Two halves touching the image boundary each meet the exact 0.50 IoU cutoff.

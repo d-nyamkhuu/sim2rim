@@ -302,6 +302,7 @@ def predict(args):
     meta = dict(
         coordinates="decoded_xyxy_pixels", source_sha256=t.digest(args.image or args.video), head_sha256=t.digest(args.head),
         weights_sha256=WEIGHTS, cap=CAP, min_score=args.min_score, evaluation_size=t.SIZE,
+        detector_sha256=t.digest(Path(__file__)), extractor=extract.info,
     )
 
     def record_count(decoded, expected):
@@ -309,8 +310,6 @@ def predict(args):
             expected = None
         status = "unknown" if expected is None else "matched" if decoded == expected else "mismatch"
         meta.update(decoded_frames=decoded, expected_frames=expected, count_status=status)
-        with sidecar.open("x") as file:
-            print(json.dumps(meta, indent=2, allow_nan=False), file=file)
         if status == "mismatch":
             warnings.warn(f"Decoded {decoded} frames, video metadata reports {expected:g}. Check for truncation.", stacklevel=2)
 
@@ -320,6 +319,14 @@ def predict(args):
         try:
             with stream:
                 yield stream
+            meta["export_sha256"] = t.digest(args.out)
+            file = sidecar.open("x")
+            try:
+                with file:
+                    print(json.dumps(meta, indent=2, allow_nan=False), file=file)
+            except BaseException:
+                sidecar.unlink(missing_ok=True)
+                raise
         except BaseException:
             args.out.unlink(missing_ok=True)
             raise
@@ -343,7 +350,7 @@ def predict(args):
             raise ValueError("Cannot decode image")
         with output() as out:
             emit(out, 0, frame)
-        record_count(1, 1)
+            record_count(1, 1)
         return
 
     video = cv2.VideoCapture(str(args.video))
@@ -361,7 +368,7 @@ def predict(args):
                 index += 1
             if not index:
                 raise ValueError("No decodable frames")
-        record_count(index, expected)
+            record_count(index, expected)
     finally:
         video.release()
 
