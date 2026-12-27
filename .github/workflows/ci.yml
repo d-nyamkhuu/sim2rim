@@ -2,8 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, rewrite/greenfield]
   pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -11,29 +16,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.13", "3.14"]
-
+        python-version: ["3.11", "3.13", "3.14"]
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Install dependencies
-        run: uv sync --frozen
-
-      - name: Lint (syntax & undefined names)
-        run: uv run ruff check --select E9,F63,F7,F82 sim2rim tests tools examples
-
-      - name: Verify CLI & engine-only simulation on fresh clone
+          cache-dependency-glob: uv.lock
+      - name: Install the locked production and development dependencies
+        run: uv sync --locked
+      - name: Check syntax and undefined names
+        run: uv run --locked ruff check --select E9,F63,F7,F82 rim sim2rim tests tools examples
+      - name: Exercise both entry points without Blender
         run: |
-          uv run sim2rim list
-          uv run sim2rim simulate --out /tmp/ci_sim --seed 1 --duration 1.0 --fps 24
-
-      - name: Run unit tests (full pure-NumPy suite, incl. physics/realism)
-        run: uv run python -m unittest discover -s tests -p "test_*.py" -v
+          uv run --locked rim --help
+          uv run --locked sim2rim list
+          uv run --locked sim2rim simulate --out /tmp/ci_sim --seed 1 --duration 1 --fps 24
+          uv run --locked python -m sim2rim verify /tmp/ci_sim
+      - name: Run CPU tests
+        run: uv run --locked python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Check distribution and isolated wheel installation
+        if: matrix.python-version == '3.13'
+        run: bash tests/check_wheel.sh

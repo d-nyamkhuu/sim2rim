@@ -1,93 +1,71 @@
-"""Pose gallery: every animator action on the real skinned body, as one contact sheet.
+"""Pose gallery: every v3 catalog action on the real skinned body, as one contact sheet.
 
-  1) python tools/pose_gallery.py prep <template_clip> <out_dir> [person_index]
-        builds <out_dir>/clip (scene.json + gt.npz with ONE person running through all actions, standing /
-        walking / running / sliding / backpedalling first) and <out_dir>/frames.json (which frames to shoot)
-  2) blender -b --factory-startup -P tools/pose_gallery.py -- render <out_dir>
-        Workbench stills of those frames (front-3/4 and side) -> <out_dir>/shots/*.png
-  3) python tools/pose_gallery.py sheet <out_dir>      -> <out_dir>/gallery.jpg
+1) python tools/pose_gallery.py prep <template_clip> <out_dir> [person_index]
+      builds <out_dir>/clip (scene.json + gt.npz with ONE person running through all actions, in catalog order) and <out_dir>/frames.json (which frames to shoot)
+2) blender -b --factory-startup -P tools/pose_gallery.py -- render <out_dir>
+      Workbench stills of those frames (front-3/4 and side) -> <out_dir>/shots/*.png
+3) python tools/pose_gallery.py sheet <out_dir>      -> <out_dir>/gallery.jpg
 """
+
 import json
 import math
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
-argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
+argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
 mode = argv[0]
 
 if mode == "prep":
-    from sim2rim.sim.motion import A, ActionState, Animator
-    from sim2rim.core.skeleton import Body
-    tpl, out = argv[1], argv[2]
+    from sim2rim.core.paths import resolve_scene_paths
+    from tools.motion_catalog import ACTIONS, BODY, FPS, sample
+
+    tpl, out = map(Path, argv[1:3])
     k = int(argv[3]) if len(argv) > 3 else 0
-    cfg = json.load(open(os.path.join(tpl, "scene.json")))
-    person = cfg["people"][k]
-    H = float(person["height"])
-    fps = 30.0
-    dt = 1 / fps
-    an = Animator(Body(H), np.random.default_rng(3))
-    joints, shots, balls = [], [], []
-    pos, vel, yaw, t = np.zeros(2), np.zeros(2), 0.0, 0.0
-
-    def run(name, sec, v=(0, 0), act="idle", shoot=(0.5,), aim=None, ball=None):
-        global pos, vel, t
-        n = int(sec * fps)
-        a = ActionState(act, t0=t, aim=None if aim is None else pos.tolist() + [0] and np.array([pos[0] + aim[0], pos[1] + aim[1], aim[2]]))
-        for i in range(n):
-            tv = np.array(v, float)
-            vel = vel + np.clip(tv - vel, -6 * dt, 6 * dt)
-            pos = pos + vel * dt
-            bw = None if ball is None else np.array([pos[0] + ball[0], pos[1] + ball[1], ball[2]])
-            j, ob, _ = an.update(t, dt, pos, vel, yaw, a, ball_world=bw)
-            joints.append(j)
-            balls.append(ob if ob is not None else (bw if bw is not None else np.array([0, 0, -10.0])))
-            t += dt
-        for s in shoot:
-            shots.append((name + (f"@{s:.2f}" if len(shoot) > 1 else ""), len(joints) - n + int(s * (n - 1)) + 1))
-
-    run("stand", 2.0, shoot=(0.3, 0.9))
-    run("walk", 2.0, v=(1.4, 0), shoot=(0.6, 0.8))
-    run("jog", 1.5, v=(3.2, 0), shoot=(0.7, 0.85))
-    run("sprint", 1.5, v=(7.0, 0), shoot=(0.75, 0.9))
-    run("stop", 1.0, shoot=(0.9,))
-    run("slide_defense", 1.5, v=(0, 2.2), act="defense", shoot=(0.6, 0.8))
-    run("backpedal", 1.5, v=(-2.2, 0), act="defense", shoot=(0.7,))
-    run("settle", 0.8, shoot=())
-    for name, ad in A.items():
-        if name in ("idle",):
-            continue
-        dur = max(ad.duration, 1.0) if ad.loop else ad.duration
-        sh = (0.6,) if ad.loop else tuple(sorted({0.25, float(ad.release or ad.catch or 0.5), 0.8}))
-        ball = (0.25, -0.15, 0.6) if name.startswith("dribble") else None
-        run(name, dur, act=name, shoot=sh, aim=(0.35, -0.1, 0.95 * H * 1.25 if ad.jump else 1.0), ball=ball)
-        run("rest", 0.5, shoot=())
+    cfg = resolve_scene_paths(json.loads((tpl / "scene.json").read_text()), tpl.resolve())
+    person = dict(cfg["people"][k], pid=0)
+    scale = float(person["height"]) / BODY.height
+    joints, shots, balls, masks = [], [], [], []
+    for name in ACTIONS:
+        data, events = sample(name)
+        pose = data["joints"]
+        key = next((events[e] for e in ("release", "catch", "contact", "plant") if e in events), len(pose) // 2)
+        for tick in sorted({len(pose) // 4, key, 4 * len(pose) // 5}):
+            # Still gallery with a hard cut per key pose. Retain the exact
+            # event tick, even when it falls between ordinary video samples.
+            joints.append(pose[tick] * scale)
+            balls.append(data["ball_pos"][tick] * scale if "ball_pos" in data else [0.0, 0.0, -10.0])
+            masks.append(data["hand_contact"][tick])
+            shots.append((f"{name}@{tick / FPS:.2f}", len(joints)))
     Jt = np.stack(joints)[:, None].astype(np.float32)
     T = len(Jt)
-    clip = os.path.join(out, "clip")
-    os.makedirs(clip, exist_ok=True)
-    g = dict(np.load(os.path.join(tpl, "gt.npz")))
-    g2 = {}
-    for key, v in g.items():
-        if key == "joints":
-            g2[key] = Jt
-        elif key == "ball_pos":
-            g2[key] = np.stack(balls).astype(np.float32)
-        elif v.ndim >= 2 and v.shape[1] == len(cfg["people"]) and key in ("pos", "vel", "yaw", "airborne"):
-            g2[key] = np.zeros((T, 1) + v.shape[2:], v.dtype)
-        else:
-            g2[key] = np.repeat(v[:1], T, axis=0)
-    np.savez_compressed(os.path.join(clip, "gt.npz"), **g2)
-    cfg["people"] = [person]
-    cfg["n_frames"] = T
-    json.dump(cfg, open(os.path.join(clip, "scene.json"), "w"))
-    json.dump(shots, open(os.path.join(out, "frames.json"), "w"))
+    clip = out / "clip"
+    clip.mkdir(parents=True, exist_ok=True)
+    hands = np.stack(masks)
+    np.savez_compressed(
+        clip / "gt.npz",
+        joints=Jt,
+        ball_pos=np.stack(balls),
+        ball_holder=np.where(hands.any(1), 0, -1),
+        hand_contact=hands[:, None],
+        ball_quat=np.tile([1.0, 0.0, 0.0, 0.0], (T, 1)),
+        cut=np.ones(T, bool),
+        cam_shot=np.arange(T),
+        cam_pos=np.tile([5.0, 0.0, 2.0], (T, 1)),
+    )
+    cfg.pop("world_version", None)
+    cfg.pop("world_input_key", None)
+    cfg.update(people=[person], n_frames=T, events=[], fps=FPS)
+    (clip / "scene.json").write_text(json.dumps(cfg))
+    (out / "frames.json").write_text(json.dumps(shots))
     print("frames", T, "shots", len(shots))
     # numeric hand checks
     from sim2rim.core.skeleton import J
+
     Bp = np.stack(balls)
     for nm, fr in shots:
         j = Jt[fr - 1, 0]
@@ -100,19 +78,23 @@ if mode == "prep":
         if nm.startswith("stand"):
             for q, sg in (("l", 1), ("r", -1)):
                 w = j[J[f"{q}_wrist"]] - j[J["pelvis"]]
-                print(f"  stand {q} wrist: lateral {abs(w[1]):.2f} m (hip half-width {abs(j[J[q + '_hip']][1] - j[J['pelvis']][1]):.2f}, shoulder {abs(j[J[q + '_shoulder']][1] - j[J['pelvis']][1]):.2f})")
+                print(
+                    f"  stand {q} wrist: lateral {abs(w[1]):.2f} m (hip half-width {abs(j[J[q + '_hip']][1] - j[J['pelvis']][1]):.2f}, shoulder {abs(j[J[q + '_shoulder']][1] - j[J['pelvis']][1]):.2f})"
+                )
 
 elif mode == "render":
     import bpy
     from mathutils import Vector
+
     out = os.path.abspath(argv[1])
     clip = os.path.join(out, "clip")
     from sim2rim.core.skeleton import J
     from sim2rim.render import blender_main as bm
     from sim2rim.render.context import RenderContext
+
     bpy.ops.wm.read_factory_settings(use_empty=True)
     ctx = RenderContext.from_dir(clip)
-    ctx.cuts = []
+    ctx.cuts = ctx.game_cuts
     sc = bpy.context.scene
     sc.frame_start, sc.frame_end = 1, ctx.n_frames
     col = bpy.data.collections.new("people")
@@ -137,7 +119,7 @@ elif mode == "render":
     only = [x for x in os.environ.get("GALLERY_ONLY", "").split(",") if x]
     if only:
         sc.render.resolution_x, sc.render.resolution_y = 600, 840
-    for i, (name, fr) in enumerate(json.load(open(os.path.join(out, "frames.json")))):
+    for i, (name, fr) in enumerate(json.loads((Path(out) / "frames.json").read_text())):
         if only and not any(name.startswith(o) for o in only):
             continue
         sc.frame_set(int(fr))
@@ -149,12 +131,14 @@ elif mode == "render":
             co.rotation_euler = (tgt - co.location).to_track_quat("-Z", "Y").to_euler()
             sc.render.filepath = os.path.join(out, "shots", f"{i:03d}_{tag}.png")
             bpy.ops.render.render(write_still=True)
+    ctx.close()
     print("GALLERY_DONE")
 
 elif mode == "sheet":
     from PIL import Image, ImageDraw
+
     out = argv[1]
-    shots = json.load(open(os.path.join(out, "frames.json")))
+    shots = json.loads((Path(out) / "frames.json").read_text())
     cols = 12
     w, h = 300, 420
     only = [x for x in os.environ.get("GALLERY_ONLY", "").split(",") if x]

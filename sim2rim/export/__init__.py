@@ -32,8 +32,6 @@ from .master import (
     INST_VALUES,
     MOVE_LABELS,
     InstanceMaskStore,
-    _decode_instance,
-    _instance_palette,
     build_master,
     mask_rle,
     write_master,

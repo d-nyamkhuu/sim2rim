@@ -7,12 +7,14 @@ EVENT_LABELS = ["jump_ball", "tip", "possession_start", "possession_change", "in
                 "free_throw_setup", "free_throw", "putback_attempt", "rim_hit", "backboard_hit", "floor_bounce",
                 "camera_cut", "warmup", "period_start", "timeout", "timeout_end", "break", "period_end", "game_end",
                 "handshake", "stepback", "pump_fake", "contest", "behind_back", "hesitation", "spin_move",
-                "switch", "handoff", "double_team", "backdoor_cut", "buzzer_beater", "toe_on_line"]
+                "switch", "handoff", "double_team", "backdoor_cut", "buzzer_beater", "toe_on_line",
+                "action", "award", "buzzer", "gather", "land", "move", "net", "post_up", "practice_basket", "restart", "takeoff"]
 
 # Outcome names are convenient selectors too. Match the recorded result, including the
 # shot value, so a made two cannot satisfy a request for a made three.
 OUTCOME_EVENTS = {
     "dunk": ("made", ("dunk", "dunk_onehand"), None),
+    "alley_oop_layup": ("made", "alley_oop_layup", 2),
     "alley_oop": ("made", ("alley_oop_dunk", "alley_oop_layup"), None),
     "putback": ("putback_attempt", None, None),
     "steal_pass": ("steal", "interception", None),
@@ -87,12 +89,21 @@ def event_selector(name):
     return event, kind or None, None
 
 
+def after_last_sample(row, clock, last_time):
+    """A v1 fixed-clock event may be clamped to a frame preceding its tick."""
+    hz = clock.get("tick_hz")
+    if not hz or "tick" not in row:
+        return False
+    return row["tick"] / hz + clock.get("tick_offset_s", 0.0) > last_time + 1e-9
+
+
 def matching_event(events, selector):
     event_type, kind, points = selector
     kinds = kind if isinstance(kind, tuple) else (kind,)
     for event in events:
         attrs = event.get("attrs", {})
-        if (event["type"] == event_type and (kind is None or attrs.get("kind") in kinds)
+        set_shot = kind == "set_shot" and attrs.get("native_kind") == "set_shot"
+        if (event["type"] == event_type and (kind is None or attrs.get("kind") in kinds or set_shot)
                 and (points is None or attrs.get("points") == points)):
             return event
     return None

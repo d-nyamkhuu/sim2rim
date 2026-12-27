@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+
 from sim2rim.sim.replay import Replay, record
 
 
@@ -47,7 +48,7 @@ class FixedReplayTests(unittest.TestCase):
         for fps, sampled in self.samples.items():
             with self.subTest(fps=fps):
                 self.assertEqual(sampled["fps"], fps)
-                self.assertEqual(len(sampled["frames"]), round(4 * fps))
+                self.assertEqual(len(sampled["frames"]), math.ceil(4 * fps))
                 events = [{k: v for k, v in e.items() if k != "frame"} for e in sampled["events"]]
                 self.assertReplayValueEqual(events, reference_events)
                 for event in sampled["events"]:
@@ -73,7 +74,15 @@ class FixedReplayTests(unittest.TestCase):
                 for field in ("joints", "pos", "vel", "yaw", "ball_pos", "ball_vel", "ball_quat"):
                     with self.subTest(time=boundary / 6, field=field):
                         np.testing.assert_allclose(frame[field], frames[0][field], rtol=0, atol=1e-6)
-                for field in ("action", "loco", "ball_holder", "ball_state", "score", "possession", "foot_contact"):
+                for field in (
+                    "action",
+                    "loco",
+                    "ball_holder",
+                    "ball_state",
+                    "score",
+                    "possession",
+                    "foot_contact",
+                ):
                     self.assertReplayValueEqual(frame[field], frames[0][field])
 
     def test_fractional_rate_timestamps_are_actual_sample_times(self):

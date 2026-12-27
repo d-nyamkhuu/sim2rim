@@ -13,7 +13,9 @@ from ..assets.gfx import parallel_map
 from ..camera import distort_pixels, floor_homography, project, warp_radial
 from ..core.court import get_court
 from ..core.skeleton import COCO17_IDX, HALPE26_IDX, J
-from ..sim.game import GatherTracker
+from ..sim.events import after_last_sample
+from ..sim.footwork import GatherTracker
+from ..sim.interactions import InteractionState
 from ..world import read_world_view
 
 DET_CLASSES = ["player", "referee", "ball", "rim", "backboard"]
@@ -32,7 +34,7 @@ ACTION_MAP = {
     "clap": "celebrate", "handshake": "celebrate", "hands_on_knees": "rest", "jump_ball": "jump_ball",
     "ref_whistle": "referee_signal", "ref_point": "referee_signal", "ref_three": "referee_signal",
     "ref_foul": "referee_signal", "ref_charge": "referee_signal", "ref_travel": "referee_signal",
-    "ref_count": "referee_signal", "idle": None, "ready": None,
+    "ref_count": "referee_signal", "ref_timeout": "referee_signal", "idle": None, "ready": None,
 }
 MOVE_LABELS = ["stand", "walk", "jog", "run", "sprint", "backpedal", "shuffle", "airborne"]
 BALL_ACTIONS = sorted({v for v in ACTION_MAP.values() if v})
@@ -144,8 +146,10 @@ class InstanceMaskStore:
         return mask_rle(inst, vid, bbox_visible) if inst is not None else None
 
     def decode_all(self, T: int, palette: np.ndarray, gt: dict, frame_rects: list, want_ids: list[int],
-                   *, keep_in_cache: bool = False, sample_points=None, rle_ids=()) -> list:
-        """Decode every ID frame; returns per frame `(None, removed, counts, bboxes, samples)`.
+                   *, keep_in_cache: bool = False, sample_points=None, rle_ids=(), sample_people=None) -> list:
+        """Decode every ID frame; returns per frame `(support, removed, counts, bboxes, samples)`.
+
+        `support` is the optional per-person result of `sample_people(fi, inst)`.
 
         `sample_points(fi)` may return an `(N, 2)` float array of pixel positions whose mask values are returned in
         `samples` (-1 outside the image). RLEs for `rle_ids` are stored in `self.rles`. The full mask is only kept
@@ -157,7 +161,7 @@ class InstanceMaskStore:
         def _decode_one(fi: int):
             idp = os.path.join(id_dir, f"id_{fi + 1:04d}.png")
             if not os.path.exists(idp):
-                return fi, None, None, None, None, None, None
+                return fi, None, None, None, None, None, None, None
             with Image.open(idp) as im_f:
                 im = np.array(im_f.convert("RGBA"))
             coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt and np.any(gt["dist_coeffs"][fi]) else None
@@ -186,13 +190,14 @@ class InstanceMaskStore:
                 ok = (pts[:, 0] >= 0) & (pts[:, 0] < Ww) & (pts[:, 1] >= 0) & (pts[:, 1] < Hh)
                 samples = np.full(len(pts), -1, np.int16)
                 samples[ok] = inst[pts[ok, 1].astype(int), pts[ok, 0].astype(int)]
-            return fi, (inst if keep_in_cache else None), removed, counts, bboxes, rles, samples
+            support = sample_people(fi, inst) if sample_people is not None else None
+            return fi, (inst if keep_in_cache else None), removed, counts, bboxes, rles, samples, support
 
         decoded = [None] * T
-        for fi, inst, removed, counts, bboxes, rles, samples in parallel_map(_decode_one, list(range(T))):
+        for fi, inst, removed, counts, bboxes, rles, samples, support in parallel_map(_decode_one, list(range(T))):
             if counts is None:
                 continue
-            decoded[fi] = (None, removed, counts, bboxes, samples)
+            decoded[fi] = (support, removed, counts, bboxes, samples)
             self.rles[fi + 1] = rles
             if inst is not None:
                 self.cache[fi + 1] = inst
@@ -222,28 +227,22 @@ def _ball_outline(K, centre, radius, coeffs):
     return [*uv.min(0), *uv.max(0)], abs(xy[:, 0] @ np.roll(xy[:, 1], -1) - xy[:, 1] @ np.roll(xy[:, 0], -1)) / 2
 
 
-def _interactions(frames, contest_targets, pass_targets):
+def _interactions(frames, contest_targets, pass_targets, initial=None, opening=()):
     """Expand exchange events into their observed windup, flight, and contact frames."""
     edges = [set() for _ in frames]
-    passing = screen = trap = shooter = None
+    state = InteractionState(**(initial or {}))
     for fi, row in enumerate(frames):
         objects, game = {o["track_id"]: o for o in row["objects"]}, row["game"]
         holder = game["ball_holder"]
         if pass_targets is not None and pass_targets[fi] >= 0 and holder in objects:
             edges[fi].add(("passing", holder, int(pass_targets[fi])))
-        for event in row["events"]:
-            kind, src, dst = event["type"], event["player"], event["other"]
-            if kind in ("whistle", "possession_change", "possession_start"):
-                passing = screen = trap = shooter = None
-            if kind in ("shot", "shot_start"):
-                shooter, passing, screen, trap = src, None, None, None
-            if kind in ("catch", "steal", "deflection", "recovery", "block", "out_of_bounds"):
-                passing = None
-            if kind in ("rebound", "made", "missed", "catch", "recovery"):
-                shooter = None
-            if kind in ("pass", "handoff") and src in objects and dst in objects:
-                passing = (src, dst)
-                edges[fi].add(("passing", src, dst))
+        for event in (*opening, *row["events"]) if fi == 0 else row["events"]:
+            edge = state.observe(event, objects)
+            if edge is None:
+                continue
+            edges[fi].add(edge)
+            if edge[0] == "passing":
+                _, src, dst = edge
                 j = fi - 1
                 while pass_targets is None and j >= 0 and frames[j]["game"]["ball_holder"] == src:
                     prev = next((o for o in frames[j]["objects"] if o["track_id"] == src), None)
@@ -252,46 +251,60 @@ def _interactions(frames, contest_targets, pass_targets):
                         break
                     edges[j].add(("passing", src, dst))
                     j -= 1
-            if kind == "screen":
-                screen = (src, dst)
-                edges[fi].add(("screening", src, dst))
-            if kind == "double_team":
-                trap = (src, dst)
-                edges[fi].add(("double_teaming", src, dst))
-            if kind in ("contest", "block") and dst in objects:
-                edges[fi].add(("contesting", src, dst))
-        if passing and game["ball_state"] == "flight" and not game["dead_ball"]:
-            edges[fi].add(("passing", *passing))
-        else:
-            passing = None
-        if screen and objects[screen[0]]["action_raw"] == "screen" and not game["dead_ball"]:
-            edges[fi].add(("screening", *screen))
-        else:
-            screen = None
-        if trap and holder == trap[1] and not game["dead_ball"]:
-            edges[fi].add(("double_teaming", *trap))
-        else:
-            trap = None
+        state.advance(holder, game["dead_ball"], game["ball_state"],
+                      {pid: o["action_raw"] for pid, o in objects.items()})
+        if state.passing:
+            edges[fi].add(("passing", *state.passing))
+        if state.screen:
+            edges[fi].add(("screening", *state.screen))
+        if state.trap:
+            edges[fi].add(("double_teaming", *state.trap))
         for pid, o in objects.items():
             if (mark := o.get("guarding_pid")) is not None:
                 edges[fi].add(("guarding", pid, mark))
             if game["dead_ball"] or o["action_raw"] not in ("contest", "closeout", "block"):
                 continue
             target = int(contest_targets[fi, pid]) if contest_targets is not None else -1
-            target = shooter if target < 0 else target
+            target = state.shooter if target < 0 else target
             if target in objects and objects[target]["team"] == 1 - o["team"]:
                 edges[fi].add(("contesting", pid, target))
     for row, frame_edges in zip(frames, edges):
-        row["interactions"] = [dict(kind=k, src=s, dst=d) for k, s, d in sorted(frame_edges)]
+        # Earlier recordings may carry a referee exchange or a dead-ball
+        # return to an opponent in the event log, pass targets or slice state.
+        teams = {o["track_id"]: o.get("team", -1) for o in row["objects"]}
+        row["interactions"] = [
+            dict(kind=k, src=s, dst=d) for k, s, d in sorted(frame_edges)
+            if k != "passing" or (s != d and teams.get(s, -1) >= 0 and teams[s] == teams.get(d))
+        ]
+
+
+def _joint_support(mask, uv, ids):
+    """Look for each projected joint's owner within two pixels on either axis.
+
+    A clear ray to a nominal landmark can miss the actual skin or shoe. A
+    small neighborhood accommodates rasterization and lens resampling.
+    """
+    h, w = mask.shape
+    nearest = np.floor(np.clip(uv, [0, 0], [w - 1, h - 1])).astype(int)
+    dx, dy = np.mgrid[-2:3, -2:3].reshape(2, -1)
+    x = np.clip(nearest[..., 0, None] + dx, 0, w - 1)
+    y = np.clip(nearest[..., 1, None] + dy, 0, h - 1)
+    return (mask[y, x] == np.asarray(ids)[:, None, None]).any(axis=-1)
+
+
+def _person_joints(jts, record):
+    """Use the same evaluated rig landmarks for ID checks and pose export."""
+    if record.get("kp3d"):
+        jts = jts.copy()
+        for name, xyz in record["kp3d"].items():
+            jts[J[name]] = xyz
+    return jts
 
 
 def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
-                   held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, rect):
-    jts, r = gt["joints"][fi, k], rlf.get(f"person_{pm['pid']}", {})
-    if r.get("kp3d"):
-        jts = jts.copy()
-        for jn, xyz in r["kp3d"].items():
-            jts[J[jn]] = xyz
+                   held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, rect, support=None):
+    r = rlf.get(f"person_{pm['pid']}", {})
+    jts = _person_joints(gt["joints"][fi, k], r)
     uv, z = project(K, R, t, jts, coeffs)
     is_holder, action_raw = (held == pm["pid"]), meta["action_labels"][fi][k]
     o = dict(
@@ -304,8 +317,12 @@ def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
         pivot_foot=("l", "r")[pivot] if is_holder and pivot >= 0 else None,
         steps_since_gather=steps if is_holder else 0, action=ACTION_MAP.get(action_raw),
     )
-    if "foot_contact" in gt:
-        o["foot_contact"] = gt["foot_contact"][fi, k].tolist()
+    for key in ("build", "hand", "left_handed"):
+        if key in pm:
+            o[key] = pm[key]
+    for key in ("foot_contact", "hand_contact"):
+        if key in gt:
+            o[key] = gt[key][fi, k].tolist()
     if "guarding_pid" in gt:
         mark = int(gt["guarding_pid"][fi, k])
         o["guarding_pid"] = mark if mark >= 0 else None
@@ -325,6 +342,8 @@ def _person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
         if npx:
             o["bbox_visible"] = [float(v) for v in inst_bboxes[vid]]
     vis = np.where(on_screen, r.get("kp_vis", 2), 0)
+    if support is not None:
+        vis[(vis == 2) & ~support[k]] = 1
     if rect:
         vis = [1 if v == 2 and rect[0] <= x < rect[2] and rect[1] <= y < rect[3] else v for v, (x, y) in zip(vis, uv)]
         if inst is None and _covered(o["bbox"], rect):
@@ -420,7 +439,8 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         with np.load(os.path.join(clip_dir, "gt.npz")) as archive:
             gt = {k: archive[k] for k in ("joints", "pos", "vel", "yaw", "airborne", "ball_pos", "ball_vel", "ball_holder",
                   "possession", "dead", "cut", "cam_K", "cam_R", "cam_t", "cam_pos", "cam_f", "cam_sensor", "cam_shot")}
-            gt.update({k: archive[k] for k in ("foot_contact", "guarding_pid", "held_footwork",
+            gt.update({k: archive[k] for k in ("foot_contact", "hand_contact", "game_clock", "shot_clock", "paused",
+                                               "guarding_pid", "held_footwork",
                                                "contest_targets", "pass_target", "dist_coeffs") if k in archive})
     rl_path = os.path.join(clip_dir, "render_labels.json")
     rl = json.loads(Path(rl_path).read_text()) if rendered and os.path.exists(rl_path) else None
@@ -428,11 +448,19 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
     synchronized = len(meta.get("clip_config", {}).get("cameras") or []) > 1
     court = get_court(meta["court"], meta.get("hoop", {}).get("board_shape", "rect"))
     W, H, T, people = meta["width"], meta["height"], meta["n_frames"], meta["people_meta"]
+    # Earlier Rim scenes saved null for unnumbered officials. Normalize only
+    # the in-memory labels, after validating the original world metadata.
+    for person in people:
+        if person["kind"] == "referee" and person["number"] is None:
+            person["number"] = -1
     ext_kp, rf = court.keypoints(), court.roboflow33()
     ext_names, ext_xyz, rf_xyz = [n for n, _ in ext_kp], np.stack([p for _, p in ext_kp]), np.stack([p for _, p in rf])
 
+    clock, last_time = meta.get("clock", {}), (T - 1) / meta["fps"]
     events_by_frame = [[] for _ in range(T)]
     for event in meta["events"]:
+        if after_last_sample(event, clock, last_time):
+            event["observed"] = False
         if 0 <= event["frame"] < T:
             events_by_frame[event["frame"]].append(event)
 
@@ -452,13 +480,21 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt and np.any(gt["dist_coeffs"][fi]) else None
         return project(gt["cam_K"][fi], gt["cam_R"][fi], gt["cam_t"][fi], kp_xyz, coeffs)[0]
 
+    def _sample_people(fi, mask):
+        records = rl_frames.get(fi, {}).get("objects", {})
+        joints = np.stack([_person_joints(gt["joints"][fi, k], records.get(f"person_{pm['pid']}", {}))
+                           for k, pm in enumerate(people)])
+        coeffs = gt["dist_coeffs"][fi] if "dist_coeffs" in gt else None
+        uv, _ = project(gt["cam_K"][fi], gt["cam_R"][fi], gt["cam_t"][fi], joints.reshape(-1, 3), coeffs)
+        return _joint_support(mask, uv.reshape(len(people), -1, 2), [pm["pid"] + 1 for pm in people])
+
     if rl is not None and id_pass:
         os.makedirs(store.masks_dir, exist_ok=True)
         obj_ids = [pm["pid"] + 1 for pm in people] + [INST_VALUES["ball"]]
         decoded_frames = store.decode_all(
             T, _instance_palette(rl["id_colors"]), gt, frame_rects,
             obj_ids + [INST_VALUES[k] for k in ("rim_L", "rim_R", "backboard_L", "backboard_R")],
-            keep_in_cache=inst_cache is not None, sample_points=_kp_pixels, rle_ids=obj_ids)
+            keep_in_cache=inst_cache is not None, sample_points=_kp_pixels, sample_people=_sample_people if people else None, rle_ids=obj_ids)
 
     # Hoop parts that never show in the ID mask (glass backboards are excluded from the ID pass) cannot be measured:
     # they keep amodal boxes and get no `visible_pixels`, instead of reading as "fully hidden".
@@ -482,9 +518,13 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
             ),
             game=dict(possession_team=int(poss_team[fi]), ball_holder=int(gt["ball_holder"][fi]),
                       ball_state=meta["ball_state"][fi], dead_ball=bool(gt["dead"][fi]),
-                      camera_cut=bool(gt["cut"][fi]), score=meta["score"][fi]),
+                      camera_cut=bool(gt["cut"][fi] or (fi > 0 and gt["cam_shot"][fi] != gt["cam_shot"][fi - 1])),
+                      score=meta["score"][fi]),
             events=events_by_frame[fi], objects=[],
         )
+        for field in ("game_clock", "shot_clock", "paused"):
+            if field in gt:
+                rec["game"][field] = gt[field][fi].item()
         if "buzzer_remaining" in meta:
             rec["game"]["buzzer_remaining"] = meta["buzzer_remaining"][fi]
         if fr_rect := frame_rects[fi]:
@@ -497,13 +537,13 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
             tracker.update(held if held >= 0 else None, gt["foot_contact"][fi, held] if held >= 0 and "foot_contact" in gt else (), fi)
             gather, pivot, steps = tracker.start, tracker.pivot, int(tracker.steps)
 
-        inst, removed_pixels, inst_counts, inst_bboxes, kp_samples = (
+        support, removed_pixels, inst_counts, inst_bboxes, kp_samples = (
             decoded_frames[fi] if decoded_frames[fi] is not None else (None, None, None, None, None))
         inst = True if inst_counts is not None else None  # record builders only need to know a mask exists
         rlfr = rl_frames.get(fi, {})
         rlf = rlfr.get("objects", {})
         rec["objects"] = [_person_record(fi, k, pm, gt, meta, rlf, K, R, t, coeffs, cam_pos, W, H,
-                                         held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, fr_rect)
+                                         held, gather, pivot, steps, inst, removed_pixels, inst_counts, inst_bboxes, fr_rect, support)
                           for k, pm in enumerate(people)]
         rec["ignore_regions"] = _ignore_regions(rlfr.get("sideline_people", []),
                                                 rec["objects"], K, R, t, coeffs, W, H, fr_rect)
@@ -526,7 +566,9 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
             rec[name] = dict(xy=_r(uv.ravel(), 2), vis=vs)
         out.append(rec)
 
-    _interactions(out, gt.get("contest_targets"), gt.get("pass_target"))
+    replay = meta.get("replay_metadata", {})
+    _interactions(out, gt.get("contest_targets"), gt.get("pass_target"),
+                  replay.get("interaction_state"), replay.get("interaction_opening", ()))
     clip = dict(
         teams=meta.get("teams", []), clip_id=os.path.basename(os.path.normpath(clip_dir)),
         width=W, height=H, fps=meta["fps"], n_frames=T, court=court.to_dict(),
@@ -544,12 +586,14 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
     )
     if overscanned:
         clip["lens_overscan"] = True
+    if split := meta.get("clip_config", {}).get("split"):
+        clip["split"] = split
     if "world_version" in meta:
         clip["world_version"] = meta["world_version"]
     if synchronized:
         clip.update(clip_id=f"{Path(clip_dir).resolve().parent.parent.name}_{meta['camera']}",
                     synchronized_cameras=meta["clip_config"]["cameras"])
-    if "selection" in meta:
+    if "selection" in meta and not after_last_sample(meta["selection"], clock, last_time):
         clip["selection"] = meta["selection"]
     return clip, out
 

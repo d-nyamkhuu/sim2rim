@@ -12,7 +12,8 @@ import time
 
 def detect_gpus() -> list[str]:
     """Detect available GPU indices from `CUDA_VISIBLE_DEVICES` or `nvidia-smi`."""
-    if env := os.environ.get("CUDA_VISIBLE_DEVICES", "").strip():
+    if "CUDA_VISIBLE_DEVICES" in os.environ:
+        env = os.environ["CUDA_VISIBLE_DEVICES"]
         return [g.strip() for g in env.split(",") if g.strip() and g.strip() != "-1"]
     try:
         out = subprocess.check_output(
@@ -43,13 +44,13 @@ def _gpu_env(gpu_id: str | None) -> dict[str, str]:
             "SIM2RIM_DEVICE": "gpu"}
 
 
-def _init_worker(gpu_queue, threads_per_worker: int | None = None) -> None:
+def _init_worker(gpu_queue, threads_per_worker: int | None = None, process_worker=False) -> None:
     """Bind this worker (process or thread) to one GPU for its whole lifetime."""
     gpu_id = gpu_queue.get() if gpu_queue is not None else None
     env = {"SIM2RIM_BLENDER_DAEMON": os.environ.get("SIM2RIM_BLENDER_DAEMON", "1"), **_gpu_env(gpu_id)}
     if threads_per_worker is not None and not os.environ.get("SIM2RIM_THREADS"):
         env["SIM2RIM_THREADS"] = str(threads_per_worker)
-        if not isinstance(gpu_queue, queue.Queue):  # ProcessPoolExecutor worker: cap in-process thread pools too
+        if process_worker:  # A thread must never change other workers’ limits.
             os.environ["SIM2RIM_THREADS"] = str(threads_per_worker)
     _WORKER.env = env
     _WORKER.gpu = gpu_id
@@ -94,9 +95,8 @@ class LocalBackend:
         if self.workers == 1 and not self.gpu_ids:
             from ..pipeline import close_blender_daemons, generate_clip
             from ..sim.events import EventNotFound
-            prev_daemon = os.environ.get("SIM2RIM_BLENDER_DAEMON")
-            if len(jobs) > 1:
-                os.environ.setdefault("SIM2RIM_BLENDER_DAEMON", "1")
+            if len(jobs) > 1 and "SIM2RIM_BLENDER_DAEMON" not in os.environ:
+                call_kw["env"] = {"SIM2RIM_BLENDER_DAEMON": "1"}
             results = []
             try:
                 for cfg, out_dir in jobs:
@@ -123,8 +123,6 @@ class LocalBackend:
             finally:
                 if len(jobs) > 1:
                     close_blender_daemons()
-                    if prev_daemon is None:
-                        os.environ.pop("SIM2RIM_BLENDER_DAEMON", None)
             return results
 
         if self.gpu_ids:
@@ -141,7 +139,7 @@ class LocalBackend:
                 gpu_queue.put(self.gpu_ids[w % len(self.gpu_ids)])
         threads_per_worker = max(1, (os.cpu_count() or 1) // self.workers) if self.workers > 1 else None
         pool = (ThreadPoolExecutor if self.use_threads else ProcessPoolExecutor)(
-            max_workers=self.workers, initializer=_init_worker, initargs=(gpu_queue, threads_per_worker))
+            max_workers=self.workers, initializer=_init_worker, initargs=(gpu_queue, threads_per_worker, not self.use_threads))
         by_dir: dict[str, str | None] = {}
         with pool:
             futs = {pool.submit(_run_one_worker, (cfg, out_dir, self.retries, phase)): (cfg.seed, out_dir) for cfg, out_dir in jobs}

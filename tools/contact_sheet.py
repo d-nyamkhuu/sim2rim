@@ -1,5 +1,6 @@
 """Contact sheet: 4 frames (10/35/60/85 %) of every rendered clip under a directory, one row per clip.
 python tools/contact_sheet.py out/samples out/samples/contact_sheet.jpg"""
+
 import os
 import sys
 

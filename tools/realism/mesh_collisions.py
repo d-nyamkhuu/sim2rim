@@ -6,34 +6,62 @@ vertices grouped by dominant bone; trunk sections, head, thigh, calf, upper arm 
 depth = distance to the nearest hull face. Adjacent parts (sharing a joint) are not tested against each other.
 
 usage: python mesh_collisions.py <clip_dir> <bodies.npz> [--min-cm 1.0] [--frames-only] [--json out.json]"""
+
 import argparse
 import json
-import os
+import sys
+from pathlib import Path
 
 import numpy as np
 from scipy.spatial import ConvexHull
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.realism.rig_data import validate
+
 GROUPS = {
     "trunk": ("pelvis", "spine_01", "spine_02", "spine_03"),
     "head": ("head", "neck_01"),
-    "upperarm": ("upperarm_l", "upperarm_r"), "forearm": ("lowerarm_l", "lowerarm_r"),
+    "upperarm": ("upperarm_l", "upperarm_r"),
+    "forearm": ("lowerarm_l", "lowerarm_r"),
     "hand": ("hand_l", "hand_r"),
     "fingers": tuple(f"{f}_0{j}_{s}" for f in ("thumb", "index", "middle", "ring", "pinky") for j in (1, 2, 3) for s in "lr"),
-    "thigh": ("thigh_l", "thigh_r"), "calf": ("calf_l", "calf_r"), "foot": ("foot_l", "foot_r", "ball_l", "ball_r"),
+    "thigh": ("thigh_l", "thigh_r"),
+    "calf": ("calf_l", "calf_r"),
+    "foot": ("foot_l", "foot_r", "ball_l", "ball_r"),
 }
-TARGETS = ("pelvis", "spine_01", "spine_02", "spine_03", "head", "thigh_l", "thigh_r", "calf_l", "calf_r",
-           "upperarm_l", "upperarm_r", "lowerarm_l", "lowerarm_r")
+TARGETS = (
+    "pelvis",
+    "spine_01",
+    "spine_02",
+    "spine_03",
+    "head",
+    "thigh_l",
+    "thigh_r",
+    "calf_l",
+    "calf_r",
+    "upperarm_l",
+    "upperarm_r",
+    "lowerarm_l",
+    "lowerarm_r",
+)
 # bones touching at a joint (or the skin around it) never count as colliding
 ADJ = {
-    "pelvis": ("spine_01", "spine_02", "thigh_l", "thigh_r"), "spine_01": ("pelvis", "spine_02", "spine_03", "thigh_l", "thigh_r"),
+    "pelvis": ("spine_01", "spine_02", "thigh_l", "thigh_r"),
+    "spine_01": ("pelvis", "spine_02", "spine_03", "thigh_l", "thigh_r"),
     "spine_02": ("pelvis", "spine_01", "spine_03", "clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r"),
     "spine_03": ("spine_01", "spine_02", "neck_01", "clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r", "head"),
     "head": ("neck_01", "spine_03"),
-    "thigh_l": ("pelvis", "spine_01", "calf_l", "thigh_r"), "thigh_r": ("pelvis", "spine_01", "calf_r", "thigh_l"),
-    "calf_l": ("thigh_l", "foot_l"), "calf_r": ("thigh_r", "foot_r"),
-    "upperarm_l": ("clavicle_l", "spine_02", "spine_03", "lowerarm_l"), "upperarm_r": ("clavicle_r", "spine_02", "spine_03", "lowerarm_r"),
-    "lowerarm_l": ("upperarm_l", "hand_l"), "lowerarm_r": ("upperarm_r", "hand_r"),
+    "thigh_l": ("pelvis", "spine_01", "calf_l", "thigh_r"),
+    "thigh_r": ("pelvis", "spine_01", "calf_r", "thigh_l"),
+    "calf_l": ("thigh_l", "foot_l"),
+    "calf_r": ("thigh_r", "foot_r"),
+    "upperarm_l": ("clavicle_l", "spine_02", "spine_03", "lowerarm_l"),
+    "upperarm_r": ("clavicle_r", "spine_02", "spine_03", "lowerarm_r"),
+    "lowerarm_l": ("upperarm_l", "hand_l"),
+    "lowerarm_r": ("upperarm_r", "hand_r"),
 }
+
+
 def group_of(bone):
     for g, names in GROUPS.items():
         if bone in names:
@@ -47,77 +75,75 @@ def inside_depth(pts, eq, margin=0.004):
 
 
 def check(clip, bodies, min_cm=1.0):
-    z = np.load(bodies)
-    g = np.load(os.path.join(clip, "gt.npz"))
-    scene = json.load(open(os.path.join(clip, "scene.json")))
-    court = scene.get("court") if isinstance(scene.get("court"), dict) else {}
-    R = float(court.get("ball_radius", 0.1194))
-    pids = sorted({int(k[1:].split("_")[0]) for k in z.files if k.startswith("p") and k.endswith("_dom")})
-    meta = {}
-    for pid in pids:
-        bones = [str(b) for b in z[f"p{pid}_bones"]]
-        pb = [str(b) for b in z[f"p{pid}_posebones"]]
-        dom = z[f"p{pid}_dom"]
-        meta[pid] = (bones, pb, dom)
+    """Return sampled contacts (frame, player, bone, target, other player or -1, depth in metres)."""
+    if not np.isfinite(min_cm) or min_cm < 0:
+        raise ValueError("Expected a nonnegative contact threshold")
     events = []
-    for f in z["frames"]:
-        f = int(f)
-        co = {pid: z[f"p{pid}_f{f}"] for pid in pids}
-        nr = {pid: z[f"p{pid}_n{f}"] for pid in pids}
-        bp = {pid: z[f"p{pid}_bonepos_f{f}"] for pid in pids}
-        pel = {pid: bp[pid][meta[pid][1].index("pelvis"), 0] for pid in pids}
-        surfs = {}
-        for pid in pids:
-            bones, pb, dom = meta[pid]
-            for tb in TARGETS:
-                if tb in bones and tb in pb:
-                    m = dom == bones.index(tb)
-                    if m.sum() > 20:
-                        surfs[(pid, tb)] = (ConvexHull(co[pid][m]).equations,)
-        for pid in pids:
-            bones, pb, dom = meta[pid]
-            others = [q for q in pids if q != pid and np.linalg.norm(pel[q][:2] - pel[pid][:2]) < 1.6]
-            for bi, bn in enumerate(bones):
-                gname = group_of(bn)
-                if gname is None:
+    with np.load(bodies) as archive, np.load(Path(clip) / "gt.npz") as gt:
+        players, radius = validate(clip, archive)
+        centers = gt["ball_pos"]
+        regions = {}
+        for pid in players:
+            dom = archive[f"p{pid}_dom"]
+            for i, name in enumerate(archive[f"p{pid}_bones"]):
+                mask = np.flatnonzero(dom == i)
+                if len(mask) and group_of(name):
+                    regions[pid, str(name)] = mask
+        for f in archive["frames"].tolist():
+            bodies_at_frame = {p: archive[f"p{p}_f{f}"] for p in players}
+            surfaces = {}
+            for (pid, name), mask in regions.items():
+                if name not in TARGETS or len(mask) <= 20:
                     continue
-                m = dom == bi
-                if not m.any():
+                pts = bodies_at_frame[pid][mask]
+                if np.linalg.matrix_rank(pts - pts.mean(axis=0)) < 3:
                     continue
-                pts = co[pid][m]
-                # ball
-                dball = R - np.linalg.norm(pts - g["ball_pos"][f], axis=1)
-                if dball.max() * 100 >= min_cm:
-                    events.append((f, pid, bn, "ball", -1, float(dball.max())))
-                for q in [pid] + others:
-                    for tb in TARGETS:
-                        if (q, tb) not in surfs or (q == pid and (tb == bn or bn in ADJ.get(tb, ()) or tb in ADJ.get(bn, ()))):
+                surfaces[pid, name] = (pts.min(axis=0), pts.max(axis=0), ConvexHull(pts).equations)
+            for (pid, name), mask in regions.items():
+                pts = bodies_at_frame[pid][mask]
+                ball_depth = radius - np.linalg.norm(pts - centers[f], axis=1).min()
+                if ball_depth > 0 and ball_depth * 100 >= min_cm:
+                    events.append((f, pid, name, "ball", -1, float(ball_depth)))
+                lo, hi = pts.min(axis=0), pts.max(axis=0)
+                for (q, target), (low, high, equations) in surfaces.items():
+                    if q == pid:
+                        if name == target or name in ADJ.get(target, ()) or target in ADJ.get(name, ()):
                             continue
-                        if q == pid and gname in ("trunk",) and tb.startswith(("pelvis", "spine")):
+                        if group_of(name) == group_of(target) == "trunk":
                             continue
-                        dep = inside_depth(pts, *surfs[(q, tb)])
-                        if dep.max() * 100 >= min_cm:
-                            events.append((f, pid, bn, tb, q, float(dep.max())))
+                    if np.any(hi < low) or np.any(lo > high):
+                        continue
+                    candidates = pts[np.all((pts >= low) & (pts <= high), axis=1)]
+                    if len(candidates):
+                        depth = max(inside_depth(candidates[i : i + 128], equations).max() for i in range(0, len(candidates), 128))
+                        if depth > 0 and depth * 100 >= min_cm:
+                            events.append((f, pid, name, target, q, float(depth)))
     return events
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("clip"); ap.add_argument("bodies")
-    ap.add_argument("--min-cm", type=float, default=1.0)
-    ap.add_argument("--json")
-    a = ap.parse_args()
-    ev = check(a.clip, a.bodies, a.min_cm)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("clip", type=Path)
+    parser.add_argument("bodies", type=Path)
+    parser.add_argument("--min-cm", type=float, default=1)
+    parser.add_argument("--json", type=Path)
+    parser.add_argument("--frames-only", action="store_true")
+    args = parser.parse_args()
+    events = check(args.clip, args.bodies, args.min_cm)
+    if args.json:
+        with args.json.open("x") as output:
+            json.dump(events, output)
+    if args.frames_only:
+        print(*sorted({row[0] for row in events}))
+        return
     worst = {}
-    for f, pid, bn, tb, q, d in ev:
-        key = (pid, group_of(bn), "ball" if tb == "ball" else ("self " if q == pid else f"p{q} ") + tb)
-        w = worst.setdefault(key, [0.0, []])
-        w[0] = max(w[0], d); w[1].append(f)
-    for (pid, gname, tgt), (d, frs) in sorted(worst.items(), key=lambda kv: -kv[1][0]):
-        frs = sorted(set(frs))
-        print(f"p{pid} {gname:8s} in {tgt:22s} max {d*100:5.1f} cm  frames {frs[0]}-{frs[-1]} ({len(frs)})")
-    if a.json:
-        json.dump(ev, open(a.json, "w"))
+    for f, pid, bone, target, q, depth in events:
+        key = (pid, group_of(bone), "ball" if target == "ball" else ("self " if q == pid else f"p{q} ") + target)
+        previous, frames = worst.setdefault(key, (0, set()))
+        frames.add(f)
+        worst[key] = (max(previous, depth), frames)
+    for (pid, group, target), (depth, frames) in sorted(worst.items(), key=lambda pair: -pair[1][0]):
+        print(f"p{pid} {group:8s} in {target:22s} max {depth * 100:5.1f} cm  frames {min(frames)}-{max(frames)} ({len(frames)})")
 
 
 if __name__ == "__main__":

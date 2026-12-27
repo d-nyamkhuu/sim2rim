@@ -4,14 +4,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
 from sim2rim.core.geom import G, unit
 from sim2rim.core.skeleton import BONES, JOINTS, J
 from sim2rim.export.master import ACTION_MAP, MOVE_LABELS
-from sim2rim.sim.motion import A
 from tools.motion_catalog import ACTIONS, BODY, FPS, LOCOMOTION, RADIUS, build
 
 
@@ -21,11 +19,7 @@ class CatalogTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         root = Path(folder.name)
-        with (
-            patch("sim2rim.sim.mocap.get_library", side_effect=AssertionError("external motion requested")),
-            patch("sim2rim.sim.action_capture.library", side_effect=AssertionError("external action requested")),
-        ):
-            build(root)
+        build(root)
         cls.index = json.loads((root / "manifest.json").read_text())
         cls.clips = {}
         cls.events = {}
@@ -36,11 +30,10 @@ class CatalogTests(unittest.TestCase):
             cls.events[name] = entry["events"]
 
     def test_registry_and_distinct_clips(self):
-        self.assertEqual(set(ACTION_MAP), set(A))
         self.assertEqual(MOVE_LABELS, LOCOMOTION)
         self.assertTrue({"sit", "sit_fwd", "sit_arms", "stand", "stand_clap"}.issubset(ACTIONS))
-        self.assertEqual(set(A), set(self.index["registered_actions"]))
-        self.assertTrue(set(A).union(LOCOMOTION).issubset(ACTIONS))
+        self.assertEqual(set(ACTION_MAP), set(self.index["registered_actions"]))
+        self.assertTrue(set(ACTION_MAP).union(LOCOMOTION).issubset(ACTIONS))
         self.assertEqual(len(self.clips), 2 * len(ACTIONS))
         seen = set()
         for (action, mirrored), clip in self.clips.items():
@@ -97,11 +90,10 @@ class CatalogTests(unittest.TestCase):
         for name, events in self.events.items():
             d = self.clips[name, False]
             with self.subTest(action=name):
-                if name in A:
-                    if A[name].release is not None:
-                        self.assertIn("release", events)
-                    if A[name].catch is not None:
-                        self.assertTrue({"contact", "catch"}.intersection(events))
+                if ACTION_MAP.get(name) in ("shoot", "pass", "layup", "free_throw", "dunk"):
+                    self.assertIn("release", events)
+                if ACTION_MAP.get(name) in ("catch", "pick_up_ball", "rebound"):
+                    self.assertTrue({"contact", "catch"}.intersection(events))
                 flags = d["hand_contact"]
                 for event, tick in events.items():
                     self.assertTrue(0 <= tick < len(flags))

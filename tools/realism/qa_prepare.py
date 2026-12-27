@@ -1,55 +1,108 @@
-"""Prepare (simulate + scene, no render) a showcase clip (QA_START, default euro_step) for before/after QA renders.
+"""Prepare a showcase and inspect the shooter's framing in one or more camera views."""
 
-usage: QA_START=onehand_dunk | QA_START= QA_EVENT=shot_start:hook_shot [QA_OUTCOMES=make_hook] [QA_NOPASS=1] [QA_DUR=4.6] SIM2RIM_MOVE_TEMPLATES=0|1 python qa_prepare.py <repo> <out_dir> <seed> <cam1,cam2,...> [width height]
-Prints, per camera view, the shooter's on-screen height (px) and visibility over the move window.
-"""
-import json, os, sys
+import argparse
+import json
+import os
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
 import numpy as np
 
-repo, out, seed, cams = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4].split(",")
-if os.environ.get("QA_NOPASS") == "1":                 # original arms: no elbow / wrist post-passes
-    sys.path.insert(0, repo); import sim2rim.sim.runner as _r; _r.steady_elbows = _r.steady_wrists = lambda *a, **k: None
-W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1280, 720)
-sys.path.insert(0, repo)
-from sim2rim.pipeline import ClipConfig, prepare_clip  # noqa: E402
-from sim2rim.core.skeleton import J  # noqa: E402
 
-cfg = ClipConfig(seed=seed, duration=float(os.environ.get("QA_DUR", "3.6")), start=os.environ.get("QA_START", "euro_step") or None, camera=cams[0],
-                 required_event=os.environ.get("QA_EVENT") or None, outcomes=(os.environ["QA_OUTCOMES"].split(",") if os.environ.get("QA_OUTCOMES") else None), cameras=cams if len(cams) > 1 else None,
-                 quality="preview", width=W, height=H, overlay=False, video_only=True, formats=[], motion_blur=False)
-if not os.path.exists(os.path.join(out, "multiview.json" if len(cams) > 1 else "gt.npz")):
-    prepare_clip(cfg, out, progress=lambda *a: None)
-views = [out] if len(cams) == 1 else [os.path.join(out, "views", c) for c in cams]
-for v in views:
-    g = np.load(os.path.join(v, "gt.npz")); s = json.load(open(os.path.join(v, "scene.json")))
-    ev = s["events"]
-    st = next(e for e in ev if e["type"] == "shot_start")
-    h, f0 = st["player"], st["frame"]
-    w = range(max(f0 - 12, 0), min(f0 + 48, len(g["joints"])))
-    hs, vis = [], 0
-    for f in w:
-        X = g["joints"][f, h]; c = (g["cam_R"][f] @ X.T).T + g["cam_t"][f]
-        if (c[:, 2] <= 0).any():
-            continue
-        u = (g["cam_K"][f] @ c.T).T; u = u[:, :2] / u[:, 2:]
-        if (u[:, 0].min() > 0 and u[:, 0].max() < s["width"] and u[:, 1].min() > 0 and u[:, 1].max() < s["height"]):
-            vis += 1
-        hs.append(u[:, 1].max() - u[:, 1].min())
-    print(f"{os.path.basename(v)}: camera {s['camera']} shooter pid {h} gather f{f0} | on-screen height median {np.median(hs):.0f}px | fully visible {vis}/{len(w)} frames"
-          f" | env {s['env']} floor {s.get('floor', {}).get('tone') if isinstance(s.get('floor'), dict) else s.get('floor')} lefty {s['people_meta'][h]['left_handed']}")
-# range-of-motion flags (rom_check.py) for every player of the clip -> <view>/rom_flags.json; the shooter's printed
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import rom_check  # noqa: E402
-if rom_check.available():
-    env = rom_check.Envelope()
-    for v in views:
-        s = json.load(open(os.path.join(v, "scene.json")))
-        h = next(e for e in s["events"] if e["type"] == "shot_start")["player"]
-        fl = rom_check.clip_flags(v, os.path.join(v, "rom_flags.json"), env)
-        mine = [f for f in fl if f["pid"] == h]
-        print(f"{os.path.basename(v)}: range-of-motion flags {len(fl)} runs ({len(mine)} on the shooter) -> rom_flags.json")
-        for f in mine[:8]:
-            print("   ", f["text"])
-else:
-    print("range-of-motion check skipped: no envelope (python tools/realism/rom_check.py build ...)")
+def framing(view, scene):
+    from sim2rim.camera import project
 
+    selected = scene.get("selection") or {}
+    gathers = (e for e in scene["events"] if e["type"] == "shot_start" and e.get("observed", True))
+    if selected.get("type") == "shot_start":
+        shot = next((e for e in gathers if e["frame"] == selected["frame"] and e.get("tick") == selected.get("tick")), None)
+    else:
+        shot = next(gathers, None)
+    if shot is None:
+        raise ValueError("The clip needs an observed shot gather. Increase QA_DUR or choose a shooting play.")
+    pid, gather = shot["player"], shot["frame"]
+    frames = range(max(0, gather - 12), min(scene["n_frames"], gather + 48))
+    visible, heights = 0, []
+    with np.load(view / "gt.npz") as data:
+        poses = data["joints"][:, pid]
+        K, R, t = (data[k] for k in ("cam_K", "cam_R", "cam_t"))
+        lens = data["dist_coeffs"] if "dist_coeffs" in data else None
+        for i in frames:
+            uv, depth = project(K[i], R[i], t[i], poses[i], lens[i] if lens is not None else None)
+            if (depth <= 0).any():
+                continue
+            heights.append(np.ptp(uv[:, 1]))
+            visible += int(((uv > 0) & (uv < [scene["width"], scene["height"]])).all())
+    median = f"{np.median(heights):.0f}px" if heights else "unavailable"
+    env = scene["env"]
+    venue = env.get("type") if isinstance(env, dict) else env
+    floor = scene.get("floor")
+    print(
+        f"{view.name}: camera {scene['camera']} shooter pid {pid} gather f{gather} | on-screen height median {median}"
+        f" | fully visible {visible}/{len(frames)} frames | env {venue} floor {floor.get('tone') if isinstance(floor, dict) else floor}"
+        f" lefty {scene['people_meta'][pid]['left_handed']}"
+    )
+    return pid
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("seed", type=int)
+    parser.add_argument("cameras")
+    parser.add_argument("width", type=int, nargs="?", default=1280)
+    parser.add_argument("height", type=int, nargs="?", default=720)
+    parser.add_argument("--reference", type=Path)
+    args = parser.parse_args(argv)
+    if os.getenv("QA_NOPASS") == "1":
+        parser.error("QA_NOPASS disabled obsolete solver passes. Use saved baseline and refined replays for comparisons.")
+    sys.path.insert(0, str(args.repo.resolve()))
+    from sim2rim.camera import CAMERA_TYPES
+    from sim2rim.pipeline import ClipConfig, prepare_clip
+    from tools.realism import rom_check
+
+    names = args.cameras.split(",")
+    if len(set(names)) != len(names) or any(n not in (*CAMERA_TYPES, "director") for n in names):
+        parser.error("Expected distinct supported camera names")
+    views = [args.out / "views" / name for name in names] if len(names) > 1 else [args.out]
+    config = ClipConfig(
+        seed=args.seed,
+        camera=names[0],
+        cameras=names if len(names) > 1 else None,
+        width=args.width,
+        height=args.height,
+        duration=float(os.getenv("QA_DUR", "3.6")),
+        start=os.getenv("QA_START", "euro_step") or None,
+        outcomes=os.environ["QA_OUTCOMES"].split(",") if os.getenv("QA_OUTCOMES") else None,
+        required_event=os.getenv("QA_EVENT") or None,
+        quality="preview",
+        overlay=False,
+        video_only=True,
+        motion_blur=False,
+        formats=[],
+    )
+    if not args.out.exists() or not any(args.out.iterdir()):
+        prepare_clip(config, str(args.out))
+    elif any(not (view / name).is_file() for view in views for name in ("scene.json", "gt.npz")):
+        parser.error("The existing preparation is incomplete or uses different views. Choose a fresh directory.")
+    reference = args.reference or rom_check.REF
+    env = rom_check.Envelope(reference) if args.reference or rom_check.available() else None
+    if env is None:
+        print("Range of motion skipped because no envelope was found")
+    for view, camera in zip(views, names):
+        scene = json.loads((view / "scene.json").read_text())
+        if scene.get("clip_config") != asdict(config) or scene["camera"] != camera:
+            parser.error("Existing view differs from the requested configuration. Choose a fresh directory.")
+        pid = framing(view, scene)
+        if env is not None:
+            flags = rom_check.clip_flags(view, view / "rom_flags.json", env)
+            mine = [flag for flag in flags if flag["pid"] == pid]
+            print(f"{view.name}: {len(flags)} flagged runs ({len(mine)} on the shooter)")
+            for flag in mine[:8]:
+                print(flag["text"])
+
+
+if __name__ == "__main__":
+    main()

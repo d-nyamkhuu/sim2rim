@@ -15,8 +15,8 @@ Supports two modes:
 Examples:
     uv pip install torch torchvision pillow numpy
 
-    uv run python examples/train_action_spotting.py --data ./sim2rim_subset --mode ava --epochs 5
-    uv run python examples/train_action_spotting.py --data ./sim2rim_ball --mode events --epochs 5
+    python examples/train_action_spotting.py --data ./sim2rim_subset --mode ava --epochs 5
+    python examples/train_action_spotting.py --data ./sim2rim_ball --mode events --epochs 5
 """
 from __future__ import annotations
 
@@ -26,6 +26,11 @@ import csv
 import json
 from pathlib import Path
 import re
+
+if __package__:
+    from .clip_data import clip_dirs, metadata, require_samples
+else:
+    from clip_data import clip_dirs, metadata, require_samples
 
 import numpy as np
 from PIL import Image
@@ -43,15 +48,11 @@ def parse_ava_action_list(pbtxt_path: Path) -> dict[int, str]:
     return {int(lid): name for name, lid in items}
 
 
-def discover_ava_samples(data_root: Path, split: str, *, fps: int = 30) -> tuple[list[dict], int]:
+def discover_ava_samples(data_root: Path, split: str, *, fps: float | None = None) -> tuple[list[dict], int]:
     """Group multi-label AVA boxes from ``labels/ava/actions.csv`` by ``(clip, frame, person_id)``."""
-    split_dir = data_root / "clips" / split
-    if not split_dir.is_dir():
-        return [], 31
-
     samples: list[dict] = []
     num_classes = 31
-    for clip_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+    for clip_dir in clip_dirs(data_root, split):
         csv_path = clip_dir / "labels" / "ava" / "actions.csv"
         pb_path = clip_dir / "labels" / "ava" / "action_list.pbtxt"
         frames_dir = clip_dir / "frames"
@@ -60,13 +61,14 @@ def discover_ava_samples(data_root: Path, split: str, *, fps: int = 30) -> tuple
         if not csv_path.is_file() or not frames_dir.is_dir():
             continue
 
+        clip_fps = fps if fps is not None else float(metadata(clip_dir)["fps"])
         grouped: dict[tuple[int, int], dict] = {}
         with csv_path.open("r", newline="") as f:
             for row in csv.reader(f):
                 if len(row) < 8:
                     continue
                 t_sec = float(row[1])
-                frame_idx = int(round(t_sec * fps))
+                frame_idx = int(round(t_sec * clip_fps))
                 img_path = frames_dir / f"rgb_{frame_idx + 1:04d}.jpg"
                 if not img_path.is_file():
                     continue
@@ -93,15 +95,11 @@ def discover_event_windows(
     stride: int = 15,
 ) -> list[dict]:
     """Slice ``window_frames`` temporal windows aligned with ``labels/events/Labels-v2.json``."""
-    split_dir = data_root / "clips" / split
-    if not split_dir.is_dir():
-        return []
-
     ev_to_idx = {name: i for i, name in enumerate(CORE_EVENTS)}
     windows: list[dict] = []
     span = (window_frames - 1) * frame_step
 
-    for clip_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+    for clip_dir in clip_dirs(data_root, split):
         ev_path = clip_dir / "labels" / "events" / "Labels-v2.json"
         frames_dir = clip_dir / "frames"
         if not ev_path.is_file() or not frames_dir.is_dir():
@@ -133,57 +131,80 @@ def discover_event_windows(
     return windows
 
 
+class AVACropDataset:
+    def __init__(self, samples: list[dict], num_classes: int, size: int = 224) -> None:
+        self.samples = samples
+        self.num_classes = num_classes
+        self.size = size
+        self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
+        self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int):
+        import torch
+
+        item = self.samples[idx]
+        img = Image.open(item["image_path"]).convert("RGB")
+        w, h = img.size
+        x1, y1, x2, y2 = item["box_norm"]
+        crop = img.crop((
+            max(0, int(x1 * w)),
+            max(0, int(y1 * h)),
+            min(w, max(int(x1 * w) + 4, int(x2 * w))),
+            min(h, max(int(y1 * h) + 4, int(y2 * h))),
+        )).resize((self.size, self.size), Image.BILINEAR)
+        arr = (np.asarray(crop, dtype=np.float32).transpose(2, 0, 1) / 255.0 - self.mean) / self.std
+        y = np.zeros(self.num_classes, dtype=np.float32)
+        for aid in item["actions"]:
+            if 0 <= aid < self.num_classes:
+                y[aid] = 1.0
+        return torch.from_numpy(arr), torch.from_numpy(y)
+
+class EventWindowDataset:
+    def __init__(self, windows: list[dict], size: int = 112) -> None:
+        self.windows = windows
+        self.size = size
+        self.mean = np.array([0.43216, 0.394666, 0.37645], dtype=np.float32)[:, None, None, None]
+        self.std = np.array([0.22803, 0.22145, 0.216989], dtype=np.float32)[:, None, None, None]
+
+    def __len__(self) -> int:
+        return len(self.windows)
+
+    def __getitem__(self, idx: int):
+        import torch
+
+        w = self.windows[idx]
+        frames = [
+            np.asarray(Image.open(fp).convert("RGB").resize((self.size, self.size), Image.BILINEAR), dtype=np.float32) / 255.0
+            for fp in w["frame_paths"]
+        ]
+        # (T, H, W, C) -> (C, T, H, W)
+        clip = np.stack(frames, axis=0).transpose(3, 0, 1, 2)
+        clip = (clip - self.mean) / self.std
+        return torch.from_numpy(clip), torch.from_numpy(w["target"])
+
 def train_ava(args: argparse.Namespace) -> None:
     import torch
     import torch.nn as nn
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models import ResNet18_Weights, resnet18
 
-    class AVACropDataset(Dataset):
-        def __init__(self, samples: list[dict], num_classes: int, size: int = 224) -> None:
-            self.samples = samples
-            self.num_classes = num_classes
-            self.size = size
-            self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
-            self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
-
-        def __len__(self) -> int:
-            return len(self.samples)
-
-        def __getitem__(self, idx: int):
-            item = self.samples[idx]
-            img = Image.open(item["image_path"]).convert("RGB")
-            w, h = img.size
-            x1, y1, x2, y2 = item["box_norm"]
-            crop = img.crop((
-                max(0, int(x1 * w)),
-                max(0, int(y1 * h)),
-                min(w, max(int(x1 * w) + 4, int(x2 * w))),
-                min(h, max(int(y1 * h) + 4, int(y2 * h))),
-            )).resize((self.size, self.size), Image.BILINEAR)
-            arr = (np.asarray(crop, dtype=np.float32).transpose(2, 0, 1) / 255.0 - self.mean) / self.std
-            y = np.zeros(self.num_classes, dtype=np.float32)
-            for aid in item["actions"]:
-                if 0 <= aid < self.num_classes:
-                    y[aid] = 1.0
-            return torch.from_numpy(arr), torch.from_numpy(y)
 
     train_s, n_cls = discover_ava_samples(args.data, "train")
     val_s, n_cls_v = discover_ava_samples(args.data, "val")
     n_cls = max(n_cls, n_cls_v)
-    if not train_s:
-        train_s = val_s
-    if not train_s:
-        raise RuntimeError(f"No AVA action boxes matched extracted frames under {args.data}.")
+    require_samples(train_s, val_s, "AVA")
     if args.max_samples:
         train_s = train_s[: args.max_samples]
         val_s = val_s[: max(16, args.max_samples // 4)]
 
     tr_loader = DataLoader(AVACropDataset(train_s, n_cls), batch_size=args.batch_size, shuffle=True, num_workers=args.workers)
-    va_loader = DataLoader(AVACropDataset(val_s or train_s[:32], n_cls), batch_size=args.batch_size, shuffle=False, num_workers=args.workers)
+    va_loader = DataLoader(AVACropDataset(val_s, n_cls), batch_size=args.batch_size, shuffle=False, num_workers=args.workers)
 
     device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
-    model = resnet18(weights=ResNet18_Weights.DEFAULT)
+    model = resnet18(weights=None if args.from_scratch else ResNet18_Weights.DEFAULT)
     model.fc = nn.Linear(model.fc.in_features, n_cls)
     model.to(device)
 
@@ -222,45 +243,22 @@ def train_ava(args: argparse.Namespace) -> None:
 def train_events(args: argparse.Namespace) -> None:
     import torch
     import torch.nn as nn
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models.video import R3D_18_Weights, r3d_18
 
-    class EventWindowDataset(Dataset):
-        def __init__(self, windows: list[dict], size: int = 112) -> None:
-            self.windows = windows
-            self.size = size
-            self.mean = np.array([0.43216, 0.394666, 0.37645], dtype=np.float32)[:, None, None, None]
-            self.std = np.array([0.22803, 0.22145, 0.216989], dtype=np.float32)[:, None, None, None]
-
-        def __len__(self) -> int:
-            return len(self.windows)
-
-        def __getitem__(self, idx: int):
-            w = self.windows[idx]
-            frames = [
-                np.asarray(Image.open(fp).convert("RGB").resize((self.size, self.size), Image.BILINEAR), dtype=np.float32) / 255.0
-                for fp in w["frame_paths"]
-            ]
-            # (T, H, W, C) -> (C, T, H, W)
-            clip = np.stack(frames, axis=0).transpose(3, 0, 1, 2)
-            clip = (clip - self.mean) / self.std
-            return torch.from_numpy(clip), torch.from_numpy(w["target"])
 
     train_w = discover_event_windows(args.data, "train")
     val_w = discover_event_windows(args.data, "val")
-    if not train_w:
-        train_w = val_w
-    if not train_w:
-        raise RuntimeError(f"No temporal event windows found under {args.data}. Decode with `--frame-stride 1` or `2`.")
+    require_samples(train_w, val_w, "event windows (decode with --frame-stride 1)")
     if args.max_samples:
         train_w = train_w[: args.max_samples]
         val_w = val_w[: max(8, args.max_samples // 4)]
 
     tr_loader = DataLoader(EventWindowDataset(train_w), batch_size=args.batch_size, shuffle=True, num_workers=args.workers)
-    va_loader = DataLoader(EventWindowDataset(val_w or train_w[:16]), batch_size=args.batch_size, shuffle=False, num_workers=args.workers)
+    va_loader = DataLoader(EventWindowDataset(val_w), batch_size=args.batch_size, shuffle=False, num_workers=args.workers)
 
     device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
-    model = r3d_18(weights=R3D_18_Weights.DEFAULT)
+    model = r3d_18(weights=None if args.from_scratch else R3D_18_Weights.DEFAULT)
     model.fc = nn.Linear(model.fc.in_features, len(CORE_EVENTS))
     model.to(device)
 
@@ -306,9 +304,10 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=5)
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--lr", type=float, default=3e-4)
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--max-samples", type=int, default=None)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--from-scratch", action="store_true", help="Use random initialization without downloading weights")
     args = ap.parse_args()
 
     if args.mode == "ava":

@@ -1,6 +1,6 @@
 # sim2rim label reference
 
-Every rendered clip directory looks like:
+A single-view clip with all training outputs has this layout.
 
 ```
 clip_xxx/
@@ -8,6 +8,7 @@ clip_xxx/
   overlay.mp4               the same clip with all labels drawn (QA)
   frames/rgb_0001.jpg …     rendered frames (1-based names; frame index f ↔ rgb_{f+1:04d})
   frames_id/id_0001.png …   instance-ID render (flat colours, see id_colors in render_labels.json)
+  world.npz                 shared simulation tracks, calibrated views and evaluated rig transforms
   gt.npz                    engine ground truth (3D joints, ball, cameras) — see below
   scene.json                every sampled scene / render parameter + engine metadata + events
   render_labels.json        render-side raw labels (mesh-tight boxes, occlusion, keypoint visibility)
@@ -25,7 +26,7 @@ clip_xxx/
     tracknet/Label.csv              TrackNet ball labels (Frame,Visibility,X,Y) + ball_extended.csv
     play_by_play.json         event-grounded narration and tactical questions with evidence frames
     events/Labels-v2.json           SoccerNet-style event spotting labels
-    events/action_segments_activitynet.json   ActivityNet-style per-player action segments
+    events/action_segments_activitynet.json   ActivityNet-style per-player action segments (`subset` follows the bulk split; single clips are `training`)
     ava/actions.csv + action_list.pbtxt       AVA v2.2 person actions (1 Hz keyframes, integer-second timestamps)
     ava/actions_5hz.csv                       the same boxes at 5 Hz keyframes (fractional-second timestamps)
     crops/*.jpg + crops.jsonl       player crops for re-ID / jersey-number recognition
@@ -67,7 +68,7 @@ ends of the flat bottom edge.
 |---|---|
 | `frame`, `time`, `image` | frame index, seconds, relative image path |
 | `camera` | `K`(9), `R`(9), `t`(3), `position`, `f_mm`, `sensor_w_mm`, `H_floor_to_image`(9), `shot_id` (increments at camera cuts), `kind` (rig type) |
-| `game` | `possession_team`, `ball_holder` (track id or −1), `ball_state` (held/dribble/flight/loose/dead), `dead_ball`, `camera_cut`, `score` |
+| `game` | `possession_team`, `ball_holder` (track id or −1), `ball_state` (held/dribble/flight/loose/dead), `dead_ball`, `camera_cut`, `score`, `game_clock`, `shot_clock`, `paused` |
 | `objects[]` | one entry per person (players + referees), always present (check `in_view`) |
 | `interactions[]` | Directed player edges with `kind`, `src`, `dst` (track IDs). Guarding runs defender → assignment, screening runs screener → beneficiary, passing runs passer → target (including handoffs), contesting runs defender → shooter, and double_teaming runs helper → trapped player. |
 | `scorebug` | When shown, the final-image rectangle and OCR fields described below. |
@@ -78,7 +79,7 @@ ends of the flat bottom edge.
 | `court_kp_extended` | `xy` + `vis` for the 57 extended landmarks (incl. 3D rim centres and backboard corners) |
 
 **Person object**: `track_id` (stable for the clip), `category` (player/referee), `team` (0/1, −1 ref),
-`jersey_number`, `role` (PG…C/REF), `height_m`, `court_xy`, `velocity_xy`, `yaw`, `airborne`,
+`jersey_number`, `role` (PG…C or official position), `height_m`, `build`, `hand`, `left_handed`, `court_xy`, `velocity_xy`, `yaw`, `airborne`,
 `in_view`, `bbox`, `bbox_amodal`, `bbox_visible`, `visible_pixels`, `truncation` (fraction of mesh
 vertices outside the image), `occlusion` (fraction of on-screen surface samples hidden by *other*
 objects, from ray casts; self-occlusion excluded), `depth_m`, `keypoints_3d` / `keypoints_2d` /
@@ -88,17 +89,30 @@ readable: torso facing the camera, ≥3 torso keypoints visible, torso ≥18 px,
 `movement` (stand/walk/jog/run/sprint/backpedal/shuffle/airborne), `action` (see taxonomy) and
 `action_raw` (engine animation name), `has_ball`.
 
+**Roster.** `build` scales the width of the rest torso before the kit and accessories are fitted.
+`hand` and `left_handed` record the athlete’s preferred hand. Use `hand_contact` for
+the hands actually touching the ball. Seeded jersey numbers are unique within each team.
+
 **Assignment and footwork.** `guarding_pid` is the current offensive matchup, or null.
-`foot_contact` contains left and right shoe contact booleans. While the ball is held,
+`foot_contact` and `hand_contact` contain left and right shoe support and hand-to-ball contact booleans, respectively. While the ball is held,
 `gather_frame` is the first held frame (zero for a gather before clip start). The first grounded
-shoe establishes `pivot_foot` (`l` or `r`, left on a simultaneous plant). Each subsequent
+shoe establishes `pivot_foot` (`l` or `r`, left provisionally on a simultaneous plant, then the planted foot when the other lifts). Each subsequent
 swing-to-plant transition increments `steps_since_gather` once. The tracker observes physics ticks
 so a plant between exported frames still counts. Dribbling, release and loss of ownership reset
 the fields to `null, null, 0`. For older archives the exporter uses recorded video-rate contacts
 when available. Without contacts the pivot is unknown and the count stays zero.
 
+**Surface occlusion.** The label pass casts rays to up to 40 randomly sampled on-screen mesh
+vertices per person. When another object hides a joint and at least one joint remains visible,
+the pass samples up to 160 more vertices without replacement. The raw `n_samples` in
+`render_labels.json` counts the usable rays after removing self-occlusion. The same estimate
+applies with or without ID masks. Vertex density affects this fraction, so use `visible_pixels`
+for an exact count of visible mask pixels.
+
 Keypoint visibility follows COCO: 0 = outside the image, 1 = inside but occluded (by another object or
-self-occluded), 2 = visible.
+self-occluded), 2 = visible. With an ID pass, a visible landmark must also have a pixel
+of its own actor within two pixels on each axis of its projected position. This check uses
+the final distorted mask after score graphic occlusion. The 3D and 2D coordinates stay unchanged.
 
 Keypoint placement: body joints (elbows, wrists, hips, knees, ankles, …) are the engine's skeleton
 joints, and the skinned body's bones are posed exactly onto them. Shoulders are the exception with
@@ -149,16 +163,17 @@ made, missed, block, rebound (offensive/defensive), assist, steal (interception/
 (bad_pass, lost_ball, travel, stepped_out_of_bounds, offensive_foul), deflection, recovery, foul
 (shooting, reach_in, offensive_charge), and_one, violation (travel), whistle, out_of_bounds,
 referee_signal, free_throw_setup, free_throw (made flag once the attempt resolves), putback_attempt, rim_hit, backboard_hit,
-floor_bounce (only in clip.json), camera_cut.
+floor_bounce (only in clip.json), camera_cut. Additional native labels include action, award,
+buzzer, gather, land, move, net, post_up, practice_basket, restart and takeoff.
 
-Game-phase labels (see `sim2rim/sim/scenarios.py`): warmup, period_start, timeout, timeout_end, break, period_end,
+Game-phase labels from `rim.rules` include warmup, period_start, timeout, timeout_end, break, period_end,
 game_end, handshake. While a phase is active every event carries `attributes.phase` (pregame / timeout / break /
 period_end / game_end). Shots, makes and rebounds of the pre-game warm-up are ordinary events with
 `phase: "pregame"`; they also move the score counter, so filter on `phase` for game statistics.
 
 **Tactical and shot attributes.** A `possession_start` event carries `play_type`,
-`defense_scheme` (man, zone_23, zone_32 or press), and nullable `pnr_coverage` (drop, hedge,
-switch). A `shot` event records the release `kind`, `points`, `planned_make`, and, where
+`defense_scheme` (man, switch, trap, zone_23, zone_32 or press), and nullable `pnr_coverage` (drop, hedge,
+switch). A `shot` event records the release `kind`, `points`, and, where
 applicable, `distance`, `miss_type` and `fadeaway`. Use `made` or `missed` for the outcome.
 Release measurements include `release_speed_mps`, `shooter_speed_mps`, signed `backspin_rpm`,
 `apex_m`, and `entry_angle_deg` (nullable for an interrupted arc).
@@ -199,15 +214,27 @@ Actions: dribble, hold_ball, shoot, free_throw, layup, dunk, pass, catch, pick_u
 contest_shot, steal_attempt, deflect, defend, screen, box_out, post_up, call_for_ball, celebrate,
 rest, jump_ball, referee_signal.
 
+A replay `action` event with `kind="box_out"` identifies the inside defender as
+`actor` and the opposing cutter as `target`. The defender can hold inside position
+without body contact. `inside_ticks` counts supported ticks facing away from the
+cutter on the basket side. A `paired` value of true means both players took
+part in the gesture. For a sustained brace, `contact_start_tick` and
+`contact_end_tick` bound the longest qualifying interval, inclusive, at 120 Hz.
+`contact_model="rib_capsules"` estimates pressure from the chest and spine
+landmarks. It requires at least 24 consecutive ticks with both players supported,
+horizontal pelvis separation below 50 cm and estimated rib surfaces within 2.5 cm.
+These fields describe the skeleton before skinning. Ball contact remains separate.
+
 ## gt.npz
 
 `joints [T,N,29,3]`, `pos [T,N,2]`, `vel`, `yaw`, `airborne`, `ball_pos [T,3]`, `ball_vel`,
 `ball_quat [T,4]` (w,x,y,z), `ball_holder [T]`, `possession [T]`, `dead [T]`, `cut [T]`,
 `cam_K [T,3,3]`, `cam_R`, `cam_t`, `cam_pos`, `cam_R_blender` (Blender camera rotation), `cam_f` (mm),
 `cam_sensor` (mm), `cam_shot`. Optional `dist_coeffs [T,5]` stores the lens model.
-`foot_contact [T,N,2]`, `guarding_pid [T,N]`, `contest_targets [T,N]`, `pass_target [T]` and
+`game_clock [T]`, `shot_clock [T]`, `paused [T]`,
+`foot_contact [T,N,2]`, `hand_contact [T,N,2]`, `guarding_pid [T,N]`, `contest_targets [T,N]`, `pass_target [T]` and
 `held_footwork [T,3]` preserve contact, assignment, contest targets and the current holder’s
-gather frame, pivot index and plant count. Integer arrays use −1 for absent indices. N = 10 players (team 0 = ids 0–4, team 1 = 5–9) + referees.
+gather frame, pivot index and plant count. Integer arrays use −1 for absent indices. N = 10 players plus three referees. Team 0 has IDs 0, 2, 4, 6, 8 and team 1 has IDs 1, 3, 5, 7, 9. Referee IDs are 10–12.
 
 ## Synchronized views and officiating events
 
@@ -219,7 +246,7 @@ The ball has track ID 100. Each view projects the same simulation joints, includ
 keypoints. For triangulation, undistort observed pixels with `sim2rim.camera.undistort_pixels`
 and use the frame’s projection matrix `K @ [R | t]`. World coordinates use metres.
 
-Clock showcases default to an arena with a mounted shot clock and export `buzzer_remaining` in seconds. Zero lights both backboards.
+Explicit clock showcase requests default to an arena with a mounted shot clock and export `buzzer_remaining` in seconds. Zero lights both backboards.
 A `buzzer_beater` event records the positive release margin and the preceding `made` event
 records the points. A shot-clock turnover emits `violation:shot_clock`. A goaltending
 violation records the subframe contact position, descending vertical velocity and hand-to-ball

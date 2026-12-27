@@ -1,15 +1,15 @@
 """Tests for bulk generation recipes, stratification, resume, multi-GPU local execution, and sharded exports."""
 from __future__ import annotations
 
-from collections import Counter
 import json
 import os
-from pathlib import Path
 import tarfile
 import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
+from pathlib import Path
 from unittest.mock import patch
 
 import sim2rim as hs
@@ -26,7 +26,6 @@ from sim2rim.export.bulk import (
     summarize_plan,
 )
 from sim2rim.pipeline import ClipConfig, is_clip_done, mark_clip_done, prune_clip
-
 
 _ENV0 = dict(os.environ)
 
@@ -129,6 +128,11 @@ class BulkGenerationTests(unittest.TestCase):
         self.assertEqual(len(mv_rows), 600)
         self.assertEqual(summarize_plan(mv_rows)["total_hours"], 10.0)
 
+    def test_summary_uses_native_clock_and_first_sample_of_partial_frames(self):
+        base = ClipConfig(duration=.1, fps=24, cameras=["director", "baseline_low"])
+        rows = plan_bulk(BulkSpec(out_dir="unused", n_clips=1, base=base))
+        self.assertEqual(summarize_plan(rows)["total_frames"], 6)
+
     def test_explicit_splits_validation_and_json_roundtrip(self):
         splits = parse_splits("train=0:3600,val=100000:450,test=200000:450")
         self.assertEqual(splits, dict(train=(0, 3600), val=(100000, 450), test=(200000, 450)))
@@ -229,6 +233,32 @@ class BulkGenerationTests(unittest.TestCase):
             self.assertTrue(all(len(gs) == 1 for gs in by_worker.values()))
             self.assertEqual(os.environ.get("CUDA_VISIBLE_DEVICES"), _ENV0.get("CUDA_VISIBLE_DEVICES"))
 
+    def test_worker_env_is_scoped_for_cpu_threads_and_serial_jobs(self):
+        with patch.dict(os.environ), patch("sim2rim.pipeline.generate_clip") as generate:
+            for key in ("SIM2RIM_THREADS", "SIM2RIM_BLENDER_DAEMON"):
+                os.environ.pop(key, None)
+            jobs = [(ClipConfig(seed=i), f"clip-{i}") for i in range(2)]
+            for workers in (1, 2):
+                backend = LocalBackend(workers=workers, use_threads=True)
+                backend.run_clips(jobs, progress=lambda _: None)
+                for call in generate.call_args_list:
+                    self.assertEqual(call.kwargs["env"]["SIM2RIM_BLENDER_DAEMON"], "1")
+                    if workers > 1:
+                        self.assertIn("SIM2RIM_THREADS", call.kwargs["env"])
+                generate.reset_mock()
+                self.assertNotIn("SIM2RIM_THREADS", os.environ)
+                self.assertNotIn("SIM2RIM_BLENDER_DAEMON", os.environ)
+
+    def test_gpu_routing_honors_visibility_and_single_clip_selection(self):
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""), patch("subprocess.check_output") as probe:
+            self.assertEqual(parse_gpus("auto"), [])
+            probe.assert_not_called()
+        with patch("sim2rim.cli.generate_clip") as generate:
+            self.assertEqual(cli_main(["generate", "--out", "unused", "--gpus", "2,3"]), 0)
+            env = generate.call_args.kwargs["env"]
+            self.assertEqual(env["SIM2RIM_DEVICE"], "gpu")
+            self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "2")
+
     def test_bulk_cli_dry_run_and_top_level_exports(self):
         self.assertIs(hs.BulkSpec, BulkSpec)
         self.assertIs(hs.run_bulk, run_bulk)
@@ -243,6 +273,48 @@ class BulkGenerationTests(unittest.TestCase):
             lines = (Path(tmp) / "manifest.jsonl").read_text().splitlines()
             self.assertEqual(len(lines), 180)
             self.assertTrue((Path(tmp) / "bulk_spec.json").is_file())
+
+
+class RecipeOverrides(unittest.TestCase):
+    def test_recipe_dry_run_and_camera_override(self):
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out, "recipe.json")
+            spec = BulkSpec(out_dir="x", splits={"train": (0, 4)}, env_mix={"arena": 1.},
+                            base=ClipConfig(cameras=["tactical_wide", "baseline_low"], solve_contacts=True,
+                                            formats=["events"], render=False))
+            path.write_text(json.dumps(spec.to_dict()))
+            for options, expected in ((["--camera", "director"], "director"),
+                                      (["--camera-mix", "baseline_low=1"], "baseline_low")):
+                rc = cli_main(["bulk", "--spec", str(path), "--out", out, "--dry-run",
+                               "--n", "1", "--env", "gym", "--autonomous", *options])
+                self.assertEqual(rc, 0)
+                rows = Path(out, "manifest.jsonl").read_text().splitlines()
+                self.assertEqual(len(rows), 1)
+                cfg = json.loads(rows[0])["config"]
+                self.assertEqual(cfg["environment"], "gym")
+                self.assertEqual(cfg["camera"], expected)
+                self.assertIsNone(cfg["cameras"])
+                self.assertTrue(cfg["autonomous"] and cfg["solve_contacts"])
+                self.assertEqual(cfg["formats"], ["events"])
+
+    def test_explicit_labels_override_video_only_recipe(self):
+        with tempfile.TemporaryDirectory() as out:
+            recipe = Path(out, "video.json")
+            spec = BulkSpec(out_dir="x", n_clips=1, base=ClipConfig(video_only=True))
+            recipe.write_text(json.dumps(spec.to_dict()))
+            for options in (["--tasks", "detect"], ["--formats", "coco"]):
+                cli_main(["bulk", "--out", out, "--spec", str(recipe), "--dry-run", *options])
+                config = json.loads(Path(out, "manifest.jsonl").read_text())["config"]
+                self.assertFalse(config["video_only"])
+                self.assertIn("coco", config["formats"])
+
+    def test_invalid_plans_fail_before_workers_launch(self):
+        for opts in ({"base": ClipConfig(camera="bad")},
+                     {"base": ClipConfig(cameras=["director", "director"])},
+                     {"base": ClipConfig(render=False), "tasks": ["video"]},
+                     {"splits": {"../train": (0, 1)}}, {"camera_mix": {"director": float("nan")}}):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                plan_bulk(BulkSpec(out_dir="unused", n_clips=1, **opts))
 
 
 if __name__ == "__main__":

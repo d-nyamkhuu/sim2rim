@@ -51,7 +51,7 @@ def load_base():
     if not os.path.isfile(base_obj):
         raise FileNotFoundError(
             f"Missing MakeHuman base mesh at {base_obj}. "
-            "Run `tools/mpfb/setup.sh` (or use the sim2rim Docker image which bundles these CC0 assets)."
+            "Run `tools/mpfb/setup.sh` to install the CC0 assets."
         )
     verts, uvs, faces, groups, group = [], [], [], {}, None
     with open(base_obj) as f:

@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   />
-  <title>NBA motion review</title>
+  <title>Footage review</title>
   <style>
     :root {
       color-scheme: dark;
@@ -71,7 +71,7 @@
   </style>
   <body>
     <header>
-      <h1>NBA motion review</h1>
+      <h1>Footage review</h1>
       <select id="play" aria-label="Choose play"></select>
     </header>
     <img
@@ -96,12 +96,12 @@
         step="1"
         aria-label="Source frame"
       />
-      <button id="release">Shot release</button>
+      <button id="release">Jump to anchor</button>
     </div>
     <output id="readout"></output>
     <p id="instructions">
       Each step advances one broadcast frame and one updated render frame. The
-      previous render runs at 24 fps. Shooter close-ups follow the player. Use
+      previous render uses its closest sample in time. Shooter close-ups follow the player. Use
       the wide views to judge displacement against the court. The arrow keys
       step, and the space bar plays or pauses.
     </p>
@@ -134,7 +134,7 @@
         frame.value = index;
         image.src = play.key + "/" + String(index).padStart(4, "0") + ".jpg";
         el("readout").textContent =
-          "Broadcast frame " +
+          "Source frame " +
           (play.first + index) +
           "  ·  Updated frame " +
           ((play.simStart || 0) + index) +

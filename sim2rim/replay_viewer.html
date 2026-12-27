@@ -695,13 +695,13 @@
         angle = defaultAngle;
         center = [...focus];
         $("follow").setAttribute("aria-pressed", "true");
-        $("title").textContent = data.title || pretty(data.start || "Simulation replay");
         $("rate").textContent = `${hz} Hz`;
         $("scrub").max = Math.max(0, frames.length - 1);
         let eventButtons = [];
         const items = () => selected[tabs[tab]] || [];
         function selectTrack(track) {
           selected = track;
+          $("title").textContent = track.title || pretty(track.start || "Simulation replay");
           $("seed").textContent = track.seed;
           $("status").textContent =
             `${frames.length.toLocaleString()} ticks · ${(frames.length / hz).toFixed(2)} s · ${track.people.length} actors`;
@@ -758,7 +758,7 @@
               tab !== "events" && actor
                 ? actor.kind === "referee"
                   ? "Referee"
-                  : "Team " + actor.team + " · #" + actor.number
+                  : "Team " + actor.team + " · #" + (actor.number ?? actor.pid)
                 : e.attrs?.kind;
             const side = { l: "Left", r: "Right" }[e.side];
             if (kind) {
@@ -821,7 +821,11 @@
           $("tick").textContent = String(index);
           $("ball-state").textContent = pretty(f.ball_state);
           const holder = selected.people.find((p) => p.pid === f.ball_holder);
-          $("holder").textContent = holder ? `Team ${holder.team} · #${holder.number ?? holder.pid}` : "Free ball";
+          $("holder").textContent = !holder
+            ? "Free ball"
+            : holder.kind === "referee"
+              ? "Referee"
+              : `Team ${holder.team} · #${holder.number ?? holder.pid}`;
           $("score").textContent = (f.score || []).join(" — ") || "—";
           $("shot-clock").textContent = f.shot_clock == null ? "—" : `${Math.max(0, f.shot_clock).toFixed(1)} s`;
           $("scene-note").textContent = f.cut
@@ -1227,7 +1231,7 @@
           { passive: false },
         );
         document.addEventListener("keydown", (e) => {
-          if (["INPUT", "SELECT", "BUTTON"].includes(e.target.tagName)) return;
+          if (["INPUT", "SELECT"].includes(e.target.tagName)) return;
           if (e.code === "Space") {
             e.preventDefault();
             $("play").click();

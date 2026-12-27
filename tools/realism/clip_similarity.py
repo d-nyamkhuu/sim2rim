@@ -1,89 +1,88 @@
-"""Find duplicate / sub-clip / mirrored / near-variant Studio33 clips from converted joint tracks.
+"""Compare canonical joint tracks for copies, trims, mirrors and near variants."""
 
-usage: python -I clip_similarity.py <repo> <converted_dir> <out_json>
-"""
-import glob, json, os, re, sys
+import argparse
+import json
+import sys
 from collections import defaultdict
+from pathlib import Path
+
 import numpy as np
 from scipy.spatial import cKDTree
 
-repo, src, out_path = sys.argv[1:4]
-sys.path.insert(0, repo)
-from sim2rim.core.skeleton import J  # noqa: E402
 
-KEEP = ["pelvis", "neck", "head_top", "l_shoulder", "r_shoulder", "l_elbow", "r_elbow", "l_wrist", "r_wrist",
-        "l_knee", "r_knee", "l_ankle", "r_ankle", "l_toe", "r_toe"]
-IDX = [J[n] for n in KEEP]
-MIRROR = [KEEP.index(n.replace("l_", "#").replace("r_", "l_").replace("#", "r_")) for n in KEEP]
-NJ = len(KEEP)
+def describe(pose):
+    """Remove pelvis translation, yaw and floor offset while retaining jump height."""
+    from sim2rim.core.skeleton import J
+    from tools.motion_metrics import _local
 
-
-def frame_desc(jt):
-    """Per-frame pose: joints relative to pelvis (xy) / floor (z), rotated so the hip line points +y."""
-    p = jt[:, IDX].astype(float)
-    side = p[:, KEEP.index("l_shoulder")] * 0 + (jt[:, J["l_hip"]] - jt[:, J["r_hip"]])
-    a = np.arctan2(side[:, 1], side[:, 0]) - np.pi / 2
-    c, s = np.cos(-a), np.sin(-a)
-    rel = p - np.concatenate([jt[:, J["pelvis"], None, :2], np.zeros((len(p), 1, 1))], -1)
-    x = c[:, None] * rel[..., 0] - s[:, None] * rel[..., 1]
-    y = s[:, None] * rel[..., 0] + c[:, None] * rel[..., 1]
-    z = rel[..., 2] - jt[:, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]], 2].min()
-    return np.stack([x, y, z], -1)  # [T, NJ, 3]
+    if pose.ndim != 3 or pose.shape[1:] != (len(J), 3) or not len(pose) or not np.isfinite(pose).all():
+        raise ValueError("Expected finite [frame, 29, 3] joint positions")
+    local = _local(pose[:, None])[:, 0]
+    floor = pose[:, [J[f"{side}_{part}"] for side in "lr" for part in ("heel", "toe")], 2].min()
+    local[..., 2] = pose[..., 2] - floor
+    ids = [J[name] for name in ("pelvis", "neck", "head_top")]
+    ids += [J[f"{side}_{part}"] for part in ("shoulder", "elbow", "wrist", "knee", "ankle", "toe") for side in "lr"]
+    return local[:, ids]
 
 
-names, descs, lens, dyn = [], [], [], []
-for f in sorted(glob.glob(os.path.join(src, "*.npz"))):
-    jt = np.load(f)["joints"]
-    d = frame_desc(jt)
-    names.append(os.path.basename(f)[:-4]); descs.append(d); lens.append(len(d))
-    dyn.append(float(np.linalg.norm(np.diff(d, axis=0), axis=-1).mean()) if len(d) > 1 else 0.0)
-N = len(names)
-mirror_descs = [d[:, MIRROR] * np.array([1, -1, 1]) for d in descs]
-print(f"{N} clips, {sum(lens)} frames")
-
-# frames that are near-neutral standing poses match everything: mark them so they don't count as evidence
-allf = np.concatenate([d.reshape(len(d), -1) for d in descs])
-owner = np.concatenate([np.full(n, i) for i, n in enumerate(lens)])
-fidx = np.concatenate([np.arange(n) for n in lens])
-tree = cKDTree(allf)
-
-
-def overlaps(query_descs, tol):
-    """For each clip i (queried with query_descs[i]) and other clip j: fraction of i's frames that have a match in j
-    within tol (RMS per joint, metres) at a consistent time offset."""
-    r = tol * np.sqrt(NJ)
-    res = defaultdict(dict)
-    for i, q in enumerate(query_descs):
-        hits = tree.query_ball_point(q.reshape(len(q), -1), r)
-        per = defaultdict(list)  # j -> list of (frame_i, frame_j)
-        for fi, h in enumerate(hits):
-            seen = set()
-            for k in h:
-                j = int(owner[k])
-                if j == i and query_descs is descs:
-                    continue
-                per[j].append((fi, int(fidx[k]))); seen.add(j)
-        for j, pairs in per.items():
-            pr = np.array(pairs)
-            off = pr[:, 1] - pr[:, 0]
-            vals, cnt = np.unique(off, return_counts=True)
-            # dominant offset +-2 frames (allows tiny retimes); count distinct i-frames
-            best = vals[np.argmax(cnt)]
-            good = np.unique(pr[np.abs(off - best) <= 2, 0])
-            frac = len(good) / len(q)
-            if frac >= 0.5:
-                res[i][j] = (round(frac, 3), int(best))
-    return res
+def overlap(frames, tree, owners, ticks, query_id, tolerance):
+    """Count distinct query frames near the most frequent time offset of each match."""
+    hits = defaultdict(list)
+    limit = tolerance * np.sqrt(frames.shape[1])
+    for t, indices in enumerate(tree.query_ball_point(frames.reshape(len(frames), -1), limit)):
+        for idx in indices:
+            other = int(owners[idx])
+            if other != query_id:
+                hits[other].append((t, ticks[idx] - t))
+    matches = {}
+    for other, pairs in hits.items():
+        source, delta = np.array(pairs).T
+        offsets, counts = np.unique(delta, return_counts=True)
+        offset = int(offsets[counts.argmax()])
+        fraction = len(np.unique(source[np.abs(delta - offset) <= 2])) / len(frames)
+        if fraction >= 0.5:
+            matches[other] = (round(fraction, 3), offset)
+    return matches
 
 
-TOL_SAME, TOL_NEAR = 0.015, 0.05  # 1.5 cm vs 5 cm RMS per joint
-same = overlaps(descs, TOL_SAME)
-near = overlaps(descs, TOL_NEAR)
-mir = overlaps(mirror_descs, TOL_SAME)
-mir_near = overlaps(mirror_descs, TOL_NEAR)
+def compare(directory):
+    names, tracks = [], []
+    for path in sorted(directory.glob("*.npz")):
+        with np.load(path) as data:
+            tracks.append(describe(data["joints"].astype(float)))
+        names.append(path.stem)
+    if not tracks:
+        raise ValueError(f"No NPZ tracks in {directory}")
+    lengths = list(map(len, tracks))
+    owners = np.repeat(np.arange(len(names)), lengths)
+    ticks = np.concatenate([np.arange(n) for n in lengths])
+    tree = cKDTree(np.concatenate(tracks).reshape(len(owners), -1))
+    dynamics = [float(np.linalg.norm(np.diff(t, axis=0), axis=-1).mean()) if len(t) > 1 else 0.0 for t in tracks]
+    result = dict(names=names, lens=lengths, dyn=dynamics, same={}, near={}, mir={}, mir_near={})
+    for i, track in enumerate(tracks):
+        # Central landmarks first, then contiguous left/right pairs.
+        mirror = track * np.array([1, -1, 1])
+        mirror[:, 3::2], mirror[:, 4::2] = mirror[:, 4::2].copy(), mirror[:, 3::2].copy()
+        for prefix, sample in (("", track), ("mir", mirror)):
+            for name, distance in (("mir" if prefix else "same", 0.015), ("mir_near" if prefix else "near", 0.05)):
+                found = overlap(sample, tree, owners, ticks, None if prefix else i, distance)
+                if found:
+                    result[name][i] = found
+    return result
 
-json.dump(dict(names=names, lens=lens, dyn=dyn,
-               same={i: v for i, v in same.items()}, near={i: v for i, v in near.items()},
-               mir={i: v for i, v in mir.items()}, mir_near={i: v for i, v in mir_near.items()}),
-          open(out_path, "w"))
-print("saved", out_path)
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args(argv)
+    sys.path.insert(0, str(args.repo.resolve()))
+    data = compare(args.directory)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(data))
+    print(len(data["names"]), "clips,", sum(data["lens"]), "frames")
+
+
+if __name__ == "__main__":
+    main()

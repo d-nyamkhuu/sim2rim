@@ -32,6 +32,9 @@ def generate_dataset(out_dir, n_clips, seed0=0, base: ClipConfig | None = None, 
             else:
                 with open(os.path.join(out_dir, "failures.txt"), "a") as f:
                     f.write(f"{cd}\t{error}\n")
+    # Keep index ordering and COCO IDs stable when some earlier seeds were retried.
+    completed = set(clips)
+    clips = [cd for _, cd in all_jobs if cd in completed]
     if merge and clips:
         merge_clips(out_dir, clips, video_only=base.video_only)
     return clips

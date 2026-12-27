@@ -1,10 +1,11 @@
 """Label overlay video: draws boxes, IDs, jersey numbers, skeletons, ball, court keypoints, and events."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -54,11 +55,16 @@ def draw_frame(img, r, events_here=()):
     g = r["game"]
     hdr = (f"f{r['frame']} t={r['time']:.2f}s cam={r['camera']['kind']} f={r['camera']['f_mm']:.0f}mm "
            f"poss={g['possession_team']} holder={g['ball_holder']} {g['ball_state']} score={g['score']}")
-    d.rectangle([0, 0, W, 16], fill=(0, 0, 0, 160))
-    d.text((4, 2), hdr, font=f_small, fill=(255, 255, 255, 255))
+    def caption(text, color, bottom=False):
+        _, top, _, base = d.textbbox((0, 0), text, font=f_small)
+        height = base - top + 6
+        y = H - height if bottom else 0
+        d.rectangle([0, y, W, y + height], fill=(0, 0, 0, 160))
+        d.text((4, y + 3 - top), text, font=f_small, fill=color)
+
+    caption(hdr, (255, 255, 255, 255))
     if events_here:
-        d.rectangle([0, H - 18, W, H], fill=(0, 0, 0, 160))
-        d.text((4, H - 16), " | ".join(events_here), font=f_small, fill=(255, 220, 0, 255))
+        caption(" | ".join(events_here), (255, 220, 0, 255), bottom=True)
     return img
 
 
@@ -70,14 +76,26 @@ def overlay_video(clip_dir: str, out_name: str = "overlay.mp4") -> str:
         frames = [json.loads(line) for line in f]
     ev_by_frame: dict[int, list[str]] = {}
     for e in clip["events"]:
-        if e["type"] != "floor_bounce":
-            for k in range(e["frame"], min(e["frame"] + int(clip["fps"] * 0.8), clip["n_frames"])):
+        if e["type"] != "floor_bounce" and e.get("observed", True):
+            for k in range(e["frame"], min(e["frame"] + max(1, int(clip["fps"] * 0.8)), clip["n_frames"])):
                 ev_by_frame.setdefault(k, []).append(e["type"])
-    work = [(os.path.join(clip_dir, r["image"]), r, ev_by_frame.get(r["frame"], []))
-            for r in frames if os.path.exists(os.path.join(clip_dir, r["image"]))]
+    if not frames or [r["frame"] for r in frames] != list(range(clip["n_frames"])):
+        raise ValueError("Overlay requires a complete sequence of frame labels")
+    work = [(os.path.join(clip_dir, r["image"]), r, ev_by_frame.get(r["frame"], [])) for r in frames]
+    for path, _, _ in work:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Overlay requires all RGB frames. Missing {path}")
     out = os.path.join(clip_dir, out_name)
-    if not work:
-        return out
+    if os.path.realpath(out) == os.path.realpath(os.path.join(clip_dir, "video.mp4")):
+        raise ValueError("Overlay destination cannot overwrite the source video")
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(out))) as folder:
+        temporary = os.path.join(folder, os.path.basename(out))
+        _encode_overlay(clip, work, temporary)
+        os.replace(temporary, out)
+    return out
+
+
+def _encode_overlay(clip, work, out):
     W, H = int(clip["width"]), int(clip["height"])
 
     def _render_bytes(item):
@@ -111,4 +129,3 @@ def overlay_video(clip_dir: str, out_name: str = "overlay.mp4") -> str:
         proc.kill()
         proc.wait()
         raise
-    return out

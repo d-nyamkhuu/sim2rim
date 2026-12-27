@@ -3,7 +3,12 @@
 import numpy as np
 
 from ..core.skeleton import J
-from .game import Ball, Game
+
+
+def hand_pads(joints):
+    """Landmarks along each wrist-to-palm segment."""
+    wrists, palms = joints[[J["l_wrist"], J["r_wrist"]]], joints[[J["l_hand"], J["r_hand"]]]
+    return np.concatenate((wrists, (wrists + palms) * 0.5, palms))
 
 
 def planted_speed(joints, contact, airborne, cuts, fps):
@@ -29,14 +34,16 @@ def contact_issues(frames, radius, fps):
     worst = {}
     for tick, frame in enumerate(frames):
         p = frame["ball_holder"]
-        if p < 0 or frame["ball_state"] != Ball.HELD:
+        if p < 0 or frame["ball_state"] != "held":
             continue
-        pads = Game._hand_pads(frame["joints"][p])
+        pads = hand_pads(frame["joints"][p])
         gap = float(np.linalg.norm(pads - frame["ball_pos"], axis=1).min()) - radius
         kind = "hand_gap" if gap > 0 else "hand_overlap"
         if abs(gap) > worst.get(kind, (0,))[0]:
             worst[kind] = (abs(gap), tick, p)
-    joints, feet, airborne, cuts = (np.stack([f[key] for f in frames]) for key in ("joints", "foot_contact", "airborne", "cut"))
+    joints, feet, airborne, cuts = (
+        np.stack([f[key] for f in frames]) for key in ("joints", "foot_contact", "airborne", "cut")
+    )
     speeds = planted_speed(joints.astype(float), feet, airborne, cuts, fps)
     if np.isfinite(speeds).any():
         tick, player = np.unravel_index(np.nanargmax(speeds), speeds.shape)

@@ -8,8 +8,8 @@ compact U-Net heatmap predictor to localize the basketball at frame ``t``.
 Examples:
     uv pip install torch pillow numpy
 
-    uv run python examples/prepare_hf_subset.py --out ./sim2rim_ball --max-clips 4 --frame-stride 1
-    uv run python examples/train_tracknet.py --data ./sim2rim_ball --epochs 10
+    python examples/prepare_hf_subset.py --out ./sim2rim_ball --max-clips 4 --frame-stride 1
+    python examples/train_tracknet.py --data ./sim2rim_ball --epochs 10
 """
 from __future__ import annotations
 
@@ -17,18 +17,19 @@ import argparse
 import csv
 from pathlib import Path
 
+if __package__:
+    from .clip_data import clip_dirs, require_samples
+else:
+    from clip_data import clip_dirs, require_samples
+
 import numpy as np
 from PIL import Image
 
 
 def discover_tracknet_triplets(data_root: Path, split: str) -> list[dict]:
     """Build ``(f_{t-1}, f_t, f_{t+1})`` frame triplets with TrackNet labels."""
-    split_dir = data_root / "clips" / split
-    if not split_dir.is_dir():
-        return []
-
     triplets: list[dict] = []
-    for clip_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+    for clip_dir in clip_dirs(data_root, split):
         csv_path = clip_dir / "labels" / "tracknet" / "Label.csv"
         frames_dir = clip_dir / "frames"
         if not csv_path.is_file() or not frames_dir.is_dir():
@@ -58,6 +59,50 @@ def make_gaussian_heatmap(height: int, width: int, cx: float, cy: float, sigma: 
     return np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2.0 * sigma * sigma)).astype(np.float32)
 
 
+class TrackNetDataset:
+    def __init__(self, triplets: list[dict], width: int, height: int) -> None:
+        self.triplets = triplets
+        self.w, self.h = width, height
+
+    def __len__(self) -> int:
+        return len(self.triplets)
+
+    def __getitem__(self, idx: int):
+        import torch
+
+        item = self.triplets[idx]
+        imgs = []
+        for fp in item["frames"]:
+            im = Image.open(fp).convert("RGB")
+            orig_w, orig_h = im.size
+            im = im.resize((self.w, self.h), Image.BILINEAR)
+            imgs.append(np.asarray(im, dtype=np.float32).transpose(2, 0, 1) / 255.0)
+        x_in = np.concatenate(imgs, axis=0)  # (9, H, W)
+        if item["visibility"] > 0:
+            cx = item["x"] * (self.w / orig_w)
+            cy = item["y"] * (self.h / orig_h)
+            hm = make_gaussian_heatmap(self.h, self.w, cx, cy, sigma=3.0)
+        else:
+            cx, cy = -1.0, -1.0
+            hm = np.zeros((self.h, self.w), dtype=np.float32)
+        return (
+            torch.from_numpy(x_in),
+            torch.from_numpy(hm[None, ...]),
+            torch.tensor([float(item["visibility"]), cx, cy], dtype=torch.float32),
+        )
+
+def weighted_bce(logits, target):
+    """Focal weighting for tiny ball peaks. Work in float32 even with half-precision logits."""
+    import torch
+
+    logits = logits.float()
+    probs = torch.sigmoid(logits)
+    pos_w = (1.0 - probs) ** 2 * target * 50.0
+    neg_w = probs ** 2 * (1.0 - target)
+    bce = torch.nn.functional.binary_cross_entropy_with_logits(logits, target.float(), reduction="none")
+    return ((pos_w + neg_w) * bce).mean()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Train a TrackNet-style 3-frame ball detector on Sim2Rim.")
     ap.add_argument("--data", type=Path, default=Path("./sim2rim_subset"))
@@ -67,14 +112,14 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=8)
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--lr", type=float, default=3e-4)
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--max-samples", type=int, default=None)
     ap.add_argument("--device", default="cuda")
     args = ap.parse_args()
 
     import torch
     import torch.nn as nn
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
 
     class ConvBlock(nn.Module):
         def __init__(self, in_ch: int, out_ch: int) -> None:
@@ -119,46 +164,12 @@ def main() -> None:
             d1 = self.dec1(torch.cat([self.up1(d2), e1], dim=1))
             return self.head(d1)
 
-    class TrackNetDataset(Dataset):
-        def __init__(self, triplets: list[dict], width: int, height: int) -> None:
-            self.triplets = triplets
-            self.w, self.h = width, height
-
-        def __len__(self) -> int:
-            return len(self.triplets)
-
-        def __getitem__(self, idx: int):
-            item = self.triplets[idx]
-            imgs = []
-            orig_w, orig_h = 1280, 720
-            for fp in item["frames"]:
-                im = Image.open(fp).convert("RGB")
-                orig_w, orig_h = im.size
-                im = im.resize((self.w, self.h), Image.BILINEAR)
-                imgs.append(np.asarray(im, dtype=np.float32).transpose(2, 0, 1) / 255.0)
-            x_in = np.concatenate(imgs, axis=0)  # (9, H, W)
-            if item["visibility"] > 0:
-                cx = item["x"] * (self.w / orig_w)
-                cy = item["y"] * (self.h / orig_h)
-                hm = make_gaussian_heatmap(self.h, self.w, cx, cy, sigma=3.0)
-            else:
-                cx, cy = -1.0, -1.0
-                hm = np.zeros((self.h, self.w), dtype=np.float32)
-            return (
-                torch.from_numpy(x_in),
-                torch.from_numpy(hm[None, ...]),
-                torch.tensor([float(item["visibility"]), cx, cy], dtype=torch.float32),
-            )
 
     train_items = discover_tracknet_triplets(args.data, "train")
     val_items = discover_tracknet_triplets(args.data, "val")
-    if not train_items:
-        train_items = val_items
-    if not train_items:
-        raise RuntimeError(
-            f"No consecutive TrackNet triplets found under {args.data}. "
-            "Decode clips with `--frame-stride 1`."
-        )
+    require_samples(train_items, val_items, "TrackNet triplets (decode with --frame-stride 1)")
+    if any(d <= 0 or d % 8 for d in (args.width, args.height)):
+        raise ValueError("TrackNet width and height must be positive multiples of 8")
     if args.max_samples:
         train_items = train_items[: args.max_samples]
         val_items = val_items[: max(8, args.max_samples // 4)]
@@ -168,7 +179,7 @@ def main() -> None:
         batch_size=args.batch_size, shuffle=True, num_workers=args.workers,
     )
     val_loader = DataLoader(
-        TrackNetDataset(val_items or train_items[:16], args.width, args.height),
+        TrackNetDataset(val_items, args.width, args.height),
         batch_size=args.batch_size, shuffle=False, num_workers=args.workers,
     )
 
@@ -176,14 +187,6 @@ def main() -> None:
     model = TrackNetLite().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda")
-
-    def weighted_bce(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        probs = torch.sigmoid(logits).clamp(1e-6, 1.0 - 1e-6)
-        # TrackNet-style focal weighting heavily emphasizes the tiny ball peak over background pixels.
-        pos_w = (1.0 - probs) ** 2 * target * 50.0
-        neg_w = probs ** 2 * (1.0 - target)
-        bce = -(target * torch.log(probs) + (1.0 - target) * torch.log(1.0 - probs))
-        return ((pos_w + neg_w) * bce).mean()
 
     print(f"[tracknet] Training TrackNetLite on {len(train_items)} train / {len(val_items)} val triplets ({device})")
     for epoch in range(1, args.epochs + 1):
@@ -193,7 +196,8 @@ def main() -> None:
             x, y = x.to(device), y.to(device)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=device.type == "cuda"):
-                loss = weighted_bce(model(x), y)
+                logits = model(x)
+            loss = weighted_bce(logits, y)
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()

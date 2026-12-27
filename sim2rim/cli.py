@@ -18,11 +18,8 @@ from .camera import CAMERA_TYPES
 from .export.bulk import ALL_FORMATS, TASKS, BulkSpec, parse_mix, parse_splits, parse_worker_slice, run_bulk
 from .pipeline import PHASES, ClipConfig, ENVIRONMENTS, QUALITY, generate_clip
 from .sim.events import EVENT_LABELS, EventNotFound, event_selector
-from .sim.game import OUTCOMES
-from .sim.plays import PLAY_STARTS
-from .sim.scenarios import SCENARIO_STARTS
+from .bridge import DEFENSE_SCHEMES, OUTCOMES, START_MODES as STARTS
 
-STARTS = ["halfcourt", "jump_ball", "inbound", "transition", "free_throw", *SCENARIO_STARTS, *PLAY_STARTS]
 _CAM_CHOICES = CAMERA_TYPES + ["director"]
 _REPLAY_STAGES = [
     ("--motion-catalog", dict(metavar="PATH", help="match poses using the synthetic v3 catalog at 120 Hz")),
@@ -34,10 +31,10 @@ _COMMON_ARGS = [
     *_REPLAY_STAGES,
     ("--seed", dict(type=int, default=0)), ("--duration", dict(type=float, default=8.0)),
     ("--fps", dict(type=float, default=30.0)), ("--court", dict(choices=["nba", "wnba", "ncaa", "fiba"])),
-    ("--fixed-clock", dict(action="store_true", help="simulate at 120 Hz independently of output FPS")),
+    ("--fixed-clock", dict(action="store_true", default=True, help="use the native 120 Hz clock (always enabled)")),
     ("--start", dict(choices=STARTS)), ("--outcomes", dict(help="comma list of forced possession outcomes (see `list`)")),
     ("--weights", dict(help='JSON dict of outcome weights, e.g. \'{"block": 0.3}\'')),
-    ("--defense", dict(choices=["man", "zone", "zone_23", "zone_32", "press"])),
+    ("--defense", dict(choices=DEFENSE_SCHEMES)),
     ("--camera", dict(choices=_CAM_CHOICES)),
     ("--cameras", dict(type=lambda s: [v.strip() for v in s.split(",")], help="comma-separated synchronized camera views")),
     ("--env", dict(choices=sorted(set(ENVIRONMENTS)))),
@@ -53,10 +50,10 @@ _COMMON_ARGS = [
     ("--drop-frames", dict(action="store_true", help="delete frames/rgb_*.jpg after video.mp4 and labels are written")),
     ("--blender", dict(help="blender command (default: $SIM2RIM_BLENDER or `blender` on PATH)")),
     ("--formats", dict(default=None, help=f"comma list of export formats ({','.join(ALL_FORMATS)})")),
-    ("--pace", dict(type=float, default=1.5, help="event density (1.0 ≈ real pace)")),
+    ("--pace", dict(type=float, default=1.0, help="event density (1.0 ≈ real pace)")),
     ("--scenario-share", dict(type=float, default=0.2, help="share of random-start clips routed to game-phase scenarios (0..1)")),
     ("--no-id-pass", dict(action="store_true", help="skip Workbench ID pass and pixel masks (keeps ray-cast pose/boxes/tracks/events)")),
-    ("--gpus", dict(default=None, help="local GPU IDs (`auto` or comma list like `0,1,2,3`)")),
+    ("--gpus", dict(default=None, help="local GPU IDs (`auto` or comma list like `0,1,2,3`). Single clips use the first ID")),
     ("--workers", dict(type=int, default=None, help="local parallel worker processes (default: GPU count or 1)")),
     ("--no-mpfb", dict(action="store_true", help="build bodies without the MPFB extension")),
 ]
@@ -69,7 +66,7 @@ _BULK_ARGS = [
     ("--split-seed-stride", dict(type=int, default=1_000_000, help="seed offset between splits")),
     ("--env-mix", dict(help="stratified venue mix, e.g. arena=0.5,gym=0.3,outdoor=0.2")),
     ("--camera-mix", dict(help="stratified camera mix, e.g. broadcast_main=0.45,broadcast_left=0.15,broadcast_right=0.15")),
-    ("--event-mix", dict(help="guaranteed rare-event shares (sum <= 1), e.g. block=0.08,charge=0.05,dunk=0.10")),
+    ("--event-mix", dict(help="guaranteed rare-event shares (sum <= 1), e.g. block=0.08,tov_charge=0.05,dunk=0.10")),
     ("--court-mix", dict(help="stratified court mix, e.g. nba=0.6,fiba=0.25,ncaa=0.15")),
     ("--defense-mix", dict(help="stratified defense mix, e.g. man=0.7,zone=0.2,press=0.1")),
     ("--tasks", dict(help=f"comma-separated ML tasks ({','.join(TASKS)})")),
@@ -90,8 +87,8 @@ _BULK_ARGS = [
 
 
 def _cfg(a, **over):
-    default_formats = ["coco", "yolo", "mot", "tracknet", "events", "ava", "court", "crops"]
-    fmts = a.formats.split(",") if a.formats else default_formats
+    default_formats = list(ALL_FORMATS)
+    fmts = [f.strip() for f in a.formats.split(",") if f.strip()] if a.formats else default_formats
     kw = dict(
         seed=a.seed, duration=a.duration, fps=a.fps, court=a.court, start=a.start,
         outcomes=a.outcomes.split(",") if a.outcomes else None,
@@ -104,8 +101,8 @@ def _cfg(a, **over):
         mpfb=not a.no_mpfb and a.cmd != "simulate", renderer=a.renderer, lens_distortion=a.lens_distortion,
         video_only=getattr(a, "video_only", False), id_pass=not a.no_id_pass,
         required_event=a.require_event, max_event_attempts=a.max_event_attempts,
-        fixed_clock=a.fixed_clock, motion_catalog=a.motion_catalog, solve_contacts=a.solve_contacts,
         autonomous=a.autonomous, cache_dir=a.cache_dir,
+        motion_catalog=a.motion_catalog, solve_contacts=a.solve_contacts, fixed_clock=a.fixed_clock,
     )
     kw.update(over)
     return ClipConfig(**kw)
@@ -118,7 +115,7 @@ def _backend_opts(a) -> dict:
 # CLI dest -> ClipConfig field for flags that map onto a bulk recipe's base clip config.
 _BASE_FIELDS = {
     "duration": "duration", "fps": "fps", "court": "court", "start": "start", "outcomes": "outcomes",
-    "fixed_clock": "fixed_clock", "motion_catalog": "motion_catalog", "solve_contacts": "solve_contacts",
+    "motion_catalog": "motion_catalog", "solve_contacts": "solve_contacts", "fixed_clock": "fixed_clock",
     "autonomous": "autonomous", "cache_dir": "cache_dir",
     "weights": "outcome_weights", "defense": "defense", "camera": "camera", "cameras": "cameras", "env": "environment",
     "require_event": "required_event", "max_event_attempts": "max_event_attempts", "renderer": "renderer",
@@ -135,6 +132,24 @@ def _explicit_dests(parser: argparse.ArgumentParser, argv: list[str]) -> set[str
     """Dests of the options literally present on the command line (so recipe values are only overridden on request)."""
     present = {tok.split("=", 1)[0] for tok in argv if tok.startswith("--")}
     return {act.dest for act in parser._actions if any(o in present for o in act.option_strings)}
+
+
+def _publish_replay(stage, out, obsolete):
+    """Roll back the recording and its companions together on any publication error."""
+    from contextlib import ExitStack
+
+    staged = list(stage.iterdir())
+    with ExitStack() as rollback:
+        for dest in [*obsolete, *(out / file.name for file in staged)]:
+            if dest.exists() or dest.is_symlink():
+                if dest.is_dir() and not dest.is_symlink():
+                    raise IsADirectoryError(dest)
+                backup = dest.replace(stage / ("old-" + dest.name))
+                rollback.callback(backup.replace, dest)
+        for file in staged:
+            dest = file.replace(out / file.name)
+            rollback.callback(dest.unlink)
+        rollback.pop_all()
 
 
 def main(argv=None):
@@ -201,6 +216,10 @@ def main(argv=None):
                 ap.error(f"--weights must be a JSON object of outcome weights: {exc}")
         if (views := getattr(a, "cameras", None)) and (len(set(views)) != len(views) or any(v not in _CAM_CHOICES for v in views)):
             ap.error("--cameras requires distinct supported camera names")
+        if getattr(a, "formats", None):
+            unknown = [f.strip() for f in a.formats.split(",") if f.strip() not in ALL_FORMATS]
+            if unknown:
+                ap.error(f"Unsupported export formats: {unknown}")
         if a.max_event_attempts < 1:
             ap.error("--max-event-attempts must be positive")
         if a.require_event is not None:
@@ -210,7 +229,9 @@ def main(argv=None):
                 ap.error(str(exc))
 
     if a.cmd == "replay":
+        import hashlib
         from pathlib import Path
+        from tempfile import TemporaryDirectory
 
         from .sim.replay import Replay, record
         from .viewer import write_viewer
@@ -220,22 +241,47 @@ def main(argv=None):
         if a.load and _explicit_dests(replay, argv) - display_options:
             ap.error("--load takes a saved replay and cannot change simulation options")
         try:
+            def same_input(path, dest):
+                return path and dest.exists() and Path(path).samefile(dest)
+
+            def checksum(path):
+                with path.open("rb") as stream:
+                    return hashlib.file_digest(stream, "sha256").hexdigest()
+
+            marker = out / ".sim2rim-baseline.sha256"
+            if any(same_input(path, out / "index.html") for path in (a.load, a.compare)):
+                ap.error("Viewer output would overwrite an input file")
+            if not a.load and any(same_input(a.compare, path) for path in (out / "replay.npz", marker)):
+                ap.error("Recording would overwrite --compare. Choose a different output directory")
             recording = Replay.load(a.load) if a.load else record(
                 duration=a.duration, seed=a.seed, start=a.start, court=a.court or "nba", defense=a.defense or "man",
                 outcomes=a.outcomes.split(",") if a.outcomes else None, weights=json.loads(a.weights) if a.weights else None,
                 required_event=a.require_event, max_event_attempts=a.max_event_attempts,
                 motion_catalog=a.motion_catalog, solve_contacts=a.solve_contacts,
-                autonomous=a.autonomous, cache_dir=a.cache_dir, keep_baseline=True)
+                autonomous=a.autonomous, cache_dir=a.cache_dir, keep_baseline=not a.compare)
             baseline = Replay.load(a.compare) if a.compare else recording.baseline
             if a.baseline_pose_audit and not baseline:
                 ap.error("--baseline-pose-audit requires a comparison replay")
             out.mkdir(parents=True, exist_ok=True)
-            write_viewer(recording, out / "index.html", baseline=baseline, pose_audit=a.pose_audit,
-                         baseline_pose_audit=a.baseline_pose_audit)
-            if not a.load:
-                recording.save(out / "replay.npz")
-                if recording.baseline:
-                    recording.baseline.save(out / "baseline.npz")
+            with TemporaryDirectory(dir=out) as temp:
+                stage = Path(temp)
+                write_viewer(recording, stage / "index.html", baseline=baseline, pose_audit=a.pose_audit,
+                             baseline_pose_audit=a.baseline_pose_audit)
+                obsolete = []
+                if not a.load:
+                    recording.save(stage / "replay.npz")
+                    target = out / "baseline.npz"
+                    if baseline and not same_input(a.compare, target):
+                        baseline.save(stage / target.name)
+                        digest = checksum(stage / target.name)
+                        (stage / marker.name).write_text(digest)
+                    elif marker.is_file() and not marker.is_symlink():
+                        # Only remove a baseline generated here and still unchanged.
+                        if (not baseline and target.is_file() and not target.is_symlink()
+                                and marker.read_text() == checksum(target)):
+                            obsolete.append(target)
+                        obsolete.append(marker)
+                _publish_replay(stage, out, obsolete)
         except (ValueError, OSError, KeyError) as exc:
             ap.error(str(exc))
         print(f"{len(recording.frames)} ticks at {recording.clock['tick_hz']} Hz. Open {(out / 'index.html').resolve()}")
@@ -253,7 +299,10 @@ def main(argv=None):
         return 0
     if a.cmd == "overlay":
         from .export.viz import overlay_video
-        print(overlay_video(a.clip_dir))
+        try:
+            print(overlay_video(a.clip_dir))
+        except (ValueError, OSError, KeyError) as exc:
+            ap.error(str(exc))
         return 0
     if a.cmd == "verify":
         from .export.verify import verify_clip
@@ -265,12 +314,17 @@ def main(argv=None):
         return 0
     if a.cmd == "slice":
         from .clip import slice_clip
-        print(slice_clip(a.clip_dir, a.out, a.start_frame, a.end_frame))
+        try:
+            print(slice_clip(a.clip_dir, a.out, a.start_frame, a.end_frame))
+        except (ValueError, OSError, KeyError) as exc:
+            ap.error(str(exc))
         return 0
     if a.cmd == "prebake-humans":
         from .assets import humans
         from .pipeline import _mpfb_cmd
         bcmd = None if a.no_mpfb else _mpfb_cmd(ClipConfig(blender_cmd=a.blender, mpfb=True, render=True))
+        if not a.no_mpfb and bcmd is None:
+            print("sim2rim: MPFB baking unavailable, prebaking NumPy variants (see tools/mpfb/setup.sh)")
         kw = {"out_dir": a.out} if a.out else {}
         humans.prebake_all_variants(blender_cmd=bcmd, include_female=not a.male_only, **kw)
         return 0
@@ -278,7 +332,10 @@ def main(argv=None):
         cfg = _cfg(a, render=a.cmd == "generate")
         phase = getattr(a, "phase", "all") if a.cmd == "generate" else "all"
         try:
-            generate_clip(cfg, a.out, phase=phase)
+            from .backends.local import _gpu_env, parse_gpus
+            devices = parse_gpus(a.gpus) if cfg.render else []
+            routing = {"env": _gpu_env(devices[0])} if devices else {}
+            generate_clip(cfg, a.out, phase=phase, **routing)
         except (EventNotFound, FileNotFoundError, ValueError) as exc:
             print(f"[sim2rim] {exc}", file=sys.stderr)
             return 1
@@ -306,7 +363,29 @@ def main(argv=None):
                     base_over["prune_intermediates"] = True
                 if "no_mpfb" in explicit or "no_render" in explicit:
                     base_over["mpfb"] = not a.no_mpfb and not a.no_render
-                over = {"base": replace(spec.base, **base_over)} if base_over else {}
+                # Explicit single choices also supersede mutually exclusive
+                # recipe options that would otherwise mask them in plan_bulk.
+                over = {}
+                if "video_only" not in explicit and (a.formats or (
+                        a.tasks and any(task.strip() != "video" for task in a.tasks.split(",")))):
+                    base_over["video_only"] = False
+                if "cameras" in explicit:
+                    base_over["camera"] = None
+                    over["camera_mix"] = None
+                elif "camera" in explicit or "camera_mix" in explicit:
+                    base_over["cameras"] = None
+                    if "camera_mix" in explicit:
+                        base_over["camera"] = None
+                    else:
+                        over["camera_mix"] = None
+                for option, mix in (("env", "env_mix"), ("court", "court_mix"),
+                                    ("defense", "defense_mix"), ("require_event", "event_mix")):
+                    if option in explicit and mix not in explicit:
+                        over[mix] = None
+                if {"n", "hours", "splits"}.intersection(explicit):
+                    over.update(splits=None, n_clips=None, hours=None)
+                if base_over:
+                    over["base"] = replace(spec.base, **base_over)
             else:
                 base = _cfg(a, render=not a.no_render, overlay=a.overlay,
                             prune_intermediates=not a.keep_intermediates,
@@ -335,9 +414,9 @@ def main(argv=None):
                     over[field_name] = value
             spec = replace(spec, **over)
             spec.validate()
+            res = run_bulk(spec, backend="local", backend_opts=_backend_opts(a), dry_run=a.dry_run, shards_only=a.shards_only)
         except ValueError as exc:
             ap.error(str(exc))
-        res = run_bulk(spec, backend="local", backend_opts=_backend_opts(a), dry_run=a.dry_run, shards_only=a.shards_only)
         return 0 if res.get("failed", 0) == 0 else 1
     return 1
 

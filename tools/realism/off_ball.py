@@ -45,18 +45,25 @@ def measure(play: Replay) -> dict:
     }
 
 
-def compare(seeds, duration, cache_dir=None):
+def compare(seeds, duration, cache_dir=None, outcome="make_layup"):
     pairs = []
     for seed in seeds:
         row = {"seed": seed}
         for mode in ("directed", "autonomous"):
-            play = record(seed=seed, duration=duration, start="halfcourt", autonomous=mode == "autonomous", cache_dir=cache_dir)
+            play = record(
+                seed=seed,
+                duration=duration,
+                start="halfcourt",
+                autonomous=mode == "autonomous",
+                outcomes=[outcome] if mode == "directed" else None,
+                cache_dir=cache_dir,
+            )
             row[mode] = measure(play)
         pairs.append(row)
     means = {
         mode: {key: float(np.mean([row[mode][key] for row in pairs])) for key in pairs[0][mode]} for mode in ("directed", "autonomous")
     }
-    return {"duration": duration, "means": means, "pairs": pairs}
+    return {"directed_outcome": outcome, "duration": duration, "means": means, "pairs": pairs}
 
 
 if __name__ == "__main__":
@@ -64,5 +71,6 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4])
     parser.add_argument("--duration", type=float, default=6.0)
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--outcome", default="make_layup", help="Directed halfcourt outcome")
     args = parser.parse_args()
-    print(json.dumps(compare(args.seeds, args.duration, args.cache_dir), indent=2))
+    print(json.dumps(compare(args.seeds, args.duration, args.cache_dir, args.outcome), indent=2))

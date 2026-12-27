@@ -9,14 +9,19 @@ by **MPJPE (mm)**.
 Because this uses only annotation shards, you can prepare data without downloading
 any MP4 videos:
 
-    uv run python examples/prepare_hf_subset.py --out ./sim2rim_pose3d --max-clips 20 --skip-frames
-    uv run python examples/train_pose3d_lift.py --data ./sim2rim_pose3d --epochs 15
+    python examples/prepare_hf_subset.py --out ./sim2rim_pose3d --max-clips 20 --skip-frames
+    python examples/train_pose3d_lift.py --data ./sim2rim_pose3d --epochs 15
 """
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+
+if __package__:
+    from .clip_data import clip_dirs, require_samples
+else:
+    from clip_data import clip_dirs, require_samples
 
 import numpy as np
 
@@ -26,13 +31,9 @@ ROOT_IDX = 0  # pelvis
 
 def load_pose_pairs(data_root: Path, split: str, *, max_samples: int | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Load ``(X_2d_vis [N, 87], Y_3d_cam_rel [N, 29, 3])`` from ``labels/master.jsonl``."""
-    split_dir = data_root / "clips" / split
-    if not split_dir.is_dir():
-        return np.zeros((0, NUM_JOINTS * 3), dtype=np.float32), np.zeros((0, NUM_JOINTS, 3), dtype=np.float32)
-
     xs: list[np.ndarray] = []
     ys: list[np.ndarray] = []
-    for clip_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+    for clip_dir in clip_dirs(data_root, split):
         master_path = clip_dir / "labels" / "master.jsonl"
         if not master_path.is_file():
             continue
@@ -43,10 +44,10 @@ def load_pose_pairs(data_root: Path, split: str, *, max_samples: int | None = No
                 R = np.asarray(cam["R"], dtype=np.float32).reshape(3, 3)
                 t = np.asarray(cam["t"], dtype=np.float32).reshape(3)
                 for obj in rec["objects"]:
-                    if not obj.get("in_view"):
+                    if not obj.get("in_view") or obj.get("visible_pixels") == 0:
                         continue
                     vis = np.asarray(obj["keypoints_vis"], dtype=np.float32)
-                    if (vis > 0).sum() < 12:
+                    if vis[ROOT_IDX] <= 0 or (vis > 0).sum() < 12:
                         continue
                     kp2d = np.asarray(obj["keypoints_2d"], dtype=np.float32).reshape(NUM_JOINTS, 2)
                     kp3d_w = np.asarray(obj["keypoints_3d"], dtype=np.float32).reshape(NUM_JOINTS, 3)
@@ -119,13 +120,13 @@ def main() -> None:
 
     x_tr, y_tr = load_pose_pairs(args.data, "train", max_samples=args.max_samples)
     x_va, y_va = load_pose_pairs(args.data, "val", max_samples=max(2000, args.max_samples // 5))
-    if len(x_tr) == 0:
-        n_split = int(len(x_va) * 0.8)
-        x_tr, y_tr, x_va, y_va = x_va[:n_split], y_va[:n_split], x_va[n_split:], y_va[n_split:]
-    if len(x_tr) == 0:
-        raise RuntimeError(f"No pose samples found under {args.data}/clips/.")
-
-    tr_loader = DataLoader(TensorDataset(torch.from_numpy(x_tr), torch.from_numpy(y_tr)), batch_size=args.batch_size, shuffle=True)
+    require_samples(x_tr, x_va, "pose")
+    if args.batch_size < 2 or len(x_tr) < 2:
+        raise ValueError("Pose training needs at least two samples per batch for BatchNorm")
+    tr_loader = DataLoader(
+        TensorDataset(torch.from_numpy(x_tr), torch.from_numpy(y_tr)), batch_size=args.batch_size,
+        shuffle=True, drop_last=len(x_tr) % args.batch_size == 1,
+    )
     va_loader = DataLoader(TensorDataset(torch.from_numpy(x_va), torch.from_numpy(y_va)), batch_size=args.batch_size, shuffle=False)
 
     device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
@@ -148,15 +149,15 @@ def main() -> None:
         scheduler.step()
 
         model.eval()
-        mpjpe_mm = []
+        mpjpe_mm = 0.0
         with torch.no_grad():
             for bx, by in va_loader:
                 pred = model(bx.to(device))
                 err = torch.linalg.norm(pred - by.to(device), dim=-1).mean().item() * 1000.0
-                mpjpe_mm.append(err)
+                mpjpe_mm += err * len(bx)
         print(
             f"  epoch {epoch}/{args.epochs}  train_mpjpe={tr_loss / max(1, len(tr_loader)) * 1000.0:.1f}mm  "
-            f"val_mpjpe={float(np.mean(mpjpe_mm)):.1f}mm"
+            f"val_mpjpe={mpjpe_mm / len(x_va):.1f}mm"
         )
 
     out_ckpt = args.out / "pose3d_lifter.pt"

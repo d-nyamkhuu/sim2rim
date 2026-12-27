@@ -14,13 +14,13 @@ Examples:
     uv pip install ultralytics pyyaml
 
     # 1. Object detection (players, refs, ball, rim, backboard)
-    uv run python examples/train_yolo.py --data ./sim2rim_subset --task detect --epochs 20
+    python examples/train_yolo.py --data ./sim2rim_subset --task detect --epochs 20
 
     # 2. 17-keypoint player & referee pose
-    uv run python examples/train_yolo.py --data ./sim2rim_subset --task pose --epochs 30
+    python examples/train_yolo.py --data ./sim2rim_subset --task pose --epochs 30
 
     # 3. 33-keypoint basketball court registration
-    uv run python examples/train_yolo.py --data ./sim2rim_subset --task court --epochs 30
+    python examples/train_yolo.py --data ./sim2rim_subset --task court --epochs 30
 """
 from __future__ import annotations
 
@@ -29,7 +29,10 @@ import os
 from pathlib import Path
 import shutil
 
-import yaml
+if __package__:
+    from .clip_data import clip_dirs
+else:
+    from clip_data import clip_dirs
 
 TASK_DEFAULTS: dict[str, dict] = {
     "detect": {
@@ -69,6 +72,10 @@ def build_yolo_dataset(data_root: Path, task: str, out_dir: Path) -> tuple[Path,
     if task not in TASK_DEFAULTS:
         raise ValueError(f"Unknown task {task!r}; expected one of {list(TASK_DEFAULTS)}")
 
+    import yaml
+
+    if any((out_dir / name).exists() for name in ("images", "labels")):
+        raise FileExistsError(f"Use a fresh --work-dir to avoid stale split contents in {out_dir}")
     clips_root = data_root / "clips"
     if not clips_root.is_dir():
         raise FileNotFoundError(f"Expected {clips_root}; run examples/prepare_hf_subset.py first.")
@@ -84,7 +91,7 @@ def build_yolo_dataset(data_root: Path, task: str, out_dir: Path) -> tuple[Path,
         lbl_out.mkdir(parents=True, exist_ok=True)
 
         n_pairs = 0
-        for clip_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+        for clip_dir in clip_dirs(data_root, split):
             frames_dir = clip_dir / "frames"
             yolo_lbls = clip_dir / "labels" / "yolo" / task / "labels"
             if not frames_dir.is_dir() or not yolo_lbls.is_dir():
@@ -93,7 +100,10 @@ def build_yolo_dataset(data_root: Path, task: str, out_dir: Path) -> tuple[Path,
                 lbl_path = yolo_lbls / f"{img_path.stem}.txt"
                 if not lbl_path.is_file():
                     continue
-                stem = f"{clip_dir.name}_{img_path.stem}"
+                clip_id = "__".join(clip_dir.relative_to(split_dir).parts)
+                stem = f"{clip_id}_{img_path.stem}"
+                if (img_out / f"{stem}.jpg").exists():
+                    raise ValueError(f"Duplicate training image name {stem}")
                 _link_or_copy(img_path, img_out / f"{stem}.jpg")
                 shutil.copy2(lbl_path, lbl_out / f"{stem}.txt")
                 n_pairs += 1
@@ -103,12 +113,12 @@ def build_yolo_dataset(data_root: Path, task: str, out_dir: Path) -> tuple[Path,
     if not counts:
         raise RuntimeError(f"No matched frame/label pairs found for task={task!r} under {clips_root}")
 
-    val_split = "val" if "val" in counts else next(iter(counts))
-    train_split = "train" if "train" in counts else val_split
+    if not {"train", "val"} <= counts.keys():
+        raise ValueError(f"Need separate train and val pairs for {task}, found {counts}")
     cfg: dict = {
         "path": str(out_dir.resolve()),
-        "train": f"images/{train_split}",
-        "val": f"images/{val_split}",
+        "train": "images/train",
+        "val": "images/val",
         "names": TASK_DEFAULTS[task]["names"],
     }
     if "test" in counts:

@@ -5,6 +5,7 @@ Replaces the duplicate `tools/kit_portrait.py` and `tools/mpfb/portrait.py` scri
 Usage:
     blender -b --factory-startup -P tools/portrait.py -- <clip_dir> <frame> <out_dir> <k1,k2,...> [--mode kit|face] [--fit 1.0]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -26,7 +27,7 @@ from sim2rim.render.context import RenderContext
 
 
 def _parse_args():
-    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
     ap.add_argument("clip")
     ap.add_argument("frame", type=int)
@@ -43,13 +44,15 @@ def _views(mode: str, Jt: np.ndarray):
         fwd = Jt[J["nose"]] - head
         fwd[2] = 0.0
         fwd /= np.linalg.norm(fwd)
-        specs = (("face", head, 0.75, 70, 20), ("face_side", head, 0.75, 70, 100),
-                 ("body", Jt[J["pelvis"]] + np.array([0, 0, 0.1]), 3.6, 45, 30))
+        specs = (
+            ("face", head, 0.75, 70, 20),
+            ("face_side", head, 0.75, 70, 100),
+            ("body", Jt[J["pelvis"]] + np.array([0, 0, 0.1]), 3.6, 45, 30),
+        )
         out = []
         for tag, tgt, dist, lens, deg in specs:
             a = math.radians(deg)
-            d = np.array([fwd[0] * math.cos(a) - fwd[1] * math.sin(a),
-                          fwd[0] * math.sin(a) + fwd[1] * math.cos(a), 0.0])
+            d = np.array([fwd[0] * math.cos(a) - fwd[1] * math.sin(a), fwd[0] * math.sin(a) + fwd[1] * math.cos(a), 0.0])
             out.append((tag, tgt, tgt + d * dist + np.array([0, 0, 0.05]), lens))
         return out
 
@@ -68,8 +71,12 @@ def _views(mode: str, Jt: np.ndarray):
     if np.dot(lfwd, fwd) < 0:
         lfwd = -lfwd
     out = []
-    for tag, tgt, d, dist, lens in (("front", chest, fwd, 1.5, 50), ("back", chest, -fwd, 1.5, 50),
-                                    ("side", chest, 0.25 * fwd + side, 1.5, 50), ("legs", legs, lfwd, 1.7, 50)):
+    for tag, tgt, d, dist, lens in (
+        ("front", chest, fwd, 1.5, 50),
+        ("back", chest, -fwd, 1.5, 50),
+        ("side", chest, 0.25 * fwd + side, 1.5, 50),
+        ("legs", legs, lfwd, 1.7, 50),
+    ):
         d = d / np.linalg.norm(d)
         out.append((tag, tgt, tgt + d * dist, lens))
     return out
@@ -94,7 +101,7 @@ def main():
         if args.fit is not None:
             person["kit_fit"] = args.fit
         ctx.cfg["people"] = [person]
-        ctx.gt["joints"] = all_j[:, k:k + 1]
+        ctx.gt["joints"] = all_j[:, k : k + 1]
         bm.build_people(ctx, colp)
         sc.frame_set(args.frame)
         Jt = all_j[args.frame - 1, k]
@@ -107,8 +114,10 @@ def main():
         w.use_nodes = True
         w.node_tree.nodes["Background"].inputs[0].default_value = (0.45, 0.45, 0.47, 1)
         w.node_tree.nodes["Background"].inputs[1].default_value = 0.6 if is_face else 1.0
-        suns = (((math.radians(50), 0, math.radians(30)), 3.0), ((math.radians(70), 0, math.radians(-150)), 1.2)) if is_face else (
-            ((math.radians(50), 0, math.radians(30)), 2.5), ((math.radians(60), 0, math.radians(-150)), 2.5)
+        suns = (
+            (((math.radians(50), 0, math.radians(30)), 3.0), ((math.radians(70), 0, math.radians(-150)), 1.2))
+            if is_face
+            else (((math.radians(50), 0, math.radians(30)), 2.5), ((math.radians(60), 0, math.radians(-150)), 2.5))
         )
         for rot, en in suns:
             ld = bpy.data.lights.new("sun", "SUN")

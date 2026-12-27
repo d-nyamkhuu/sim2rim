@@ -1,45 +1,92 @@
-"""Joint-consistency audit of posed rigs (from export_bones.py).
-For each natural parent->child joint: where the child head sits vs where the parent's rigid (+y stretch) motion
-carries the rest child head (gap, cm, in parent posed frame: x=side, y=along bone, z=bone normal),
-child stretch, and child twist about its own axis relative to the parent (deg)."""
-import sys
-import numpy as np
-from scipy.spatial.transform import Rotation
+"""Measure gaps, stretch, twist and bend between anatomical segments from export_bones.py."""
 
-d = np.load(sys.argv[1])
-PAR = {"spine_01": "pelvis", "spine_02": "spine_01", "spine_03": "spine_02", "neck_01": "spine_03", "head": "neck_01",
-       "clavicle_l": "spine_03", "clavicle_r": "spine_03", "upperarm_l": "clavicle_l", "upperarm_r": "clavicle_r",
-       "lowerarm_l": "upperarm_l", "lowerarm_r": "upperarm_r", "hand_l": "lowerarm_l", "hand_r": "lowerarm_r",
-       "thigh_l": "pelvis", "thigh_r": "pelvis", "calf_l": "thigh_l", "calf_r": "thigh_r",
-       "foot_l": "calf_l", "foot_r": "calf_r", "ball_l": "foot_l", "ball_r": "foot_r"}
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.realism.rig_data import rotation
+
+PAR = {
+    "spine_01": "pelvis",
+    "spine_02": "spine_01",
+    "spine_03": "spine_02",
+    "neck_01": "spine_03",
+    "head": "neck_01",
+    "clavicle_l": "spine_03",
+    "clavicle_r": "spine_03",
+    "upperarm_l": "clavicle_l",
+    "upperarm_r": "clavicle_r",
+    "lowerarm_l": "upperarm_l",
+    "lowerarm_r": "upperarm_r",
+    "hand_l": "lowerarm_l",
+    "hand_r": "lowerarm_r",
+    "thigh_l": "pelvis",
+    "thigh_r": "pelvis",
+    "calf_l": "thigh_l",
+    "calf_r": "thigh_r",
+    "foot_l": "calf_l",
+    "foot_r": "calf_r",
+    "ball_l": "foot_l",
+    "ball_r": "foot_r",
+}
 EXTRA = {"upperarm_l@": "spine_03", "upperarm_r@": "spine_03", "neck_01@": "spine_02"}  # skip-a-bone rows
 PAR.update(EXTRA)
-rows = {c: [] for c in PAR}
-for pid in d["pids"]:
-    names = list(d[f"p{pid}_names"]); ix = {n: i for i, n in enumerate(names)}
-    Mr = d[f"p{pid}_rest"]
-    for f in d["frames"]:
-        Mp = d[f"p{pid}_f{f}"]
-        for c, p in PAR.items():
-            cb = c.rstrip("@")
-            P, C, Pr, Cr = Mp[ix[p]], Mp[ix[cb]], Mr[ix[p]], Mr[ix[cb]]
-            pred = (P @ np.linalg.inv(Pr) @ np.r_[Cr[:3, 3], 1])[:3]
-            gap = C[:3, 3] - pred
-            RP = P[:3, :3] / np.linalg.norm(P[:3, :3], axis=0); RC = C[:3, :3] / np.linalg.norm(C[:3, :3], axis=0)
-            g_loc = RP.T @ gap
-            # child rotation relative to parent, both relative to rest, expressed in the child's rest frame
-            D = Cr[:3, :3].T @ Pr[:3, :3] @ RP.T @ RC
-            y = np.array([0, 1.0, 0]); dy = D @ y
-            ax = np.cross(y, dy); s = np.linalg.norm(ax)
-            sw = Rotation.from_rotvec(ax / s * np.arctan2(s, dy @ y)).as_matrix() if s > 1e-8 else np.eye(3)
-            tw = Rotation.from_matrix(sw.T @ D).as_rotvec()[1]
-            bend = np.degrees(np.arctan2(s, dy @ y))
-            rows[c].append((pid, f, *g_loc * 100, np.linalg.norm(gap) * 100, np.linalg.norm(C[:3, 1]), np.degrees(tw), bend))
-print(f"{'joint':24s} {'gap cm mean / p95 / max':>24s}  {'mean gap xyz (cm)':>22s}  {'stretch min-max':>15s}  {'twist p5..p95 (deg)':>20s}  {'bend p95':>8s}")
-for c, r in rows.items():
-    r = np.array(r)
-    g = r[:, 5]
-    print(f"{PAR[c] + ' -> ' + c:24s} {g.mean():7.2f} / {np.percentile(g, 95):6.2f} / {g.max():6.2f}  "
-          f"{r[:, 2].mean():+6.2f} {r[:, 3].mean():+6.2f} {r[:, 4].mean():+6.2f}  {r[:, 6].min():6.3f}-{r[:, 6].max():5.3f}  "
-          f"{np.percentile(r[:, 7], 5):+8.1f} .. {np.percentile(r[:, 7], 95):+6.1f}  {np.percentile(r[:, 8], 95):7.1f}")
-np.save(sys.argv[1].replace(".npz", "_audit.npy"), {c: np.array(r) for c, r in rows.items()}, allow_pickle=True)
+
+
+def measure(parent, child, parent_rest, child_rest):
+    """Decompose the child's swing and twist relative to its anatomical parent."""
+    predicted = (parent @ np.linalg.inv(parent_rest) @ child_rest)[:3, 3]
+    gap = (child[:3, 3] - predicted) * 100
+    rp, rc = rotation(parent[:3, :3]), rotation(child[:3, :3])
+    delta = child_rest[:3, :3].T @ parent_rest[:3, :3] @ rp.T @ rc
+    # Twist about local Y is twice atan2(q_y, q_w). At a 180 degree
+    # swing the twist axis is undefined.
+    bend = np.degrees(np.arccos(np.clip(delta[1, 1], -1, 1)))
+    twist = np.degrees(np.arctan2(delta[0, 2] - delta[2, 0], delta[0, 0] + delta[2, 2])) if bend < 179.999 else np.nan
+    return (*rp.T @ gap, np.linalg.norm(gap), np.linalg.norm(child[:3, 1]), twist, bend)
+
+
+def audit(path):
+    rows = {c: [] for c in PAR}
+    with np.load(path) as data:
+        for pid in data["pids"]:
+            idx = {n: i for i, n in enumerate(data[f"p{pid}_names"])}
+            rest = data[f"p{pid}_rest"]
+            for frame in data["frames"]:
+                pose = data[f"p{pid}_f{frame}"]
+                for child, parent in PAR.items():
+                    p, c = idx[parent], idx[child.rstrip("@")]
+                    rows[child].append((pid, frame, *measure(pose[p], pose[c], rest[p], rest[c])))
+    return {name: np.array(values) for name, values in rows.items()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bones", type=Path)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    rows = audit(args.bones)
+    output = args.out or args.bones.with_name(args.bones.stem + "_audit.npy")
+    if output.suffix not in (".npy", ".npz") or output.resolve() == args.bones.resolve():
+        parser.error("Choose a separate .npy or .npz result")
+    if output.suffix == ".npz":
+        np.savez_compressed(output, **rows)
+    else:
+        np.save(output, rows)
+    print("joint | gap cm mean / p95 / max | mean gap xyz (cm) | stretch min-max | twist p5..p95 (deg) | bend p95")
+    for c, r in rows.items():
+        g = r[:, 5]
+        twist = r[:, 7][np.isfinite(r[:, 7])]
+        low, high = np.percentile(twist, [5, 95]) if len(twist) else (np.nan, np.nan)
+        print(
+            f"{PAR[c] + ' -> ' + c:24s} {g.mean():7.2f} / {np.percentile(g, 95):6.2f} / {g.max():6.2f}  "
+            f"{r[:, 2].mean():+6.2f} {r[:, 3].mean():+6.2f} {r[:, 4].mean():+6.2f}  {r[:, 6].min():6.3f}-{r[:, 6].max():5.3f}  "
+            f"{low:+8.1f} .. {high:+6.1f}  {np.percentile(r[:, 8], 95):7.1f}"
+        )
+
+
+if __name__ == "__main__":
+    main()

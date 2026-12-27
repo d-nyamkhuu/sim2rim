@@ -1,126 +1,246 @@
-# Realism toolkit
+# Motion review
 
-Internal development and verification scripts for auditing motion realism across all moves. All sim-level tools
-(`scorecard.py`, `finish_probe.py`, `arm_probe.py`, `loco_probe.py`, `pop_probe.py`) run on CPU without Blender
-or external data. Scripts that compare against Studio33 reference clips (`adopt_*`, `arms3d.py`, `hands3d_*`,
-`movefigs.py`, `rom_check.py build`, `biped_to_joints.py`, `s33_dump_bones.py`) require a locally provided
-Studio33 `.unitypackage` outside git (`out/` and `*.unitypackage` are gitignored).
+Use the production dependencies and run these commands at the checkout root. All reports are derived from the recorded poses. The thresholds are review aids and do not establish real-world motion accuracy.
+
+## Batch action scorecard
+
+```sh
+python tools/realism/scorecard.py --workers 4 --out out/base
+python tools/realism/scorecard.py --compare out/base.json --only layup,euro_step --out out/new
+python tools/realism/scorecard.py --starts halfcourt euro_step --seeds 2 --dur 4 --workers 1 --out out/quick
+```
+
+The default batch samples openings and targeted events at 30 fps. The same gate definitions drive the [offline replay inspector](../../docs/FIXED_REPLAY.md), which examines 120 Hz samples. Short runs can miss requested events. Inspect the JSON fields `unmatched` and `errors`. The Markdown table bolds gate failures and shows changes from the previous report. Filtering with `--only` retains all actions in JSON. With explicit starts each opening runs once per seed, starting at zero.
+
+## Optional range of motion
+
+Build an envelope from local NPZ files containing one canonical `joints` array per file, shaped (frames, 29, 3). Use a separate output folder. To keep variants in the same held-out fold supply `--groups groups.csv` with columns `clip,variant_group`, using file stems as clip IDs. The reference requires two populated folds and variation across limbs. A synthetic library is useful to test the workflow. Its coverage describes that library only.
+
+```sh
+python tools/realism/rom_check.py build out/tracks --out out/reference.npz
+python tools/realism/rom_check.py clip out/game --pids 0,2 --frames 10-30 --reference out/reference.npz
+python tools/realism/rom_check.py sims --reference out/reference.npz --workers 4 --json out/flags.json
+python tools/realism/scorecard.py --reference out/reference.npz --out out/scored
+```
+
+Without an explicit path, the tools look for `out/_dev/rom/ref_s33.npz`. The scorecard skips both ROM gates when this file is absent. No reference data ships with the tools. The pose check uses the 99.9th percentile of held-out nearest-neighbor distances. Angle checks use directions with at least 150 reference samples. Joint flags start at more than 5 degrees beyond the reference range. The scorecard reports the most extreme runs with player and frame indices. A prepared clip can also include a local `bodies.npz` archive for forearm twist checks.
+
+For tracking a single player or defender in source footage see [Frame review](../../docs/FOOTAGE.md).
+
+## Replay probes
+
+```sh
+python -m tools.realism.off_ball --seeds 1 2 --duration 6 --outcome make_layup
+python -m tools.motion_catalog --out out/motion_v3
+python -m tools.realism.review_layup --model assets/humans/MODEL.npz --out out/layup-review
+```
+
+The off-ball probe compares a requested halfcourt outcome with live decisions at the same seed. It measures the four teammates during controlled ticks before the opening possession ends. Moving means at least 1 m/s. Open means the nearest defender is at least 2 m away.
+
+The layup probe needs a baked human model and Blender with the production dependencies. Set `SIM2RIM_BLENDER` to the executable or use a Python environment with `bpy`. The probe builds the original and refined tracks, checks ball samples, event timing and participants, runs the pose audit for both shooter tracks and embeds their findings in `index.html`. Joint-derived shot metrics can change with refinement.
+
+## Sample rendered geometry
+
+Use a prepared production clip or camera view with its scene, ground truth, shared world and referenced body assets available. These commands build the animated rigs through the production renderer in background Blender. No image pass or GPU is required. In a Python environment with `bpy`, run each script directly with the same arguments after `--`.
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/export_bodies.py -- out/game out/game/bodies.npz 0 1 2 --pids 0 2
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/export_bones.py -- out/game out/game/bones.npz 0 1 2 --pids 0 2
+python tests/check_rig_exports.py out/game
+```
+
+Use new output paths and increasing zero-based frame numbers. Omit `--pids` for everyone. The tools pose the entire clip before sampling the selected frames. Limit the sample for long clips because the body exporter keeps evaluated geometry in memory. The paired smoke test uses `SIM2RIM_BLENDER` or `blender` and checks two frames of players 0 and 2.
+
+`bodies.npz` includes rest vertices, trunk weights, dominant bones, world-space vertices, normals and bone endpoints, plus armature-space bone matrices. It covers the body mesh, excluding separate clothing, hair and shoe objects. The ROM clip command reads this file beside `gt.npz` for forearm twist checks. `bones.npz` includes bone names, parents, lengths, rest transforms and sampled armature-space transforms with scale.
+
+### Joint alignment and pitch
+
+```sh
+python tools/realism/bone_audit.py out/game/bones.npz --out out/joints.npz
+python tools/realism/pelvis_tilt.py . out/game out/game/bodies.npz
+```
+
+The bone audit compares the observed child head with the point carried by its anatomical parent. Rows ending in `@` skip one segment. Each result array contains player, frame, local gap x/y/z and total gap in cm, stretch ratio, twist and bend in degrees. Use `--out` with a new NPZ path for named numeric arrays. The original default `bones_audit.npy` stores a Python dictionary for compatibility.
+
+The pitch report fits the rest mesh to each sampled body region. Positive pitch tips forward. A region with fewer than 20 sufficiently weighted vertices returns NaN.
+
+### Surface contact
+
+```sh
+python tools/realism/ball_mesh_check.py out/game out/game/bodies.npz --min-cm 0.5
+python tools/realism/mesh_collisions.py out/game out/game/bodies.npz --min-cm 1 --json out/contacts.json
+```
+
+The ball check groups arm vertices by dominant bone and uses the court's rendered ball radius in metres. Override it with `--radius` to inspect a different size. In Python, `tools.realism.ball_mesh_check.hand_steps(path, pid, "r")` returns ending frame numbers and hand rotation changes in degrees relative to the forearm. Changes span consecutive exported samples, which may be more than one video frame apart.
+
+The broader collision check tests sampled vertices against the ball and the convex hulls of trunk, head, upper arm, forearm, thigh and calf regions. It skips adjacent parts of the same body and hulls with fewer than 21 vertices or insufficient volume. It subtracts 4 mm from hull depths to allow for surface approximation. Confirm flags visually. Add `--frames-only` for a list of affected sample numbers. Each JSON row contains frame, player ID, source bone, target bone or ball, target player ID (-1 for ball) and depth in metres. Use a new JSON path. The ROM command reports twist only at exported samples and breaks flagged runs across unsampled intervals.
+
+## Finishing moves
+
+```sh
+python tools/realism/finish_probe.py --seeds 2 --json out/finishes.json
+python tools/realism/finish_probe.py --kinds layup,euro_step --seeds 2 --gate out/finishes.json
+```
+
+Each requested seed runs a 30 fps shot search with up to three attempts.
+The report gives median distances from the shooter to the hoop at gather,
+takeoff and release in metres, median time to takeoff in seconds, foot
+plants and the median of each approach's 90th percentile foot speed in m/s.
+It counts made shots, travel violations across each clip and approach frames
+with both ankles above 16 cm. Flight tilt is the largest angle from vertical
+between the ankle midpoint and the top of the head.
+
+Compare equal sample counts. A drop of more than one make, a release shift
+over 30 cm, skate above 1 m/s, more than two high frames or tilt above
+both 18 degrees and the baseline plus 3 degrees fails the comparison.
+Missing shots, incomplete flights and failed comparisons return a nonzero
+exit status. Use `--workers` to run multiple simulations in parallel.
+The skate and high-frame limits are absolute. Even identical runs can fail
+those limits. Skate uses the slower toe or heel of each foot with contact
+labels at both samples, taking the faster planted foot in double support.
+The JSON reports the number of planted intervals. Shots without any
+planted interval have a null speed and are excluded from the median.
+The gate fails if all shots for a move lack measured speeds. Use `--legacy-skate` to reproduce the previous estimate
+from foot height, which can count an unplanted foot during short approaches.
+
+## Elbows and palm placement
+
+```sh
+python -I tools/realism/arm_probe.py . out/arms.npz shot_start:layup:0 euro_step:2
+```
+
+Pass the repository root, an NPZ output path and one or more
+`event:seed` requests. Use `none:0` to review an unconstrained halfcourt run.
+Each job runs once for seven seconds at 30 fps. The console shows the first
+25 elbow turns over 30 degrees per job using the scorecard's cut, movement
+and elbow flexion checks. Each `arm_ACTION` row gives elbow flexion, signed
+swivel from down toward the outside and a raised-arm indicator. Swivel is
+undefined for nearly straight elbows and vertical shoulder-to-wrist axes.
+Each `palm_ACTION` row describes a holder's palm within 30 cm of the ball
+centre. Columns give latitude, azimuth from behind the ball toward the
+outside, signed surface gap in cm and a right-hand indicator. Angles are
+in degrees.
+
+## Sudden joint movement
+
+```sh
+python tools/realism/pop_probe.py --seeds 2
+```
+
+Each seed runs a halfcourt and transition clip at 30 fps. Half as many
+seeds also run one-handed dunks and finger rolls. For each actor on
+each continuous frame interval, the probe counts the fastest joint if
+its pelvis-relative speed exceeds 14 m/s. Rows show gait, whether the
+actor took off or landed, body part and median horizontal actor speed.
 
 ## Posed player audit
 
-Run the 38 additional screens on a player from a recording with the exported body of your choice.
-From the repository root, set `BODY` to a human NPZ and `CLIP` to the recording's ground truth NPZ.
-Use a fresh output directory.
+Use a short production clip and a baked body. The audit reconstructs a
+rig for one player and checks 38 screens including hand contact, fitted
+uniform overlap, balance and planted feet. It uses standard garment fits
+and shell shoes. Review candidate intersections on the actual rendered
+geometry before treating a flag as a collision.
 
 ```sh
 blender -b --factory-startup --python-exit-code 1 -P tools/realism/audit_clip.py -- \
-  "$CLIP" "$BODY" --player 0 --output out/pose-review
+  out/game/gt.npz assets/humans/MODEL.npz --player 0 --output out/audit --cache out/pose-cache
+python -m tools.realism.audit_report out/audit
 ```
 
-The default court is NBA. Use `--court fiba` for FIBA geometry. For a single isolated action
-with placeholder coordinates when the player releases the ball, add `--isolated`.
-The audit reconstructs the player's rig, runs the arm and hand solver, poses a standard uniform and
-seats the shoes. It leaves simulation inputs and animations unchanged.
+Use a new output directory. Check `results/extended_summary.csv` for limits
+and eligible samples and `results/extended_frames.csv` for affected frames.
+Intervals use the ending frame, indexed from zero. The optional cache
+reuses posed geometry and recomputes neighbour contact. Use a native
+`replay.npz` to audit at tick resolution. For prepared production samples
+keep `scene.json` beside `gt.npz`. The report command regenerates the tables
+from the saved measurements. Add `--cuda` with PyTorch to compare counts.
 
-For repeated reviews, add `--cache out/pose-cache` and give each report its own
-`--output` directory. A cache hit reuses the player's measurements and seated
-body geometry. The audit always recomputes contact against the current neighbours
-in recordings. Changing the measured pose, ball, timing, body file, court or solver
-invalidates the entry. Omit `--cache` to force a fresh solve. The cache is disposable.
+With the production dependencies and `bpy` installed, run the audit from
+Python or check fresh and cached results together.
 
-For a large update, check a small set of varied bodies and known difficult clips
-first. Review the worst estimated contacts on the rendered meshes separately from
-the original motion checks. After these pass, reuse unchanged tracks and verify a
-sample against fresh solves before combining the full report. A change to just the
-report thresholds needs only the saved raw measurements.
+```sh
+python tools/realism/audit_clip.py out/game/gt.npz assets/humans/MODEL.npz --player 0 --output out/audit2
+python tests/check_posed_audit.py out/game assets/humans/MODEL.npz
+```
 
-* Start with `results/extended_summary.csv` for rule descriptions, limits, units and worst examples.
-  `extended_frames.csv` identifies affected frames and sides. Indices are zero-based. An interval
-  belongs to its ending frame. A strict exceedance triggers a flag. Ineligible samples are NaN.
-* The ten groups cover elbow and wrist mechanics, fingers, palms away from contact, body collisions,
-  transitions, shoulders, balance, planted feet and between-frame contact. Group totals count a
-  player frame once, including when both hands or several rules flag it.
-* The uniform check tests hand polygons against fitted shells without cosmetic cloth folds.
-  Body contact uses sphere chains and recorded neighbour skeletons. Balance uses a mass estimate
-  during quiet stance. Sweeps approximate relative motion between samples, using seven subdivisions
-  for hand versus rim. Confirm candidates on evaluated meshes and interpolated poses in Blender.
-* To regenerate reports from the saved measurements run
-  `python -m tools.realism.audit_report out/pose-review`. Add `--cuda` with PyTorch installed
-  to compare GPU and CPU counts per body, track and rule. See `audit_report.py` for the archive format.
+## Group local reference tracks
 
-## The loop
+Use a directory of canonical 29-joint NPZ tracks sampled at one cadence.
+Grouping helps keep copies and mirror variants together when building
+the held-out ROM reference.
 
-1. **Score every move**: `python tools/realism/scorecard.py [--compare old.json]` (~95 s, 124 sims, ~50 actions).
-   Writes `out/_dev/realism/scorecard.{md,json}`, with failed gates in bold. Gates: elbow flips, elbow flare (raised /
-   chest height), hand-vs-forearm bend, trunk lean back, head bend, flight tilt, planted-foot skate, floor penetration,
-   joint pops, bone stretch, knee hyperextension, palm on ball (grip-aware), palm gap, and collisions (>2 cm overlap):
-   arm in its own trunk, ball in a player's trunk / legs, upper arm / forearm / wrist in the ball, arm or leg in
-   another player's trunk / head. Body shapes are fitted to the rendered (MPFB) meshes with `export_bodies.py`:
-   `TORSO_PROFILE`, `THIGH_PROFILE`, `CALF_PROFILE`, `HEAD_R` in `sim2rim/sim/action_capture.py`. The passes that fix
-   them run in `runner.simulate` after the elbow pass: `steer_dribble` (dribbled ball around the dribbler's legs,
-   horizontal offset linear between the bounce tops and floor bounces so flights stay ballistic), `clear_torso` (held
-   ball, hands, elbow turn, whole-arm swing out of the own trunk), `clear_contacts` (hands / arms out of other
-   players, own head and thighs, the ball; knee turn for legs), then a torso-aware `steady_elbows`. In the render,
-   `rig_pose._clear_ball` turns each hand (with its final finger pose) out of the ball, its own thighs and trunk.
-2. **Find the layer**: compute the same metric on Studio33 (`arms3d.py`, `hands3d_*`), on the sim (`gt.npz`) and on the
-   render rig (`export_bones.py` / `export_bodies.py` in Blender, then `bone_audit.py`, `pelvis_tilt.py`). The layer
-   where the numbers part is the one to fix.
-3. **Finish kinematics probe**: `finish_probe.py [--kinds ...] [--gate baseline.json]` measures gather/takeoff/release
-   distances, makes, planted-foot skate, both-feet-high frames, and flight tilt across all finishing moves.
-4. **Look at it**: `qa_prepare.py` (QA_START, QA_NOPASS, QA_DUR), then `euro_camera.py` (matched camera), then
-   `qa_render.sh` (staggered Blender renders using `$SIM2RIM_BLENDER` or `blender`), then `euro_video.py` (side by side, `CROP=upper` for arms).
-   Player looks have their own random stream, so before/after clips of the same seed match.
+```sh
+python -I tools/realism/clip_similarity.py . out/tracks out/similarity.json
+python -I tools/realism/group_clips.py out/similarity.json out/groups.csv
+python tools/realism/rom_check.py build out/tracks --groups out/groups.csv --out out/grouped.npz
+```
 
-## 2D comparison figures (any move)
+Similarity compares 15 landmarks after removing horizontal translation,
+heading and floor height. It counts matches within two frames of a common
+time offset. The JSON records coverage at 1.5 cm and 5 cm RMS distance
+per landmark, with and without mirroring. The CSV uses the broadest
+grouping, connecting tracks that share at least half the shorter clip.
+Repeated poses, especially near-stationary tracks, can cause false matches.
+Inspect the groups before relying on the split.
 
-`movefigs.py` draws the three figure types for Studio33 vs one or more sim runs (e.g. current vs new code), all
-time-aligned at the gather, the Studio33 clip played at the template's retime, each body in its own drive frame,
-left-handed finishes mirrored so "right" = finishing arm:
+## Inspect foot contacts in a local track
 
-    python tools/realism/movefigs.py capture --kind layup --seeds 4,5 --templates 0 --out out/_dev/movefigs/layup/cur
-    python tools/realism/movefigs.py figs --move layup --s33 1557_LayupCA --sim "Current=out/_dev/movefigs/layup/cur_s4.npz" \
-        --sim "New=out/_dev/movefigs/layup/new_s4.npz" --out out/_dev/movefigs/layup --legs --at 0.15,0.45
+```sh
+python -I tools/realism/footsteps.py . out/tracks/*.npz
+```
 
-Writes `<tag>_arms.png` (joint-angle time series, `--legs` adds knee / trunk / pelvis / tilt / hip tilt),
-`<tag>_snap3d.png` (3D skeleton + hands + ball snapshots, `--snap`) and `<tag>_skel_<t>.png` (side + rim view,
-`--at`; `--frames` writes a frame sequence). Joint mode (default) needs no Blender and is within a few degrees of the
-render rig for elbows; for wrist side bend and fingers add bone dumps (`--s33-bones`, `Label=<clip>@<export_bones.npz>`),
-which reproduce the euro pilot's `arms3d.py` / `hands3d_prep.py` numbers exactly. The elbow panel is the scorecard's
-flare (out-angle); `--swivel` shows the pilot's swivel, which is undefined for a vertical arm.
+Include `fps` alongside each `joints` array. The report estimates contacts
+when the lower of heel and toe stays within 3.5 cm of the clip floor and
+the foot midpoint moves below 0.9 m/s for at least two samples. Times
+are inclusive seconds. Distances in metres use the initial pelvis as
+origin and the initial hip line as the left axis.
 
-## Other scripts
+## Inspect local FBX files
 
-- Euro step pilot: `euro_probe.py`, `euro_topdown.py`, `euro_skeletons.py`, `toe_drift.py`, `euro_feet_diag.py`.
-- Probes: `arm_probe.py` (palm on ball, elbow swivel per action), `loco_probe.py`.
-- Clip library: `group_clips.py`, `clip_similarity.py`, `footsteps.py`, `fit_action_keys.py`, `inject_clip.py`.
-- Blender: `export_bones.py`, `export_bodies.py` (posed meshes, dominant bones, bone positions / rotations, normals),
-  `s33_dump_bones.py`, `probe_fbx.py`, `biped_to_joints.py`.
-- Render-level collisions (from an `export_bodies.py` dump): `mesh_collisions.py` (every body part vs the convex hull
-  of every other part, own and other players', and the ball), `ball_mesh_check.py` (ball depth per arm part;
-  `hand_steps` = per-frame hand rotation vs the forearm, to catch a fix that trades overlap for flicker).
-- Studio33 vs sim, every action with clips: `adopt_survey.py` (wrists in the body frame, trunk twist / lean over the
-  action phase, medoid clip vs the mean of the scorecard jobs' instances; ranks the gaps) and `adopt_plot.py` (one
-  action, Studio33 vs one or more survey runs). Timing differences inflate the shot-family numbers: read the plots.
-- Impossible / injury-prone poses: `rom_check.py`. `build` makes an envelope from the Studio33 clips (output in
-  `out/_dev/rom`, gitignored). It holds the arm, leg, trunk and neck poses plus joint limits that depend on where the
-  limb points: upper-arm rotation and elbow bend for each upper-arm direction, hip rotation and knee for each thigh
-  direction, spine twist for each bend, neck turn for each tilt. `clip <dir> --pids --frames` lists flagged runs in
-  one rendered clip. `sims` runs the scorecard jobs and prints the share of each action's frames flagged per joint,
-  plus the worst cases. A "joint" flag is an angle more than 5 deg outside the reference range for that limb
-  direction. Limits built from half the clips flag 0.1-0.3 % of the other half's frames per check. A "pose" flag is a whole
-  limb pose farther from every reference pose than 99.9 % of held-out reference frames are. Studio33 keeps the head
-  nearly forward, so the neck is never flagged inside a clinical box (turn 70, nod 45, tilt 30 deg). A flag means real
-  motion never does it, not that it is anatomically impossible.
-- Forearm twist exists only in the rendered rig. When a clip directory has an `export_bodies.py` dump
-  (`bodies.npz`), `rom_check.py clip` also flags a forearm turned more than 90 deg from thumb-up. That is measured
-  as the knuckle line against the elbow's hinge plane, and real forearms turn about 80-85 deg each way. This limit
-  is clinical, not taken from Studio33, and the scorecard cannot run it because the rig solve needs Blender.
-- It runs automatically in two places once the envelope is built:
-  - The scorecard's `rom_joint` and `rom_pose` gates. Held-out real frames trip any check 1.7 % and 0.55 % of
-    the time, and the caps are about twice that (3.5 %, 1 %). The scorecard also prints a "Worst range-of-motion flags" table: action, job,
-    player and frames to look at.
-  - `qa_prepare.py`, which writes `rom_flags.json` next to each prepared clip and prints the shooter's flags.
+Open each directory in a separate background Blender process. These tools
+reset the scene before loading each file. They never modify the input files.
 
-  Without the envelope both skip with a note.
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/probe_fbx.py -- out/fbx
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/loco_probe.py -- out/fbx
+```
 
-The euro-pilot scripts take their paths as arguments; some print tables tuned to the euro step.
+The first command reports objects, geometry, rig names, animation channels
+and the first armature's active root motion between `PROBE_JSON_BEGIN` and
+`PROBE_JSON_END`. The second prints `LOCO_JSON` for animated `Bip001`
+armatures with pelvis, head and bilateral thigh, calf, foot, forearm and
+hand bones. Distances use Blender units. Speed uses net displacement,
+while path includes all horizontal travel. Loop error measures the mean
+endpoint distance of nine landmarks after removing pelvis translation
+and heading change. Inspect each file's `ok` value for import and rig errors.
+With `bpy` installed, `python tests/check_fbx_review.py` creates a temporary
+synthetic rig and checks both workflows.
+
+## Prepare and render a shot comparison
+
+```sh
+QA_START=euro_step QA_DUR=3.6 python tools/realism/qa_prepare.py . out/move 1 broadcast_main,baseline_low 640 360
+bash tools/realism/qa_render.sh . out/logs 1 12 out/move/views/broadcast_main out/move/views/baseline_low
+```
+
+Use a fresh directory for each configuration. Preparation uses the preview
+preset with MPFB at 30 fps. It reports projected shooter height and the
+number of frames containing the entire skeleton from 12 frames before the
+first observed shot gather through 47 frames after. A directed
+`shot_start` request uses the selected gather instead. A single camera writes
+directly to the given directory. An explicit `--reference` ROM envelope or
+the default envelope adds `rom_flags.json` in each view.
+
+The default opening is `euro_step`. For directed selection use, for example,
+`QA_START= QA_EVENT=shot_start:hook_shot QA_OUTCOMES=make_hook`. The old
+`QA_NOPASS=1` switch disabled two internal elbow and wrist passes absent
+from this solver. The tool rejects that switch. Compare saved baseline
+and refined tracks with the replay viewer.
+
+The Bash helper accepts a repository root, log directory, inclusive
+one-based frame range and prepared clip or view directories. Relative
+paths start at the calling directory. It starts
+each Blender process after the previous view saves its first frame or
+exits, uses `SIM2RIM_BLENDER` when set and reports failed renders via its
+exit status. It writes raw RGB frames into each view. Use a separate
+preparation for review so those frames stay separate from training data.

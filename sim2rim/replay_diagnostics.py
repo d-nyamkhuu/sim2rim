@@ -5,7 +5,6 @@ import hashlib
 import json
 import math
 from dataclasses import asdict
-from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +19,10 @@ def _events(replay):
 
 def audit_inputs(replay):
     """Build audit_clip's native input and bind reports to the exact audited tracks."""
-    record = {k: np.stack([f[k] for f in replay.frames]) for k in ("ball_pos", "ball_holder", "joints", "action", "cut")}
+    record = {
+        k: np.stack([f[k] for f in replay.frames])
+        for k in ("ball_pos", "ball_holder", "joints", "action", "cut")
+    }
     record.update(
         height=np.array([p["height"] for p in replay.people]),
         events=json.dumps(_events(replay), default=_json_value, sort_keys=True),
@@ -39,15 +41,23 @@ def pose_findings(replay, directory):
     root = Path(directory)
     tracks = json.loads((root / "cases.json").read_text(encoding="utf-8"))
     _, identity = audit_inputs(replay)
-    if not tracks or any(t.get("replay_id") != identity or t["frames"] != len(replay.frames) for t in tracks):
-        raise ValueError("Pose audit does not match this replay. Run audit_clip.py on the same replay.npz")
+    if not tracks or any(
+        t.get("replay_id") != identity or t["frames"] != len(replay.frames) for t in tracks
+    ):
+        raise ValueError(
+            "Pose audit does not match this replay. Run audit_clip.py on the same replay.npz"
+        )
     issues = []
     with (root / "results" / "extended_summary.csv").open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             if not int(row["flagged"]):
                 continue
             tick, player, peak = int(row["frame"]), int(row["player"]), float(row["peak"])
-            if not (0 <= tick < len(replay.frames) and 0 <= player < len(replay.people) and math.isfinite(peak)):
+            if not (
+                0 <= tick < len(replay.frames)
+                and 0 <= player < len(replay.people)
+                and math.isfinite(peak)
+            ):
                 raise ValueError("Invalid pose audit finding")
             if row["action"] != replay.frames[tick]["action"][player]:
                 raise ValueError("Pose audit action does not match this replay")
@@ -97,13 +107,10 @@ def scorecard_findings(replay):
     acts = np.stack([f["action"] for f in replay.frames])
     heights = [p["height"] for p in replay.people]
     peaks = {}
-    body, arms, palm = sc.frame_metrics(replay.frames, TICK_HZ, heights, _events(replay), replay.court.ball_radius, peaks=peaks)
+    body, arms, palm = sc.frame_metrics(
+        replay.frames, TICK_HZ, heights, _events(replay), replay.court.ball_radius, peaks=peaks
+    )
     row = {"ok": True, "acts": acts, "body": body, "arms": arms, "palm": palm}
-    # The optional reference envelope is local to source checkouts and never distributed.
-    if (Path(__file__).resolve().parents[1] / "out/_dev/rom/ref_s33.npz").is_file() and find_spec("tools"):
-        from tools.realism.scorecard import rom_metrics
-
-        row["rom"], row["rom_runs"] = rom_metrics(replay.frames, acts)
     issues = []
     for action, stats in sc.aggregate([row]).items():
         for gate, statistic in sc.check(action, stats).items():

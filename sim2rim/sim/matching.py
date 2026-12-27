@@ -16,8 +16,11 @@ import numpy as np
 
 from ..core.geom import unit
 from ..core.skeleton import JOINTS, J, arm_ik, two_bone_ik
+from .constraints import wrist_direction
 from .diagnostics import planted_speed
-from .motion import DUNKS, LAYUPS
+
+DUNKS = ("dunk", "dunk_onehand")
+LAYUPS = ("layup", "finger_roll", "reverse_layup", "euro_step")
 
 GAITS = ("stand", "walk", "jog", "run", "sprint", "backpedal", "shuffle")
 FINISHES = (*DUNKS, *LAYUPS, "floater", "hook_shot", "jump_shot", "set_shot", "free_throw")
@@ -59,6 +62,8 @@ def _manifest(path):
     data = json.loads(raw)
     if (data.get("version"), data.get("source"), data.get("fps"), data.get("units")) != (3, "synthetic", 120, "m"):
         raise ValueError("Expected a synthetic motion v3 catalog in metres at 120 Hz")
+    if not data["clips"] or not 0 < data["height_m"] < np.inf:
+        raise ValueError("Expected clips and positive performer height")
     for entry in data["clips"]:
         name = entry["file"]
         if Path(name).name != name or not name.endswith(".npz"):
@@ -102,7 +107,11 @@ def _index(path, digest):
                 or not np.isfinite(clip.joints).all()
                 or clip.feet.shape != (n, 2)
                 or clip.hands.shape != (n, 2)
-                or any(not 0 <= t < n for t in clip.events.values())
+                or clip.feet.dtype.kind != "b"
+                or clip.hands.dtype.kind != "b"
+                or n < 2
+                or any(type(t) is not int or not 0 <= t < n for t in clip.events.values())
+                or ("takeoff" in clip.events and "landing" not in clip.events)
                 or (clip.ball is not None and (clip.ball.shape != (n, 3) or not np.isfinite(clip.ball).all()))
                 or (clip.hands.any() and clip.ball is None)
             ):
@@ -141,6 +150,7 @@ class Track:
     feet: np.ndarray
     air: np.ndarray
     held: np.ndarray
+    contacts: np.ndarray
     ball: np.ndarray
     scale: float
     radius: float
@@ -154,8 +164,7 @@ class Track:
         travel = clip.root[source[..., 1:], :2] - clip.root[source[..., :1], :2]
         error = np.linalg.norm(path - self.scale * travel, axis=-1).mean(-1)
         plants = np.mean(clip.feet[source] != self.feet[ticks], axis=(-2, -1))
-        hands = _hand_distance(self.joints[ticks], self.ball[ticks]) < self.radius + 0.035
-        contact = np.mean(clip.hands[source] != (hands & self.held[ticks, None]), axis=(-2, -1))
+        contact = np.mean(clip.hands[source] != self.contacts[ticks], axis=(-2, -1))
         return error + 0.65 * plants + 0.5 * contact
 
 
@@ -186,14 +195,25 @@ def _last_plant(feet, takeoff):
     return first
 
 
+def _jump(track, start, release, end):
+    """Ignore short airborne strides before the actual jump."""
+    air = np.flatnonzero(track.air[start : end + 1]) + start
+    runs = np.split(air, np.flatnonzero(np.diff(air) > 1) + 1)
+    if release is not None:
+        return next((r for r in runs if release in r), np.empty(0, int))
+    return max(runs, key=len)
+
+
 def _finish(track, candidates, start, release, end, left_handed):
     """Construct strictly increasing source and destination knots per candidate."""
     best = None
-    air = np.flatnonzero(track.air[start : end + 1]) + start
+    air = _jump(track, start, release, end)
     hand = int(not left_handed)
     if release is not None:
-        d = _hand_distance(track.joints[release - 1], track.ball[release - 1])
-        if abs(d[0] - d[1]) > 0.06:
+        d = _hand_distance(track.joints[release], track.ball[release])
+        if track.contacts[release].sum() == 1:
+            hand = int(track.contacts[release].argmax())
+        elif abs(d[0] - d[1]) > 0.06:
             hand = int(d.argmin())  # e.g. a reverse finish across the body
     for clip in candidates:
         ev = clip.events
@@ -208,12 +228,17 @@ def _finish(track, candidates, start, release, end, left_handed):
             if src > 0 and start < plant < takeoff:
                 knots["plant"] = plant, src
             if air[-1] < end:
-                knots["landing"] = int(air[-1]) + 1, ev["landing"]
+                landing = int(air[-1]) + 1
+                # Both feet can briefly leave the floor during a running
+                # contest. Keep the native reach if fitting a catalog leap
+                # into that stride would more than double its playback rate.
+                if clip.action == "contest" and ev["landing"] - ev["takeoff"] > 2 * (landing - takeoff):
+                    continue
+                knots["landing"] = landing, ev["landing"]
         if release is not None:
             knots["release"] = release, ev["release"]
             if "guide_off" in ev:
-                d = _hand_distance(track.joints[start:release], track.ball[start:release])[:, 1 - hand]
-                support = np.flatnonzero((d < track.radius + 0.025) & track.held[start:release])
+                support = np.flatnonzero(track.contacts[start:release, 1 - hand])
                 if len(support):
                     guide = start + int(support[-1])
                     if guide > start and all((guide - t) * (ev["guide_off"] - s) > 0 for t, s in knots.values()):
@@ -253,9 +278,8 @@ def _warp(track, clip, ticks, times):
     # Transfer grip normals to the actual ball. Extend the correction briefly on
     # either side so a hand never jumps at the boundary of a contact interval.
     ball = _sample(clip.ball, times)
-    # The release event's frame already reports free flight. Align the last
-    # authored contact there, then let the hand peel away without moving the ball.
-    support = track.held[ticks] | (times == clip.events.get("release", -1))
+    # The release frame reports free flight while preserving the final touch.
+    support = track.contacts[ticks].any(axis=1)
     for side, (wrist, hand) in enumerate(zip(WRISTS, HANDS)):
         contacts = np.flatnonzero(clip.hands[np.rint(times).astype(int), side] & support)
         if not len(contacts):
@@ -343,7 +367,8 @@ def _retarget(base, posed, feet):
             j[el], j[wr] = arm_ik(j[sh], target[wr], upper[i], lower[i], target[el] - j[sh])
             if free[i]:
                 j[knee], j[ankle] = two_bone_ik(j[hip], target[ankle], thigh[i], shank[i], target[knee] - j[hip])
-        bone(wr, hand)
+        axis = wrist_direction(unit(result[:, wr] - result[:, el]), unit(posed[:, hand] - posed[:, wr]))
+        result[:, hand] = result[:, wr] + axis*length(wr, hand)[:, None]
         for part in (heel, toe):
             bone(ankle, part)
             # Keep the sole above the court when the actor has a lower hip
@@ -358,7 +383,7 @@ def _retarget(base, posed, feet):
     return result
 
 
-def _sequence(track, actions, labels, start, release, end, left_handed, fadeaway):
+def _sequence(track, actions, labels, start, release, end, left_handed, fadeaway, catch_ticks):
     """Blend gait into the authored catch or closeout, then into the finish."""
     name = labels[start]
     names = ("fadeaway",) if fadeaway else JUMPERS if name == "jump_shot" else (name,)
@@ -369,9 +394,9 @@ def _sequence(track, actions, labels, start, release, end, left_handed, fadeaway
     # When the cutter plants before the catch, align the first support pose
     # of the finish to that plant. The incoming clip still controls the hands.
     begin = start
-    air = np.flatnonzero(track.air[start : end + 1])
-    if release and len(air) and air[0]:
-        begin = min(start, max(transition, _last_plant(track.feet, start + int(air[0]) - 1)))
+    air = _jump(track, start, release, end)
+    if release and len(air) and air[0] > start:
+        begin = min(start, max(transition, _last_plant(track.feet, int(air[0]) - 1)))
     finish = _finish(track, candidates, begin, release, end, left_handed)
     if finish is None:
         return None
@@ -421,10 +446,13 @@ def _sequence(track, actions, labels, start, release, end, left_handed, fadeaway
                 pivot = clip.events.get("catch", clip.events.get("plant"))
                 if pivot is None:
                     continue
-                times = np.clip(pivot + t - start, 0, len(clip.root) - 1)
+                align = next((k for k in catch_ticks if transition <= k <= start), transition) if release else start
+                times = np.clip(pivot + t - align, 0, len(clip.root) - 1)
                 moves.append((float(track.cost(clip, t, times)), clip, times))
         if moves:
-            blend("transition", t, min(moves, key=lambda v: v[0]), _smooth((t - transition) / 15))
+            move = min(moves, key=lambda v: v[0])
+            key = "catch" if release else "plant"
+            blend("transition", t, move, _smooth((t - transition) / 15), {key: (align, move[1].events[key])})
     score, clip, times, knots = finish
     t = np.arange(begin, end + 1)
     blend("finish" if release else "contest", t, (score, clip, times), _smooth((t - begin) / 12), knots)
@@ -433,8 +461,61 @@ def _sequence(track, actions, labels, start, release, end, left_handed, fadeaway
     # Preserve exact endpoints, including frames at cuts and interruptions.
     result = base.copy()
     posed = base + envelope[:, None, None] * (poses - base)
+    # The simulation authored exact left/right contacts, including the free
+    # ball's launch tick. Hold the upper chain through those anchors and ease
+    # back into the catalog's follow-through, retaining its swing-leg motion.
+    contacts = track.contacts[ticks].any(axis=1)
+    # The exchange starts with the native reach, before contact is recorded.
+    # Preserve that trajectory and its hand-to-ball proximity labels while
+    # allowing the catalog to steer the legs through the catch.
+    for catch in catch_ticks:
+        if first <= catch <= end:
+            contacts |= (ticks >= catch - 18) & (ticks <= catch + 16)
+    if contacts.any():
+        nearest = np.flatnonzero(contacts)
+        distance = abs(ticks[:, None] - ticks[nearest]).min(axis=1)
+        upper = slice(0, J["l_hip"])
+        posed[:, upper] = base[:, upper] + _smooth(distance / 24)[:, None, None] * (posed[:, upper] - base[:, upper])
     result[1:-1] = _retarget(base[1:-1], posed[1:-1], track.feet[ticks[1:-1]])
+    result[contacts, :J["l_hip"]] = base[contacts, :J["l_hip"]]
     return ticks, result, chosen
+
+
+def _motion_labels(frames, p):
+    """Extend sparse launch and contest labels into recovery for matching only."""
+    labels = [f["action"][p] for f in frames]
+    for i, name in enumerate(labels.copy()):
+        if name not in (*FINISHES, "contest"):
+            continue
+        if i and labels[i - 1] != name and name in FINISHES:
+            # Bridge reports a catch on its event tick only. Extend it across
+            # a continuous two-handed gather, stopping at dribble or cut.
+            for j in range(i - 1, max(-1, i - 43), -1):
+                if frames[j + 1]["cut"] or not frames[j]["hand_contact"][p].any():
+                    break
+                if labels[j] == "catch":
+                    labels[j:i] = ["catch"] * (i - j)
+                    break
+                if labels[j] not in ("hold", "dribble"):
+                    break
+        if name == "contest" and (i == 0 or labels[i - 1] != name):
+            # Contest events mark the challenge. Include the preparation.
+            for j in range(i - 1, max(-1, i - 34), -1):
+                if frames[j + 1]["cut"] or labels[j] not in ("defense", "idle"):
+                    break
+                labels[j] = name
+        if i + 1 < len(frames) and labels[i + 1] == name:
+            continue
+        landing = None
+        for j in range(i + 1, min(len(frames), i + 100)):
+            if frames[j]["cut"] or labels[j] not in ("idle", "defense"):
+                break
+            if landing is None and not frames[j]["airborne"][p]:
+                landing = j
+            if landing is not None and j - landing > 16:
+                break
+            labels[j] = name
+    return labels
 
 
 def apply_matching(frames, events, people, catalog_path, fps=120, *, radius=0.1194):
@@ -456,12 +537,14 @@ def apply_matching(frames, events, people, catalog_path, fps=120, *, radius=0.11
         if not held:
             return 0.0
         poses = np.array([frames[i]["joints"][p] for i, p in held], float)
-        distance = _hand_distance(poses, ball[[t for t, _ in held]]).min(-1)
-        return float(abs(distance - radius).max())
+        active = np.array([frames[i]["hand_contact"][p] for i, p in held])
+        distance = np.linalg.norm(poses[:, HANDS] - ball[[t for t, _ in held], None], axis=-1)
+        return float(abs(distance[active] - radius).max(initial=0.))
 
     before = whole_play_error()
     for p, person in enumerate(people):
-        labels = [f["action"][p] for f in frames]
+        labels = _motion_labels(frames, p)
+        catch_ticks = [e["tick"] for e in events if e["type"] == "catch" and e["player"] == p]
         track = None
         start = 0
         while start < len(frames):
@@ -482,6 +565,7 @@ def apply_matching(frames, events, people, catalog_path, fps=120, *, radius=0.11
                     np.array([f["foot_contact"][p] for f in frames]),
                     np.array([f["airborne"][p] for f in frames]),
                     np.array([f["ball_holder"] == p and f["ball_state"] == "held" for f in frames]),
+                    np.stack([f["hand_contact"][p] for f in frames]),
                     ball,
                     person["height"] / height,
                     radius,
@@ -494,7 +578,7 @@ def apply_matching(frames, events, people, catalog_path, fps=120, *, radius=0.11
             if first:
                 segment[first - 1] = None
             fade = shots.get((p, release), {}).get("attrs", {}).get("fadeaway", False)
-            sequence = _sequence(track, actions, segment, a, release, end, person["left_handed"], fade)
+            sequence = _sequence(track, actions, segment, a, release, end, person["left_handed"], fade, catch_ticks)
             if sequence is None:
                 continue
             ticks, matched, chosen = sequence
@@ -504,8 +588,9 @@ def apply_matching(frames, events, people, catalog_path, fps=120, *, radius=0.11
             matched = np.array([frames[i]["joints"][p] for i in ticks], float)
             displacement.extend(np.linalg.norm(matched - original, axis=-1).mean(-1))
             for mode, poses in (("procedural", original), ("matched", matched)):
-                distances = _hand_distance(poses, ball[ticks]).min(-1)
-                gaps[mode].extend(abs(distances[track.held[ticks]] - radius))
+                distances = np.linalg.norm(poses[:, HANDS] - ball[ticks, None], axis=-1)
+                active = track.contacts[ticks]
+                gaps[mode].extend(np.max(np.where(active, abs(distances - radius), 0.), axis=-1)[track.held[ticks]])
                 speed = planted_speed(
                     poses[:, None], track.feet[ticks, None], track.air[ticks, None], np.zeros(len(ticks), dtype=bool), fps
                 )

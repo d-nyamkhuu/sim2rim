@@ -5,6 +5,7 @@
 Writes sheet_logos.jpg, sheet_families.jpg, sheet_wordmarks.jpg, sheet_boards.jpg, sheet_banners.jpg, sheet_courts.jpg.
 --builtin-font forces PIL's built-in face (what the cloud containers have) and adds a _builtin suffix.
 """
+
 import argparse
 import os
 import sys
@@ -14,23 +15,24 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sim2rim.assets import logos as lg                     # noqa: E402
-from sim2rim.assets import textures as tx                  # noqa: E402
-from sim2rim.core.court import get_court                 # noqa: E402
-from sim2rim.pipeline import TEAM_COLORS            # noqa: E402
+from sim2rim.assets import gfx
+from sim2rim.assets import logos as lg
+from sim2rim.assets import textures as tx
+from sim2rim.core.court import get_court
+from sim2rim.pipeline import TEAM_COLORS
 
-BGS = [(120, 120, 124), (196, 148, 92), (238, 238, 236), (24, 26, 32)]      # grey, wood, white, dark
+BGS = [(120, 120, 124), (196, 148, 92), (238, 238, 236), (24, 26, 32)]  # grey, wood, white, dark
 
 
 def label(d, xy, txt, fill=(255, 255, 255)):
-    d.text(xy, txt, font=lg._font(13), fill=fill)
+    d.text(xy, txt, font=gfx.load_font(13), fill=fill)
 
 
 def sheet_logos(seed, out, sfx):
     cell, cols, rows = 256, 8, 5
     img = Image.new("RGB", (cols * cell, rows * (cell + 64 + 18)), (60, 60, 64))
     d = ImageDraw.Draw(img)
-    fams = list(lg.LOGO_FAMILIES)
+    fams = list(lg.FAMILIES)
     t0 = time.time()
     for i in range(cols * rows):
         rng = np.random.default_rng([seed, 1, i])
@@ -54,7 +56,7 @@ def sheet_logos(seed, out, sfx):
 
 def sheet_families(seed, out, sfx):
     """Every family x 6 seeds, to check within-family variety."""
-    fams = list(lg.LOGO_FAMILIES)
+    fams = list(lg.FAMILIES)
     cell, n = 170, 8
     img = Image.new("RGB", (n * cell + 90, len(fams) * cell), (110, 110, 114))
     d = ImageDraw.Draw(img)
@@ -78,17 +80,17 @@ def sheet_wordmarks(seed, out, sfx):
         rng = np.random.default_rng([seed, 3, i])
         prim, sec = TEAM_COLORS[i % len(TEAM_COLORS)]
         idt = lg.team_identity(rng, prim, sec)
-        p, s, light, dark = lg._pal(idt)
-        style = lg.WORDMARK_STYLES[i % len(lg.WORDMARK_STYLES)]
+        p, s, light, dark = gfx.team_palette(idt)
+        style = ("outline", "double", "italic", "shadow", "pill", "arch", "swoosh")[i % 7]
         text = idt["name"].upper() if style == "stacked" and i % 2 == 0 else idt["nickname"].upper()
         mode = i % 3
         if mode == 0:
-            bg, col, outl = (238, 238, 236), p, lg._ink(p, s, light)
+            bg, col, outl = (238, 238, 236), p, gfx.pick_ink(p, s, light)
         elif mode == 1:
-            bg, col, outl = tuple(int(v * 255) for v in p), lg._ink(p, light, s), lg._ink(lg._ink(p, light, s), dark, s)
+            bg, col, outl = tuple(int(v * 255) for v in p), gfx.pick_ink(p, light, s), gfx.pick_ink(gfx.pick_ink(p, light, s), dark, s)
         else:
-            bg, col, outl = (196, 148, 92), p, None
-        wm = lg.wordmark(rng, text, col, outl, size=(cw, ch), style=style)
+            bg, col, outl = (196, 148, 92), p, light
+        wm = lg.wordmark(rng, text, col, outl, w=cw, h=ch, style=style)
         x, y = (i % cols) * cw, (i // cols) * (ch + 16)
         d.rectangle([x, y, x + cw - 2, y + ch - 1], fill=bg)
         img.paste(wm, (x, y), wm)
@@ -113,12 +115,12 @@ def sheet_boards(seed, out, sfx):
     print(f"board strips: {(time.time() - t0) / n * 1000:.0f} ms each")
     img.save(os.path.join(out, f"sheet_boards{sfx}.jpg"), quality=90)
     # single panels of every layout, larger
-    img = Image.new("RGB", (4 * 520, len(lg.SPONSOR_LAYOUTS) * 136), (30, 30, 30))
-    for r, lay in enumerate(lg.SPONSOR_LAYOUTS):
+    img = Image.new("RGB", (4 * 520, 5 * 136), (30, 30, 30))
+    for r in range(5):
         for k in range(4):
             rng = np.random.default_rng([seed, 5, r, k])
             w = [512, 400, 300, 512][k]
-            img.paste(lg.sponsor_logo(rng, w, 128, layout=lay), (k * 520, r * 136))
+            img.paste(lg.sponsor_logo(rng, w, 128), (k * 520, r * 136))
     img.save(os.path.join(out, f"sheet_sponsors{sfx}.jpg"), quality=90)
 
 
@@ -143,12 +145,33 @@ def sheet_courts(seed, out, sfx):
     court = get_court("nba")
     tiles = []
     styles = [
-        dict(surface="wood", base=(0.80, 0.58, 0.36), paint=(0.05, 0.20, 0.55), paint_center=False, apron=(0.05, 0.20, 0.55),
-             baseline_text="X", line=(0.97, 0.97, 0.97)),
-        dict(surface="wood", base=(0.88, 0.72, 0.52), paint=(0.55, 0.05, 0.10), paint_center=True, apron=None,
-             baseline_text="X", line=(0.97, 0.97, 0.97)),
-        dict(surface="wood", base=(0.55, 0.33, 0.18), paint=None, apron=(0.95, 0.80, 0.10), baseline_text="X", line=(0.97, 0.97, 0.97)),
-        dict(surface="asphalt", line=(0.95, 0.95, 0.95), paint=(0.1, 0.4, 0.3)),
+        {
+            "surface": "wood",
+            "base": (0.80, 0.58, 0.36),
+            "paint": (0.05, 0.20, 0.55),
+            "paint_center": False,
+            "apron": (0.05, 0.20, 0.55),
+            "baseline_text": "X",
+            "line": (0.97, 0.97, 0.97),
+        },
+        {
+            "surface": "wood",
+            "base": (0.88, 0.72, 0.52),
+            "paint": (0.55, 0.05, 0.10),
+            "paint_center": True,
+            "apron": None,
+            "baseline_text": "X",
+            "line": (0.97, 0.97, 0.97),
+        },
+        {
+            "surface": "wood",
+            "base": (0.55, 0.33, 0.18),
+            "paint": None,
+            "apron": (0.95, 0.80, 0.10),
+            "baseline_text": "X",
+            "line": (0.97, 0.97, 0.97),
+        },
+        {"surface": "asphalt", "line": (0.95, 0.95, 0.95), "paint": (0.1, 0.4, 0.3)},
     ]
     for i, style in enumerate(styles):
         rng = np.random.default_rng([seed, 8, i])
@@ -163,7 +186,7 @@ def sheet_courts(seed, out, sfx):
         # zoom on the centre
         w, h = img.size
         tiles.append(img.crop((w // 2 - 480, h // 2 - 360, w // 2 + 480, h // 2 + 360)))
-    W = tiles[0].size[0]
+    tiles[0].size[0]
     for k in range(0, len(tiles), 2):
         full, zoom = tiles[k], tiles[k + 1]
         sheet = Image.new("RGB", (1400 + 960, 720), (20, 20, 20))
@@ -183,10 +206,16 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     sfx = ""
     if a.builtin_font:
-        tx.font = lambda size: ImageFont.load_default()        # same fallback as the cloud containers
+        gfx.load_font = tx.font = lambda size: ImageFont.load_default(size)  # same fallback as the cloud containers
         sfx = "_builtin"
-    for name, fn in [("logos", sheet_logos), ("families", sheet_families), ("wordmarks", sheet_wordmarks),
-                     ("boards", sheet_boards), ("banners", sheet_banners), ("courts", sheet_courts)]:
+    for name, fn in [
+        ("logos", sheet_logos),
+        ("families", sheet_families),
+        ("wordmarks", sheet_wordmarks),
+        ("boards", sheet_boards),
+        ("banners", sheet_banners),
+        ("courts", sheet_courts),
+    ]:
         if a.only and name not in a.only.split(","):
             continue
         fn(a.seed, a.out, sfx)

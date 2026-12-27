@@ -1,137 +1,201 @@
-"""Exercise selection and retargeting on a fresh directed 120 Hz possession."""
+"""Exercise synthetic matching and contact solving on native recordings."""
 
 import json
 import tempfile
 import unittest
-from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
-from sim2rim import scorecard
-from sim2rim.core.geom import unit
-from sim2rim.core.skeleton import BONES, JOINTS, J
+from sim2rim.bridge import simulate
+from sim2rim.core.skeleton import BONES, J
+from sim2rim.pipeline import ClipConfig, config_fingerprint
 from sim2rim.sim.matching import apply_matching, catalog_digest
-from sim2rim.sim.replay import record
 from tools.motion_catalog import build
+
+
+def field(result, name):
+    return np.stack([f[name] for f in result["frames"]])
 
 
 class MatchingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.root = Path(temp.name)
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.root = Path(folder.name)
         build(cls.root)
-        cls.play = record(
-            duration=6, seed=1, start="horns_split", outcomes=["make_layup"], required_event="made:layup", max_event_attempts=1
-        )
-        cls.original = np.stack([f["joints"] for f in cls.play.frames])
-        cls.frames = deepcopy(cls.play.frames)
-        cls.events = deepcopy(cls.play.events)
-        cls.info = apply_matching(cls.frames, cls.events, cls.play.people, cls.root)
-        cls.matched = np.stack([f["joints"] for f in cls.frames])
+        cls.options = {"duration": 3, "seed": 1, "start": "layup", "motion_catalog": cls.root, "cache_dir": cls.root / "cache"}
+        cls.matched = simulate(**cls.options, keep_baseline=True, fps=120)
+        cls.original = cls.matched["baseline"]
+        cls.solved = simulate(**cls.options, solve_contacts=True, fps=120)
 
-    def test_layup_and_contest(self):
-        json.dumps(self.info, allow_nan=False)
-        self.assertEqual(self.info["clips_indexed"], 176)
-        shots = {selection["action"]: selection for selection in self.info["selections"]}
-        action = shots["layup"]
-        self.assertEqual(action["release"], 498)
-        self.assertEqual([c["role"] for c in action["clips"]], ["approach", "approach", "transition", "finish"])
-        self.assertIn(action["clips"][2]["action"], ("catch", "running_catch"))
-        self.assertEqual(shots["contest"]["clips"][-1]["action"], "contest")
-        finish = action["clips"][-1]
+    def test_launch_alignment_and_anatomy(self):
+        info = self.matched["replay_metadata"]["matching"]
+        json.dumps(info, allow_nan=False)
+        self.assertEqual(info["clips_indexed"], 178)
+        shot = next(e for e in self.original["events"] if e["type"] == "shot")
+        layup = next(s for s in info["selections"] if s["action"] == "layup")
+        self.assertEqual(layup["release"], shot["tick"])
+        self.assertIn("approach", [c["role"] for c in layup["clips"]])
+        finish = layup["clips"][-1]
+        self.assertEqual(finish["anchors"]["release"][0], shot["tick"])
         self.assertEqual(finish["file"], "layup.npz")
-        for key, target in (("plant", [424, 40]), ("takeoff", [476, 70]), ("release", [498, 94]), ("landing", [557, 130])):
-            self.assertEqual(finish["anchors"][key], target)
-        # Flight starts on the release event. The grip meets the surface on
-        # that tick and the ball then separates from the hand.
-        for tick in (498, 499):
-            distance = np.linalg.norm(self.matched[tick, 0, J["r_hand"]] - self.frames[tick]["ball_pos"])
-            if tick == 498:
-                self.assertAlmostEqual(distance, self.play.court.ball_radius, places=4)
-            else:
-                self.assertGreater(distance, self.play.court.ball_radius)
-        comparison = self.info["comparison"]
-        self.assertGreater(comparison["procedural"]["max_hand_error_m"], 0.045)
-        self.assertLess(comparison["matched"]["max_hand_error_m"], 0.002)
-        self.assertLess(comparison["matched"]["max_joint_step_m"], 0.15)
-        self.assertEqual(comparison["matched"]["max_foot_slide_mps"], comparison["procedural"]["max_foot_slide_mps"])
-        self.assertGreater(comparison["whole_play"]["held_ticks"], comparison["held_ticks"])
-        self.assertGreater(comparison["whole_play"]["matched_max_hand_error_m"], comparison["matched"]["max_hand_error_m"])
-        self.assertGreater(comparison["mean_joint_change_m"], 0.01)
-        self.assertGreater(np.linalg.norm(self.matched[330, 0] - self.original[330, 0]), 0.05)
-        self.assertGreater(np.linalg.norm(self.matched[500, 5] - self.original[500, 5]), 0.05)
+        transition = next(c for c in layup["clips"] if c["role"] == "transition")
+        catch = next(e for e in self.original["events"] if e["type"] == "catch")
+        first_time = transition["source"][0]
+        self.assertEqual(transition["anchors"]["catch"], [catch["tick"], first_time + catch["tick"] - transition["first"]])
+        self.assertGreater(info["comparison"]["mean_joint_change_m"], .01)
+        before = field(self.original, "joints")
+        matched = field(self.matched, "joints")
+        np.testing.assert_array_equal(before[:, :, J["pelvis"]], matched[:, :, J["pelvis"]])
+        for side, label in enumerate("lr"):
+            mask = field(self.original, "foot_contact")[:, :, side]
+            for part in ("ankle", "heel", "toe"):
+                k = J[f"{label}_{part}"]
+                np.testing.assert_array_equal(before[mask][:, k], matched[mask][:, k])
+        mask = field(self.original, "hand_contact").any(-1)
+        np.testing.assert_array_equal(before[mask][:, :J["l_hip"]], matched[mask][:, :J["l_hip"]])
+        approach = slice(catch["tick"] - 18, catch["tick"] + 1)
+        player = catch["player"]
+        np.testing.assert_array_equal(before[approach, player, :J["l_hip"]], matched[approach, player, :J["l_hip"]])
+        for result in (self.matched, self.solved):
+            after = field(result, "joints")
+            for a, b in BONES:
+                def length(joints, a=a, b=b):
+                    return np.linalg.norm(joints[:, :, J[a]] - joints[:, :, J[b]], axis=-1)
+                np.testing.assert_allclose(length(after), length(before), atol=3e-6)
+            for key in ("ball_pos", "ball_vel", "ball_holder", "foot_contact", "hand_contact", "score", "action"):
+                np.testing.assert_array_equal(field(self.original, key), field(result, key))
+            for key in ("tick", "type", "player"):
+                self.assertEqual([e[key] for e in self.original["events"]], [e[key] for e in result["events"]])
 
-    def test_world_and_anatomy(self):
-        self.assertEqual(self.play.events, self.events)
-        for key in ("pos", "vel", "yaw", "ball_pos", "ball_vel", "ball_quat", "foot_contact", "airborne", "action", "loco", "score"):
-            np.testing.assert_array_equal([f[key] for f in self.frames], [f[key] for f in self.play.frames])
-        np.testing.assert_array_equal(self.original[:, :, J["pelvis"]], self.matched[:, :, J["pelvis"]])
-        self.assertTrue(np.isfinite(self.matched).all())
+    def test_collision_correction_is_continuous_through_liftoff(self):
+        # A shoe overlapping a nearby actor released its entire collision
+        # correction on the tick after toe-off. A planted reach correction
+        # could also leave the pelvis abruptly as the support foot changed.
+        for start, outcome, actor, side, tick in (
+            ("fullcourt_press", None, 1, "l", 121),
+            ("halfcourt", "steal_pass", 1, "r", 177),
+            ("halfcourt", "putback", 7, "l", 488),
+        ):
+            with self.subTest(start=start, outcome=outcome):
+                options = dict(self.options, start=start, duration=6., outcomes=outcome)
+                r = simulate(**options, solve_contacts=True, fps=120)
+                p = field(r, "joints")[tick-12:tick+12, actor]
+                for part in ("knee", "ankle"):
+                    change = np.diff(p[:, J[f"{side}_{part}"]], n=2, axis=0)*120
+                    self.assertLess(np.linalg.norm(change, axis=1).max(), 18.)
+                after = r["replay_metadata"]["contacts"]["after"]
+                self.assertLess(after["hand_gap_m"], .001)
+                self.assertLess(after["grounded_slide_mps"], .025)
 
-        def lengths(joints, a, b):
-            return np.linalg.norm(joints[:, :, J[a]] - joints[:, :, J[b]], axis=-1)
+    def test_euro_step_defender_lifts_the_swing_foot_without_knee_snap(self):
+        options = dict(self.options, start="euro_step", duration=6.)
+        result = simulate(**options, solve_contacts=True, fps=120)
+        pose = field(result, "joints")[95:113, 1]
+        # The defender's new closeout shifts toe-off by one tick. Anchor
+        # the same eight unsupported samples to the actual transition.
+        right = field(result, "foot_contact")[:, 1, 1]
+        liftoff, = np.flatnonzero(right[94:104] & ~right[95:105])+95
+        self.assertFalse(right[liftoff:liftoff+8].any())
+        velocity = np.diff(pose[:, J["r_knee"]], axis=0)*120
+        self.assertLess(np.linalg.norm(velocity, axis=-1).max(), 16.)
+        self.assertLess(np.linalg.norm(np.diff(velocity, axis=0), axis=-1).max(), 8.)
+        self.assertGreater(pose[9, J["r_toe"], 2], .04)
+        for a, b in (("r_hip", "r_knee"), ("r_knee", "r_ankle")):
+            length = np.linalg.norm(pose[:, J[a]]-pose[:, J[b]], axis=-1)
+            self.assertLess(np.ptp(length), 3e-6)
 
-        for a, b in BONES:
-            np.testing.assert_allclose(lengths(self.original, a, b), lengths(self.matched, a, b), atol=3e-6)
-        contacts = np.stack([f["foot_contact"] for f in self.frames])
-        for col, side in enumerate("lr"):
-            parts = [J[f"{side}_{k}"] for k in ("ankle", "heel", "toe")]
-            planted = contacts[:, :, col]
-            np.testing.assert_array_equal(self.matched[planted][:, parts], self.original[planted][:, parts])
+    def test_dunk_recovery_takes_one_side_of_the_ball(self):
+        from sim2rim.sim.constraints import _pads
+        result = simulate(**dict(self.options, start="onehand_dunk", duration=6.),
+                          solve_contacts=True, fps=120)
+        frames = slice(270, 290)
+        pose = field(result, "joints")[frames]
+        self.assertFalse(field(result, "hand_contact")[frames, 0, 1].any())
+        for part in ("r_hand", "r_wrist"):
+            velocity = np.diff(pose[:, 0, J[part]], axis=0)*120
+            self.assertLess(np.linalg.norm(velocity, axis=-1).max(), 9.)
+            self.assertLess(np.linalg.norm(np.diff(velocity, axis=0), axis=-1).max(), 3.)
+        gap, _ = _pads(pose, field(result, "ball_pos")[frames], result["court"].ball_radius)
+        self.assertGreater(gap[:, 0, 1].min(), -.001)
+        contacts = result["replay_metadata"]["contacts"]
+        self.assertGreater(contacts["before"]["free_hand_overlap_m"], .08)
+        self.assertLess(contacts["after"]["hand_gap_m"], .001)
 
-    def test_grip_and_recovery(self):
-        # The nearest pad can touch with a large gap underneath the palm.
-        # Check each hand independently, including the shooting side.
-        heights = [person["height"] for person in self.play.people]
-        events = [dict(event, frame=event["tick"]) for event in self.events]
-        _, arms, palms = scorecard.frame_metrics(self.frames, 120, heights, events, self.play.court.ball_radius)
-        gaps = palms[438:498, 0, :, scorecard.PALM.index("gap")]
-        self.assertTrue(np.all(np.nanmedian(gaps, axis=0) < 4))
-        self.assertLess(np.max(arms[438:498, 0, :, scorecard.ARM.index("hand_bend")]), 85)
+    def test_free_throw_and_contest(self):
+        for start in ("free_throw", "halfcourt"):
+            options = dict(self.options, start=start, duration=3.0)
+            with self.subTest(start=start):
+                result = simulate(**options, fps=120)
+                names = {s["action"] for s in result["replay_metadata"]["matching"]["selections"]}
+                self.assertIn("free_throw" if start == "free_throw" else "contest", names)
 
-        def drop(poses):
-            neck = poses[:, 0, J["neck"]]
-            up = unit(neck - poses[:, 0, J["chest"]])
-            shoulders = poses[:, 0, [J["l_shoulder"], J["r_shoulder"]]]
-            return ((neck[:, None] - shoulders) * up[:, None]).sum(-1)
+    def test_running_contest_preserves_the_reach_during_a_short_stride(self):
+        for outcome in ("foul_shooting", "and_one"):
+            with self.subTest(outcome=outcome):
+                options = dict(self.options, start="halfcourt", outcomes=[outcome])
+                result = simulate(**options, fps=120, solve_contacts=True, keep_baseline=True)
+                native = result["baseline"]
+                actor = next(e["player"] for e in result["events"] if e["type"] == "contest")
+                # A seven-tick stride was squeezing a 52-tick contest leap
+                # between toe-off and touchdown, snapping the hand upward.
+                self.assertTrue(field(native, "airborne")[72:79, actor].all())
+                selections = result["replay_metadata"]["matching"]["selections"]
+                self.assertFalse(any(s["action"] == "contest" and s["player"] == actor
+                                     and s["start"] <= 73 <= s["end"] for s in selections))
+                hand = field(result, "joints")[66:81, actor, J["r_hand"]]
+                self.assertLess(np.linalg.norm(np.diff(hand, axis=0), axis=1).max()*120, 12.)
+                for key in ("foot_contact", "hand_contact", "action", "ball_pos"):
+                    np.testing.assert_array_equal(field(native, key), field(result, key))
 
-        np.testing.assert_allclose(drop(self.matched), drop(self.original), atol=3e-6)
-        # Beyond the release, make room for flexion on shorter rigged arms.
-        pose = self.matched[510:520, 0]
-        arm = np.linalg.norm(pose[:, J["r_wrist"]] - pose[:, J["r_shoulder"]], axis=-1)
-        self.assertLess(arm.max(), 0.30 * heights[0])
+    def test_projection_uses_native_hands(self):
+        info = self.solved["replay_metadata"]["contacts"]
+        self.assertLess(info["after"]["foot_slide_mps"], .01)
+        self.assertLessEqual(info["after"]["body_intersections"], info["before"]["body_intersections"])
+        ball = field(self.solved, "ball_pos")
+        joints = field(self.solved, "joints")
+        mask = field(self.solved, "hand_contact")
+        palms = joints[:, :, [J["l_hand"], J["r_hand"]]]
+        distances = np.linalg.norm((palms - ball[:, None, None])[mask], axis=-1)
+        np.testing.assert_allclose(distances, self.solved["court"].ball_radius, atol=.001)
 
-    def test_reflection_and_cut(self):
-        frames, people = deepcopy(self.play.frames), deepcopy(self.play.people)
-        cut = 390
-        frames[cut]["cut"] = True
-        people[0]["left_handed"] = True
-        swap = [J[("l" if n[0] == "r" else "r") + n[1:]] if n.startswith(("l_", "r_")) else J[n] for n in JOINTS]
-        for frame in frames:
-            frame["joints"] = frame["joints"][:, swap] * [1, -1, 1]
-            frame["ball_pos"][1] *= -1
-            frame["foot_contact"] = frame["foot_contact"][:, ::-1]
-            frame["yaw"] *= -1
-        original = np.stack([f["joints"] for f in frames[:cut]])
-        info = apply_matching(frames, self.events, people, str(self.root / "manifest.json"))
-        np.testing.assert_array_equal(original, [f["joints"] for f in frames[:cut]])
-        shot = next(s for s in info["selections"] if s["action"] == "layup")
-        self.assertEqual(shot["clips"][-1]["file"], "layup_mirrored.npz")
-        self.assertLess(info["comparison"]["matched"]["max_hand_error_m"], 0.002)
+    def test_mirrored_takeoff_and_cut(self):
+        result = simulate(**self.options, fps=120, hand="left")
+        layup = next(s for s in result["replay_metadata"]["matching"]["selections"] if s["action"] == "layup")
+        self.assertEqual(layup["clips"][-1]["file"], "layup_mirrored.npz")
+        cut = layup["start"] - 8
+        result["frames"][cut]["cut"] = True
+        original = field(result, "joints")
+        apply_matching(result["frames"], result["events"], result["people"], self.root)
+        np.testing.assert_array_equal(original[:cut], field(result, "joints")[:cut])
 
-    def test_interrupted_windup_and_cache_identity(self):
-        frames = deepcopy(self.play.frames[:490])
-        info = apply_matching(frames, [], self.play.people, self.root)
-        self.assertFalse(any(s["action"] == "layup" for s in info["selections"]))
-        np.testing.assert_array_equal([f["joints"][0] for f in frames], self.original[:490, 0])
-        self.assertEqual(self.info["catalog_sha256"], catalog_digest(str(self.root)))
-        name = self.root / "layup.npz"
-        original = name.read_bytes()
+    def test_tick_cache_across_fps(self):
+        with patch("sim2rim.sim.constraints.solve_contacts", side_effect=AssertionError("recomputed contacts")), \
+             patch("sim2rim.sim.matching.apply_matching", side_effect=AssertionError("recomputed matching")):
+            for fps in (24, 30, 60):
+                sampled = simulate(**self.options, fixed_clock=True, solve_contacts=True, fps=fps)
+                np.testing.assert_array_equal(field(sampled, "joints"), field(self.solved, "joints")[::120 // fps])
+        self.assertEqual(set(self.solved["replay_metadata"]["stage_keys"]), {"simulation", "matching", "contacts"})
+
+    def test_fingerprint_includes_clip_content(self):
+        cfg = ClipConfig(motion_catalog=self.root)
+        fingerprint = config_fingerprint(cfg)
+        self.assertEqual(fingerprint, config_fingerprint(replace(cfg, motion_catalog=self.root / "manifest.json")))
+        self.assertNotEqual(fingerprint, config_fingerprint(replace(cfg, solve_contacts=True)))
+        path = self.root / "layup.npz"
+        contents = path.read_bytes()
         try:
-            name.write_bytes(original + b"edit")
-            self.assertNotEqual(self.info["catalog_sha256"], catalog_digest(self.root))
+            path.write_bytes(contents + b"edit")
+            self.assertNotEqual(fingerprint, config_fingerprint(cfg))
         finally:
-            name.write_bytes(original)
+            path.write_bytes(contents)
+        with self.assertRaisesRegex(ValueError, "Invalid clip filename"):
+            data = json.loads((self.root / "manifest.json").read_text())
+            data["clips"][0]["file"] = "../invalid.npz"
+            path = self.root / "bad.json"
+            path.write_text(json.dumps(data))
+            catalog_digest(path)

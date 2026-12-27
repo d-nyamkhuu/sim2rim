@@ -1,66 +1,77 @@
-"""Rendered arms vs the ball: from an export_bodies.py dump (posed body meshes with dominant bones) and the clip's
-gt.npz, report per frame and player how deep upper arm, forearm, hand and finger vertices sit inside the ball.
-usage: python ball_mesh_check.py <clip_dir> <bodies.npz> [--radius 0.1194] [--min-cm 0.5]"""
+"""Measure upper arm, forearm, hand and finger penetration into the rendered ball."""
+
 import argparse
-import json
-import os
+import sys
+from pathlib import Path
 
 import numpy as np
 
-PARTS = {"upperarm": ("upperarm",), "forearm": ("lowerarm",), "hand": ("hand",),
-         "fingers": ("thumb", "index", "middle", "ring", "pinky")}
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.realism.rig_data import rotation, validate
+
+PARTS = {"upperarm": ("upperarm",), "forearm": ("lowerarm",), "hand": ("hand",), "fingers": ("thumb", "index", "middle", "ring", "pinky")}
 
 
 def part_of(name):
-    for part, keys in PARTS.items():
-        if name.startswith(keys):
-            return part
-    return None
+    return next((part for part, prefixes in PARTS.items() if name.startswith(prefixes)), None)
+
+
+def check(clip, bodies, min_cm=0.5, radius=None):
+    """Yield (frame, player, side, part, maximum penetration in metres)."""
+    with np.load(bodies) as z, np.load(Path(clip) / "gt.npz") as gt:
+        players, rendered_radius = validate(clip, z)
+        if radius is None:
+            radius = rendered_radius
+        if not np.isfinite(radius) or radius <= 0 or not np.isfinite(min_cm) or min_cm < 0:
+            raise ValueError("Expected a positive ball radius and nonnegative threshold")
+        centers = gt["ball_pos"]
+        regions = {}
+        for pid in players:
+            dom, bones = z[f"p{pid}_dom"], z[f"p{pid}_bones"]
+            for part in PARTS:
+                for side in "lr":
+                    indices = [i for i, name in enumerate(bones) if part_of(name) == part and name.endswith("_" + side)]
+                    mask = np.flatnonzero(np.isin(dom, indices))
+                    if len(mask):
+                        regions[pid, side, part] = mask
+        for frame in z["frames"]:
+            depth = {pid: radius - np.linalg.norm(z[f"p{pid}_f{frame}"] - centers[frame], axis=-1) for pid in players}
+            for (pid, side, part), mask in regions.items():
+                peak = float(depth[pid][mask].max())
+                if peak > 0 and peak * 100 >= min_cm:
+                    yield int(frame), pid, side, part, peak
+
+
+def hand_steps(bodies, pid, side):
+    """Change in hand rotation relative to the forearm between successive exported samples."""
+    with np.load(bodies) as z:
+        names = list(z[f"p{pid}_posebones"])
+        hand, forearm = names.index(f"hand_{side}"), names.index(f"lowerarm_{side}")
+        frames = z["frames"].tolist()
+        matrices = np.stack([z[f"p{pid}_bonemat_f{f}"][[forearm, hand]] for f in frames])
+    rotations = rotation(matrices)
+    relative = rotations[:, 0].transpose(0, 2, 1) @ rotations[:, 1]
+    trace = np.sum(relative[:-1] * relative[1:], axis=(1, 2))
+    return frames[1:], np.degrees(np.arccos(np.clip((trace - 1) / 2, -1, 1)))
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("clip"); ap.add_argument("bodies")
-    ap.add_argument("--radius", type=float, default=None)
-    ap.add_argument("--min-cm", type=float, default=0.5)
-    a = ap.parse_args()
-    z = np.load(a.bodies)
-    g = np.load(os.path.join(a.clip, "gt.npz"))
-    scene = json.load(open(os.path.join(a.clip, "scene.json")))
-    R = a.radius or scene.get("court", {}).get("ball_radius", 0.1194) if isinstance(scene.get("court"), dict) else (a.radius or 0.1194)
-    pids = sorted({int(k[1:].split("_")[0]) for k in z.files if k.startswith("p") and k.endswith("_dom")})
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("clip", type=Path)
+    parser.add_argument("bodies", type=Path)
+    parser.add_argument("--radius", type=float)
+    parser.add_argument("--min-cm", type=float, default=0.5)
+    args = parser.parse_args()
     worst = {}
-    for f in z["frames"]:
-        ball = g["ball_pos"][f].astype(float)
-        row = []
-        for pid in pids:
-            co = z[f"p{pid}_f{f}"]
-            dom, bones = z[f"p{pid}_dom"], z[f"p{pid}_bones"]
-            depth = R - np.linalg.norm(co - ball, axis=-1)
-            for part in PARTS:
-                for side in "lr":
-                    idx = [i for i, n in enumerate(bones) if part_of(str(n)) == part and str(n).endswith("_" + side)]
-                    m = np.isin(dom, idx)
-                    d = depth[m].max() if m.any() else -1
-                    if d * 100 >= a.min_cm:
-                        row.append(f"p{pid} {side} {part} {d*100:.1f}cm")
-                        key = (pid, side, part)
-                        worst[key] = max(worst.get(key, 0), d)
-        if row:
-            print(f"frame {f}: " + ", ".join(row))
-    print("worst:", {f"p{k[0]} {k[1]} {k[2]}": round(v * 100, 1) for k, v in sorted(worst.items(), key=lambda kv: -kv[1])})
+    rows = {}
+    for f, pid, side, part, depth in check(args.clip, args.bodies, args.min_cm, args.radius):
+        label = f"p{pid} {side} {part}"
+        worst[label] = max(worst.get(label, 0), depth)
+        rows.setdefault(f, []).append(f"{label} {depth * 100:.1f}cm")
+    for frame, values in rows.items():
+        print(f"frame {frame}: " + ", ".join(values))
+    print("worst:", {label: round(depth * 100, 1) for label, depth in sorted(worst.items(), key=lambda pair: -pair[1])})
 
 
 if __name__ == "__main__":
     main()
-
-
-def hand_steps(bodies, pid, side):
-    """Per-frame rotation (deg) of the rendered hand relative to its forearm bone, from export_bodies bone rotations."""
-    z = np.load(bodies)
-    names = [str(n) for n in z[f"p{pid}_posebones"]]
-    h, lo = names.index(f"hand_{side}"), names.index(f"lowerarm_{side}")
-    frames = [int(f) for f in z["frames"]]
-    mats = [z[f"p{pid}_bonemat_f{f}"][lo].T @ z[f"p{pid}_bonemat_f{f}"][h] for f in frames]
-    steps = [np.degrees(np.arccos(np.clip((np.trace(mats[i - 1].T @ mats[i]) - 1) / 2, -1, 1))) for i in range(1, len(mats))]
-    return frames[1:], np.array(steps)

@@ -9,12 +9,22 @@ import numpy as np
 
 from .core.skeleton import BONES, JOINTS
 from .replay_diagnostics import pose_findings, scorecard_findings
-from .sim.action_capture import encounter_parts
-from .sim.constraints import _encounters
+from .sim.action_capture import _encounters, encounter_parts
 from .sim.diagnostics import contact_issues
 from .sim.replay import TICK_HZ, Replay, _json_value
 
-_FIELDS = ("joints", "ball_pos", "ball_vel", "ball_holder", "ball_state", "foot_contact", "action", "cut", "score", "shot_clock")
+_FIELDS = (
+    "joints",
+    "ball_pos",
+    "ball_vel",
+    "ball_holder",
+    "ball_state",
+    "foot_contact",
+    "action",
+    "cut",
+    "score",
+    "shot_clock",
+)
 
 
 def _track(replay, audit):
@@ -57,14 +67,18 @@ def _track(replay, audit):
     }
 
 
-def write_viewer(replay: Replay, path, baseline: Replay | None = None, *, pose_audit=None, baseline_pose_audit=None):
+def write_viewer(
+    replay: Replay, path, baseline: Replay | None = None, *, pose_audit=None, baseline_pose_audit=None
+):
     """Compare tracks at the same tick and camera pose. Never stretch a recording to fill missing time."""
     if baseline is None and baseline_pose_audit:
         raise ValueError("A baseline pose audit requires a comparison replay")
     for track in (replay, baseline):
         if track is not None and (track.clock["tick_hz"] != TICK_HZ or not track.frames):
             raise ValueError(f"Expected a nonempty {TICK_HZ} Hz replay")
-    if baseline is not None and (baseline.court != replay.court or len(baseline.frames) != len(replay.frames)):
+    if baseline is not None and (
+        baseline.court != replay.court or len(baseline.frames) != len(replay.frames)
+    ):
         raise ValueError("Comparison replays must use the same court and tick count")
     template = files("sim2rim").joinpath("replay_viewer.html").read_text(encoding="utf-8")
     data = {
@@ -76,5 +90,7 @@ def write_viewer(replay: Replay, path, baseline: Replay | None = None, *, pose_a
         **_track(replay, pose_audit),
         "baseline": _track(baseline, baseline_pose_audit) if baseline is not None else None,
     }
-    payload = json.dumps(data, default=_json_value, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
+    payload = json.dumps(data, default=_json_value, separators=(",", ":"), allow_nan=False).replace(
+        "<", r"\u003c"
+    )
     Path(path).write_text(template.replace("__REPLAY_JSON__", payload), encoding="utf-8")

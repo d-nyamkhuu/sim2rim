@@ -1,68 +1,57 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sim2rim"
-version = "0.2.0"
-description = "Synthetic basketball footage + multi-task training-label generator (pure-NumPy game engine + Blender renderer)"
-readme = "README.md"
-license = {file = "LICENSE"}
-authors = [{name = "Nyamkhuu Demberelsuren"}]
-requires-python = ">=3.13"
-keywords = [
-    "basketball",
-    "synthetic-data",
-    "computer-vision",
-    "sports-analytics",
-    "blender",
-    "object-detection",
-    "pose-estimation",
-    "multi-object-tracking",
-]
-classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Developers",
-    "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
-    "Operating System :: POSIX :: Linux",
-    "Operating System :: MacOS",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
-    "Topic :: Multimedia :: Graphics :: 3D Rendering",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
-]
-dependencies = [
-    "numpy>=1.24",
+name = "rim"
+version = "0.1.0"
+description = "Tick-based basketball simulation, replay and synthetic training footage"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "sim2rim/assets/fonts/LICENSE", "docs/ASSETS.md"]
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+production = [
     "pillow>=10",
     "opencv-python-headless>=4.9",
     "scipy>=1.11",
     "trimesh>=4.0",
+    "pycocotools>=2.0.7",
 ]
-
-[project.optional-dependencies]
-dev = ["pycocotools>=2.0.7", "matplotlib>=3.7", "ruff>=0.8"]
 hf = ["pyarrow>=18", "huggingface_hub>=0.26"]
 
-[dependency-groups]
-dev = ["pycocotools>=2.0.7", "matplotlib>=3.7", "ruff>=0.8"]
+dev = ["rim[production]", "matplotlib>=3.7", "ruff>=0.8"]
 
-[project.urls]
-Homepage = "https://github.com/d-nyamkhuu/sim2rim"
-Repository = "https://github.com/d-nyamkhuu/sim2rim"
-Issues = "https://github.com/d-nyamkhuu/sim2rim/issues"
+[dependency-groups]
+production = ["rim[production]"]
+dev = ["rim[dev]"]
+
+[tool.uv]
+default-groups = ["production", "dev"]
 
 [project.scripts]
-sim2rim = "sim2rim.cli:main"
+rim = "rim.__main__:main"
+sim2rim = "sim2rim.__main__:main"
 
-[tool.setuptools.packages.find]
-include = ["sim2rim*"]
+[tool.setuptools]
+# Keep the repository's shared asset tree, but namespace these files in wheels.
+packages = [
+    "rim", "sim2rim", "sim2rim.assets", "sim2rim.backends", "sim2rim.core",
+    "sim2rim.export", "sim2rim.render", "sim2rim.sim", "sim2rim._bundled",
+    "tools", "tools.evaluation", "tools.realism", "tools.mpfb",
+]
+package-dir = {"sim2rim._bundled" = "assets"}
+include-package-data = false
 
 [tool.setuptools.package-data]
+"tools" = ["nba_frame_review.html"]
 "sim2rim" = ["replay_viewer.html"]
-"sim2rim.assets" = ["fonts/*"]
+"sim2rim.assets" = ["fonts/DejaVuSans-Bold.ttf", "fonts/LICENSE"]
+"sim2rim._bundled" = ["crowd/c1_*.npz", "hdri/indoor/*.hdr", "hdri/outdoor/*.hdr"]
+"tools.evaluation" = ["nba_sources.json", "nba_players.csv"]
+"tools.mpfb" = ["setup.sh"]
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py311"
 line-length = 140

@@ -43,7 +43,10 @@ def display_timeline(court, start, frames, events, fps):
                 clock = remaining
             if start in ("shot_clock_violation", "buzzer_beater"):
                 shot = remaining
-        live = not fr["dead"] and not stopped
+        # Use the sampled simulation clock, including pauses between camera samples.
+        clock = fr.get("game_clock", clock)
+        shot = fr.get("shot_clock", shot)
+        live = not fr.get("paused", fr["dead"] or stopped)
         seconds = max(0, math.ceil(clock - 1e-8))
         period_text = ("H" if periods == 2 else "Q") + str(period)
         score = list(fr["score"]) if start != "pregame_warmup" else [0, 0]

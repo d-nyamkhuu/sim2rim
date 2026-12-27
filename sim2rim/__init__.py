@@ -30,7 +30,7 @@ _EXPORTS = {
     "plan_bulk": (".export.bulk", "plan_bulk"),
     "relabel_clip": (".clip", "relabel_clip"),
     "run_bulk": (".export.bulk", "run_bulk"),
-    "simulate": (".sim", "simulate"),
+    "simulate": (".bridge", "simulate"),
     "slice_clip": (".clip", "slice_clip"),
     "verify_clip": (".export.verify", "verify_clip"),
 }

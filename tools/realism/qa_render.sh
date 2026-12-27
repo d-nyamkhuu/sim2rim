@@ -1,13 +1,46 @@
-#!/bin/bash
-# usage: qa_render.sh <repo> <logdir> <start> <end> <clip_dir> [<clip_dir> ...]
-# Renders the frame range of each prepared clip with Blender ($SIM2RIM_BLENDER or `blender`),
-# one process per clip, started after the previous clip finishes auto-exposure metering.
-R=$1; L=$2; A=$3; B=$4; shift 4
-BL=(${SIM2RIM_BLENDER:-blender})
-mkdir -p "$L"
-for c in "$@"; do
-  n=$(basename "$c")
-  (cd "$R" && "${BL[@]}" -b --factory-startup -noaudio --python-exit-code 1 -P sim2rim/render/blender_main.py -- "$R/$c" --stage rgb --frame-start "$A" --frame-end "$B" > "$L/$n.log" 2>&1; echo "$n exit=$?") &
-  until grep -q "Saved:.*rgb_" "$L/$n.log" 2>/dev/null || ! kill -0 $! 2>/dev/null; do sleep 5; done
+#!/usr/bin/env bash
+# Render one inclusive, one-based range per prepared view. Stagger auto-exposure.
+set -eu
+if (( $# < 5 )); then
+  echo "usage: qa_render.sh REPO LOGDIR FIRST LAST VIEW [VIEW ...]" >&2
+  exit 2
+fi
+repo=$(cd "$1" && pwd)
+mkdir -p -- "$2"
+logs=$(cd "$2" && pwd)
+first=$3
+last=$4
+shift 4
+if [[ ! $first =~ ^[1-9][0-9]*$ || ! $last =~ ^[1-9][0-9]*$ ]] || (( last < first )); then
+  echo "Expected a positive increasing frame range" >&2
+  exit 2
+fi
+caller=$PWD
+cd "$repo"
+jobs=()
+declare -A used
+for view in "$@"; do
+  if [[ $view != /* ]]; then view="$caller/$view"; fi
+  name=$(basename "$view")
+  log="$logs/$name.log"
+  if [[ -n ${used[$log]+present} ]]; then log="$logs/$name-${#jobs[@]}.log"; fi
+  used[$log]=1
+  : > "$log"
+  python - "$view" "$first" "$last" "$log" <<'PY' &
+import json, sys
+from pathlib import Path
+from sim2rim.pipeline import ClipConfig, run_blender
+
+view = Path(sys.argv[1]).resolve()
+first, last = map(int, sys.argv[2:4])
+if last > json.loads((view / "scene.json").read_text())["n_frames"]:
+    raise ValueError(f"Frame {last} is beyond the end of {view}")
+run_blender(ClipConfig(), str(view), stage="rgb", frame_start=first, frame_end=last, log_path=sys.argv[4], env={"SIM2RIM_FRAMES": ""})
+PY
+  pid=$!
+  jobs+=("$pid")
+  while kill -0 "$pid" 2>/dev/null && ! grep -q 'Saved:.*rgb_' "$log"; do sleep 1; done
 done
-wait
+failed=0
+for pid in "${jobs[@]}"; do wait "$pid" || failed=1; done
+exit "$failed"

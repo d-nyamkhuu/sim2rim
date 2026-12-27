@@ -29,6 +29,8 @@ from sim2rim.render.context import RenderContext, smooth_within_shots
 from sim2rim.render.garments import _shoe_material
 from sim2rim.render.hoop_mesh import keyframe_buzzer, led_perimeter, net_cords, net_shape_offsets, square_bars
 from sim2rim.render.human_rig import _CAP_UNDER, build_human
+from sim2rim.render.jersey_contact import compress_jerseys
+from sim2rim.render.rig_pose import HAND_EVENTS
 from sim2rim.render.passes import (
     auto_exposure, id_alpha_cuts, id_colors, label_frame_range, label_pass_views, render_id_pass,
 )
@@ -55,13 +57,23 @@ def _apply_view_scene_settings(ctx: RenderContext) -> None:
         s.view_settings.look = rc.get("look", "None")
     except TypeError as exc:
         ctx.log(f"look {rc.get('look', 'None')!r} not available ({exc}); keeping {s.view_settings.look!r}")
+    s.render.motion_blur_shutter = rc.get("shutter", 0.10)
     s.view_settings.exposure = rc.get("exposure", 0.0)
     s.render.image_settings.quality = rc.get("jpeg_quality", 92)
 
 
+def _requested_device() -> str:
+    """Apply the same hardware requirement to Cycles and EEVEE."""
+    raw = os.environ.get("SIM2RIM_DEVICE", "cpu")
+    # An explicitly empty setting historically enabled automatic selection.
+    device = raw.strip().lower() or "auto"
+    if device not in ("cpu", "gpu", "auto"):
+        raise ValueError(f"Invalid SIM2RIM_DEVICE={raw!r}. Expected cpu, gpu or auto.")
+    return device
+
+
 def setup_device(ctx: RenderContext, s) -> None:
-    """Cycles device from `$SIM2RIM_DEVICE`: cpu (default) | gpu | auto."""
-    want = os.environ.get("SIM2RIM_DEVICE", "cpu").lower()
+    want = _requested_device()
     if want != "cpu":
         prefs = bpy.context.preferences.addons["cycles"].preferences
         for typ in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
@@ -122,10 +134,11 @@ def setup_render(ctx: RenderContext) -> None:
                         rto.use_backface_hit = False
         if ctx.stage in ("rgb", "rgb_id", "rgb_labels", "all"):
             import gpu
+            want = _requested_device()
             gpu.init()
             device = gpu.platform.renderer_get()
             ctx.log("EEVEE device", device, gpu.platform.backend_type_get())
-            if os.environ.get("SIM2RIM_DEVICE") == "gpu" and gpu.platform.device_type_get() == "SOFTWARE":
+            if want == "gpu" and gpu.platform.device_type_get() == "SOFTWARE":
                 raise RuntimeError(f"EEVEE needs a hardware graphics context on this worker; found {device}")
     else:
         r.engine = "CYCLES"
@@ -182,7 +195,7 @@ def setup_render(ctx: RenderContext) -> None:
         if hasattr(cy, "use_camera_cull"):
             cy.use_camera_cull = True
             cy.camera_cull_margin = 0.15
-    r.use_motion_blur, r.motion_blur_shutter = rc.get("motion_blur", True), rc.get("shutter", 0.10)
+    r.use_motion_blur = rc.get("motion_blur", True)
     try:
         r.motion_blur_position = "CENTER"
     except (AttributeError, TypeError, ValueError) as exc:
@@ -521,45 +534,62 @@ _CLOSEUP_CAMS = ("courtside_handheld", "baseline_low", "under_basket", "director
 def skin_material(name, tex_path, tint, fallback, scalp_color=None, *, quality: str = "default", closeup: bool = True):
     detailed = quality in ("default", "high")
     sss = 0.10 if detailed else (0.06 if quality == "draft" else 0.0)
-    m = material(name, color=fallback, rough=0.48, sss=sss, spec=0.42)
+    m = material(name, color=fallback, rough=0.55, sss=sss, spec=0.33)
     sg = ShaderGraph(m)
     b = sg.bsdf
     if sss > 0:
         if hasattr(b, "subsurface_method"):
             b.subsurface_method = "RANDOM_WALK" if (closeup or quality == "high") else "BURLEY"
         b.inputs["Subsurface Radius"].default_value, b.inputs["Subsurface Scale"].default_value = (1.0, 0.42, 0.20), 0.0016
-    # Subtle athletic sweat sheen (water IOR ~1.36) modulated by broad skin-zone noise so shoulders/arms/face catch stadium highlights.
-    if quality != "preview" and "Coat Weight" in b.inputs:
-        sweat = sg.node("ShaderNodeTexNoise")
-        sweat.inputs["Scale"].default_value, sweat.inputs["Detail"].default_value = 9.0, 2.0
-        sg.link(sg.node("ShaderNodeTexCoord").outputs["Object"], sweat.inputs["Vector"])
-        coat_w = sg.node("ShaderNodeMapRange")
-        coat_w.inputs["From Min"].default_value, coat_w.inputs["From Max"].default_value = 0.28, 0.72
-        coat_w.inputs["To Min"].default_value, coat_w.inputs["To Max"].default_value = 0.05, 0.22
-        sg.link(sweat.outputs["Fac"], coat_w.inputs["Value"])
-        sg.link(coat_w.outputs[0], b.inputs["Coat Weight"])
-        b.inputs["Coat Roughness"].default_value = 0.19
-        if "Coat IOR" in b.inputs:
-            b.inputs["Coat IOR"].default_value = 1.38
-    color = pores = bump = rough = None
+    rest = sg.node("ShaderNodeAttribute", attribute_name="rest_co").outputs["Vector"]
+
+    def tissue_noise(scale, detail):
+        node = sg.node("ShaderNodeTexNoise")
+        sg.link(rest, node.inputs["Vector"])
+        node.inputs["Scale"].default_value, node.inputs["Detail"].default_value = scale, detail
+        return node.outputs["Fac"]
+
+    color = (*fallback[:3], 1.0)
+    pores = None
     if tex_path and os.path.isfile(tex_path):
         tn = sg.node("ShaderNodeVectorMath", operation="MULTIPLY")
         tn.inputs[1].default_value = tint[:3]
         sg.link(sg.image(tex_path).outputs["Color"], tn.inputs[0])
         color = tn.outputs[0]
+    # Diffuse maps are tinted to match a mean complexion. Compress only
+    # their bright tail to retain facial detail under direct arena lights.
+    maximum = sg.node("ShaderNodeSeparateColor")
+    sg._set_or_link(maximum.inputs[0], color)
+    peak = sg.math("MAXIMUM", sg.math("MAXIMUM", maximum.outputs[0], maximum.outputs[1]), maximum.outputs[2])
+    excess = sg.math("MAXIMUM", sg.math("SUBTRACT", peak, 0.35), 0.0)
+    exposure = sg.math("DIVIDE", 1.0, sg.math("MULTIPLY_ADD", excess, 1.58, 1.0))
+    color = sg.mix_rgba(1.0, color, exposure, blend_type="MULTIPLY")
+    # Retain centimetre-scale tone and oil variation at draft resolution
+    # and for asset packs without a skin texture or specular map.
+    zones = tissue_noise(15.0, 2.5)
+    grain = tissue_noise(98.0, 2.0)
+    warmth = sg.node("ShaderNodeAttribute", attribute_name="skin_warmth").outputs["Fac"]
+    pigment = sg.mix_rgba(warmth, (1, 1, 1, 1), (0.96, 0.81, 0.77, 1))
+    tone = sg.math("MULTIPLY_ADD", zones, 0.32, sg.math("MULTIPLY_ADD", grain, 0.16, 0.76))
+    color = sg.mix_rgba(1.0, sg.mix_rgba(1.0, color, pigment, blend_type="MULTIPLY"), tone, blend_type="MULTIPLY")
+    rough = sg.node("ShaderNodeMapRange", clamp=True)
+    rough.inputs["From Min"].default_value, rough.inputs["From Max"].default_value = 0.26, 0.74
+    rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.64, 0.42
+    sg.link(zones, rough.inputs["Value"])
+    sg.link(rough.outputs[0], b.inputs["Roughness"])
+    if "Coat Weight" in b.inputs:
+        sg.link(sg.math("MULTIPLY", sg.math("POWER", zones, 3), 0.43), b.inputs["Coat Weight"])
+        b.inputs["Coat Roughness"].default_value = 0.29
+        if "Coat IOR" in b.inputs:
+            b.inputs["Coat IOR"].default_value = 1.38
+    bump = sg.node("ShaderNodeBump")
+    bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.36, 0.00068
+    sg.link(grain, bump.inputs["Height"])
+    sg.link(bump.outputs["Normal"], b.inputs["Normal"])
     if detailed or scalp_color is not None:
-        pores = sg.node("ShaderNodeTexNoise")
-        sg.link(sg.node("ShaderNodeTexCoord").outputs["UV"], pores.inputs["Vector"])
-        pores.inputs["Scale"].default_value, pores.inputs["Detail"].default_value = 1450, 1.5
+        pores = tissue_noise(870.0, 1.5)
     if detailed:
-        bump = sg.node("ShaderNodeBump")
-        bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.22, 0.00015
-        sg.link(pores.outputs["Fac"], bump.inputs["Height"])
-        sg.link(bump.outputs["Normal"], b.inputs["Normal"])
-        rough = sg.node("ShaderNodeMapRange")
-        rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.38, 0.58
-        sg.link(pores.outputs["Fac"], rough.inputs["Value"])
-        sg.link(rough.outputs[0], b.inputs["Roughness"])
+        sg.link(sg.bump(pores, distance=0.00016, strength=0.28, normal=bump.outputs["Normal"]), b.inputs["Normal"])
     if tex_path:
         stem = os.path.splitext(tex_path)[0].removesuffix("_diffuse")
         for suffix in ("_NRM.png", "_SPEC.png"):
@@ -570,25 +600,18 @@ def skin_material(name, tex_path, tint, fallback, scalp_color=None, *, quality: 
                 normal = sg.node("ShaderNodeNormalMap")
                 normal.inputs["Strength"].default_value = 0.45
                 sg.link(detail.outputs["Color"], normal.inputs["Color"])
-                sg.link(normal.outputs["Normal"], bump.inputs["Normal"] if bump is not None else b.inputs["Normal"])
+                sg.link(normal.outputs["Normal"], bump.inputs["Normal"])
             else:
-                if rough is None:
-                    rough = sg.node("ShaderNodeMapRange")
-                    sg.link(rough.outputs[0], b.inputs["Roughness"])
+                rough.inputs["From Min"].default_value, rough.inputs["From Max"].default_value = 0.0, 1.0
                 rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.64, 0.38
                 sg.link(detail.outputs["Color"], rough.inputs["Value"])
     if scalp_color is not None:
         edge = sg.node("ShaderNodeMapRange", interpolation_type="SMOOTHSTEP")
         edge.inputs["From Min"].default_value, edge.inputs["From Max"].default_value = 0.0, 0.008
         sg.link(sg.node("ShaderNodeAttribute", attribute_name="scalp_distance").outputs["Fac"], edge.inputs["Value"])
-        cov = sg.math("MULTIPLY", sg.math("MULTIPLY_ADD", pores.outputs["Fac"], 0.38, 0.59), edge.outputs[0])
-        mix = sg.node("ShaderNodeMixRGB")
-        sg.link(cov, mix.inputs[0])
-        mix.inputs[1].default_value, mix.inputs[2].default_value = (*fallback[:3], 1), (*scalp_color[:3], 1)
-        if color is not None:
-            sg.link(color, mix.inputs[1])
-        color = mix.outputs[0]
-    if color is not None:
+        cov = sg.math("MULTIPLY", sg.math("MULTIPLY_ADD", pores, 0.38, 0.59), edge.outputs[0])
+        color = sg.mix_rgba(cov, color, (*scalp_color[:3], 1))
+    if hasattr(color, "node"):
         sg.link(color, b.inputs["Base Color"])
     return m
 
@@ -670,12 +693,13 @@ def build_people(ctx: RenderContext, col_root) -> list[dict]:
             seed=ctx.cfg.get("seed", 0), fps=ctx.cfg["fps"], ball=ball, cuts=cuts, ball_radius=ctx.court.ball_radius,
             possession=holders == p["pid"] if holders is not None else None, court=ctx.court,
             releases=[e for e in ctx.cfg.get("events", []) if e.get("player") == p["pid"]
-                      and e["type"] in ("shot", "pass", "catch", "block")],
-            micro_bump=(q != "preview"),
+                      and e["type"] in HAND_EVENTS],
+            micro_bump=True,
         )
         for ob in objs:
             set_ray_visibility(ob, motion_steps=1)
         out.append(dict(pid=p["pid"], objs=objs, collection=col))
+    compress_jerseys(out, joints, ctx.cuts)
     return out
 
 
@@ -890,7 +914,7 @@ def _run_daemon() -> None:
         prev_dev = os.environ.get("SIM2RIM_DEVICE")
         if "frames" in req and req["frames"] is not None:
             os.environ["SIM2RIM_FRAMES"] = str(req["frames"])
-        if "device" in req and req["device"]:
+        if req.get("device") is not None:
             os.environ["SIM2RIM_DEVICE"] = str(req["device"])
         ctx = None
         try:

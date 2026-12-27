@@ -10,7 +10,7 @@ from scipy.ndimage import gaussian_filter1d
 
 from sim2rim.core.geom import G, unit
 from sim2rim.core.skeleton import J, two_bone_ik
-from sim2rim.sim.motion import A
+from sim2rim.export.master import ACTION_MAP, MOVE_LABELS
 from tools.build_synthetic_motion import (
     BODY,
     FPS,
@@ -34,7 +34,7 @@ GROUPS = {
     "Passing": "pass_chest pass_bounce pass_onehand pass_overhead pass_skip inbound_pass pass_handoff catch running_catch pickup rebound",
     "Defense": "defense deny box_out closeout contest block rim_swat steal_reach deflect jump_ball charge_fall",
     "Off ball": "idle ready screen post_up call_for_ball hands_on_knees handshake clap celebrate fist_pump",
-    "Officials": "ref_whistle ref_point ref_count ref_three ref_foul ref_charge ref_travel",
+    "Officials": "ref_whistle ref_point ref_count ref_timeout ref_three ref_foul ref_charge ref_travel",
     "Spectators": "sit sit_fwd sit_arms stand_clap",
 }
 LOCOMOTION = ["stand", "walk", "jog", "run", "sprint", "backpedal", "shuffle", "airborne"]
@@ -101,6 +101,7 @@ def gesture(name):
         "fist_pump": ((0.22, 0.31, 0.132), (0.288, -0.309, 1.08)),
         "celebrate": ((0.206, 0.626, 0.978), (0.147, -0.57, 1.054)),
         "ref_whistle": ((0.134, 0.29, -0.057), (0.19, -0.019, 0.729)),
+        "ref_timeout": ((0.393, 0.04, 0.795), (0.393, -0.04, 0.73)),
         "ref_three": ((0.122, 0.218, 1.232), (0.122, -0.218, 1.232)),
         "ref_foul": ((0.133, 0.31, -0.083), (0.131, -0.217, 1.227)),
         "ref_point": ((0.161, 0.31, -0.067), (0.139, -0.921, 0.571)),
@@ -214,7 +215,7 @@ def gesture(name):
         m.hands[:, :, 2] += 0.122 * (ease(f, 54, 85) * (1 - ease(f, 137, 170)))[:, None]
     elif (
         name.startswith("ref_")
-        and name not in ("ref_count", "ref_point", "ref_travel")
+        and name not in ("ref_count", "ref_point", "ref_travel", "ref_timeout")
         or name in ("fist_pump", "call_for_ball", "celebrate", "post_up")
     ):
         m.hands[:, :, 0] += 0.324 * np.exp(-(((m.hands[:, :, 2] - 0.53) / 0.34) ** 2))
@@ -867,7 +868,7 @@ def sample(name):
 
 
 def build(out):
-    missing = (set(A) | set(LOCOMOTION)) - ACTIONS.keys()
+    missing = (set(ACTION_MAP) | set(MOVE_LABELS)) - ACTIONS.keys()
     if missing:
         raise ValueError(f"Missing motion recipes for {sorted(missing)}")
     out.mkdir(parents=True, exist_ok=True)
@@ -877,7 +878,7 @@ def build(out):
         "fps": FPS,
         "units": "m",
         "height_m": BODY.height,
-        "registered_actions": list(A),
+        "registered_actions": list(ACTION_MAP),
         "locomotion": LOCOMOTION,
         "clips": [],
     }

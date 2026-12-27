@@ -1,7 +1,7 @@
 """Author a standalone basketball motion library from poses, IK and projectile motion.
 
 Run from the repository root with python -m tools.build_synthetic_motion.
-See docs/MOTION_DATASET.md for visual references. Generation uses no external motion data.
+See docs/MOTION_CATALOG.md for the format. Generation uses no external motion data.
 """
 
 import argparse

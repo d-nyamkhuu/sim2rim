@@ -1,53 +1,56 @@
-# Sim2Rim Training Examples
+# Training with Rim recordings
 
-Runnable, self-contained training scripts demonstrating how to train computer-vision models across all major label modalities exported by `sim2rim` and published in [`nyamkhuu/sim2rim-hoops-10h-720p`](https://huggingface.co/datasets/nyamkhuu/sim2rim-hoops-10h-720p).
+Use the production labels from `python -m sim2rim`. See [production](../docs/PRODUCTION.md) and the [label conventions](../docs/LABELS.md). Run the examples from the source checkout. Choose compatible PyTorch and Torchvision builds for your machine.
 
-Every script works identically on clips unpacked from Hugging Face via `prepare_hf_subset.py` or generated locally with `sim2rim bulk` / `sim2rim generate`.
-
-## Quick Start
-
-### 1. Install dependencies with `uv`
-
-```bash
-uv sync --extra hf
-uv pip install pyyaml torch torchvision ultralytics
+```sh
+uv sync --extra production --extra hf
+uv pip install torch torchvision pyyaml ultralytics
+. .venv/bin/activate
 ```
 
-### 2. Download & materialize a subset from Hugging Face
+## Prepare data
 
-```bash
-# 4 train + 4 val clips with pixel-exact masks (180 consecutive frames each)
-uv run python examples/prepare_hf_subset.py \
-  --repo nyamkhuu/sim2rim-hoops-10h-720p \
-  --out ./sim2rim_data \
-  --splits train val \
-  --max-clips 4 \
-  --frame-stride 1 \
-  --max-frames-per-clip 180 \
-  --only-with-masks
+For new Rim motion, point `--data` directly at a rendered bulk job with `clips/train` and `clips/val`. Keep RGB frames, request all tasks and enable the ID pass for masks. Each group may contain a single view or a `views/<camera>` rig. For separate `generate` runs, put each complete clip directory under the appropriate split. Use disjoint seeds across train, validation and test.
+
+Alternatively, prepare a fresh subset from a local `hf/` export or a Hub dataset. The older [published dataset](https://huggingface.co/datasets/nyamkhuu/sim2rim-hoops-10h-720p) uses the previous simulator. Replace the local path below with its repository ID to use those clips. Local exports can use Parquet or JSONL. Hub metadata uses Parquet.
+
+```sh
+python examples/prepare_hf_subset.py --repo out/bulk/hf --out out/subset \
+  --splits train val --max-clips 4 --frame-stride 1 --max-frames-per-clip 180 --only-with-masks
 ```
 
-> **Tip:** For `--skip-frames` tasks (such as `train_pose3d_lift.py`), you can skip MP4 downloads completely and pull only the lightweight `.tar.gz` annotation shards:
-> ```bash
-> uv run python examples/prepare_hf_subset.py --out ./sim2rim_pose3d --max-clips 20 --skip-frames
-> ```
+The limit counts views per split. `--only-multiview` selects views belonging to a rig. To keep a complete rig, specify all its view IDs with `--clip-ids` and `--max-clips 0`. For annotation-only pose lifting, replace the frame and mask flags with `--skip-frames`. Subsets record seed, camera, FPS, world key when available, and synchronized group in `manifest.json`.
 
----
+## Run one task
 
-## Training Scripts & Verified Smoke-Test Results
+```sh
+python examples/train_yolo.py --data out/subset --task detect --epochs 20
+python examples/train_yolo.py --data out/subset --task pose --epochs 30
+python examples/train_yolo.py --data out/subset --task court --epochs 30
+python examples/train_segmentation.py --data out/subset --mode instance --epochs 10
+python examples/train_segmentation.py --data out/subset --mode court_lines --epochs 15
+python examples/train_tracknet.py --data out/subset --epochs 20
+python examples/train_action_spotting.py --data out/subset --mode ava --epochs 15
+python examples/train_action_spotting.py --data out/subset --mode events --epochs 15
+python examples/train_pose3d_lift.py --data out/subset --epochs 15
+```
 
-All 9 pipelines below were verified end-to-end on an **NVIDIA L4 (24 GB)** GPU using live shards from `nyamkhuu/sim2rim-hoops-10h-720p` (4 Cycles train clips vs. 4 unseen EEVEE val clips, 180 frames/clip):
+| Task | Input and interpretation |
+| --- | --- |
+| YOLO11 detection | Five classes in `labels/yolo/detect`. Add `--device cpu` for CPU training. |
+| YOLO11 human pose | Two classes with 17 COCO joints in `labels/yolo/pose`. |
+| YOLO11 court | One class with 33 court landmarks in `labels/yolo/court`. |
+| Mask R-CNN | Five classes in COCO RLE masks. Excludes crowd regions. Reports training loss only. |
+| DeepLabV3 | Binary visible court lines from `labels/court_lines`. Reports validation IoU. |
+| TrackNetLite | Three consecutive frames per center in `labels/tracknet/Label.csv`. Error uses visible balls in resized pixels. |
+| ResNet-18 | Multi-label AVA person crops sampled at whole seconds using each clip's FPS. Reports micro F1. |
+| R3D-18 | Eight frames spaced two apart, requiring at least 15 decoded source frames. Targets include events between sampled frames. |
+| Pose MLP | 29 joints from `labels/master.jsonl`. MPJPE is root-relative in camera coordinates, in mm. Synthetic ground-truth inputs include occluded joint locations. |
 
-| Script | Model & Task | Label Source | Example Command | Verified L4 Smoke-Test Metric |
-| :--- | :--- | :--- | :--- | :--- |
-| [`train_yolo.py`](train_yolo.py) | **YOLO11n** 5-class Detection (`player`, `referee`, `ball`, `rim`, `backboard`) | `labels/yolo/detect/` | `uv run python examples/train_yolo.py --data ./sim2rim_data --task detect --epochs 20` | 3 ep: `mAP50 = 0.682` (`player 0.964`, `referee 0.862`) |
-| [`train_yolo.py`](train_yolo.py) | **YOLO11n-pose** 17-KP Human Pose | `labels/yolo/pose/` | `uv run python examples/train_yolo.py --data ./sim2rim_data --task pose --epochs 30` | 3 ep: `Pose mAP50 = 0.686` (`player 0.855`) |
-| [`train_yolo.py`](train_yolo.py) | **YOLO11n-pose** 33-KP Court Registration | `labels/yolo/court/` | `uv run python examples/train_yolo.py --data ./sim2rim_data --task court --epochs 30` | 3 ep: `Court Box mAP50 = 0.777` |
-| [`train_segmentation.py`](train_segmentation.py) | **Mask R-CNN R50-FPN-v2** Instance Segmentation | `labels/coco/instances_keypoints.json` (RLE) | `uv run python examples/train_segmentation.py --data ./sim2rim_data --mode instance --epochs 10` | 2 ep: `train_loss 1.289 → 0.423` |
-| [`train_segmentation.py`](train_segmentation.py) | **DeepLabV3-R50** Court-Line Segmentation | `labels/court_lines/lines_*.png` | `uv run python examples/train_segmentation.py --data ./sim2rim_data --mode court_lines --epochs 15` | 3 ep: `val_iou 0.073 → 0.170` |
-| [`train_tracknet.py`](train_tracknet.py) | **TrackNetLite** 3-Frame Ball Heatmap CNN | `labels/tracknet/Label.csv` | `uv run python examples/train_tracknet.py --data ./sim2rim_data --epochs 20` | 4 ep: `loss 0.139 → 0.041`, `err 185 → 118 px` |
-| [`train_action_spotting.py`](train_action_spotting.py) | **ResNet-18** 31-Class AVA Person Actions | `labels/ava/actions.csv` | `uv run python examples/train_action_spotting.py --data ./sim2rim_data --mode ava --epochs 15` | 4 ep: `val_micro_f1 0.346 → 0.417` |
-| [`train_action_spotting.py`](train_action_spotting.py) | **R3D-18** 3D CNN Temporal Event Spotting | `labels/events/Labels-v2.json` | `uv run python examples/train_action_spotting.py --data ./sim2rim_data --mode events --epochs 15` | 4 ep: `val_loss 0.399 → 0.218` |
-| [`train_pose3d_lift.py`](train_pose3d_lift.py) | **Residual MLP** 2D→3D Pose Lifter (29 joints) | `labels/master.jsonl` (no video needed) | `uv run python examples/train_pose3d_lift.py --data ./sim2rim_data --epochs 15` | 15 ep: `val_mpjpe 146.8 → 68.7 mm` |
+For YOLO, `--prepare-only` builds image and label pairs without loading weights. Use a fresh `--work-dir` for each run. For segmentation and action models, `--from-scratch` avoids downloading weights. Start small with `--epochs 1 --max-samples 8` on the PyTorch examples. All scored runs require populated, separate train and validation samples. The scripts reject repeated seeds and world identifiers across splits. Keep neighboring clips, views, slices and re-encodes together even if you change their metadata.
 
-For complete label format specifications, coordinate conventions, and class IDs, see [`docs/LABELS.md`](../docs/LABELS.md).
+## Plan for real footage
+
+Match target frame rates, lens, cropping, compression, motion blur, person height and ball size distributions. Retain difficult cases such as partial bodies, overlapping hands, referees, camera cuts, fast passes and tiny balls. Check masks and visibility against decoded RGB before scaling up. For pose, measure the effect of detector noise and missing joints. Ground-truth projections give an optimistic input.
+
+Reserve whole real games for validation and separate unseen games for final testing. Keep all views and replay angles together. Use the [local player detector evaluation](../docs/detector-validation.md) to check the workflow and inspect recall by game, size and motion. Synthetic validation cannot establish real-world performance.

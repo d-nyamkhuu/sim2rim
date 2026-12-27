@@ -33,8 +33,35 @@ import shutil
 import subprocess
 import tarfile
 
-from huggingface_hub import hf_hub_download
-import pyarrow.parquet as pq
+if __package__:
+    from .clip_data import check_groups, metadata
+else:
+    from clip_data import check_groups, metadata
+
+
+def _file(repo: str, name: str) -> Path:
+    """Resolve either a local hf/ directory or a dataset on the Hub."""
+    if not name or Path(name).is_absolute() or ".." in Path(name).parts:
+        raise ValueError(f"Invalid dataset file {name!r}")
+    if Path(repo).is_dir():
+        return Path(repo) / name
+    from huggingface_hub import hf_hub_download
+
+    return Path(hf_hub_download(repo, name, repo_type="dataset"))
+
+
+def _table(repo: str, split: str) -> list[dict]:
+    if Path(repo).is_dir() and (path := Path(repo) / f"data/{split}.jsonl").is_file():
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    import pyarrow.parquet as pq
+
+    return pq.read_table(_file(repo, f"data/{split}.parquet")).to_pylist()
+
+
+def _component(name: str) -> str:
+    if not name or Path(name).name != name or name == "..":
+        raise ValueError(f"Invalid split or clip ID {name!r}")
+    return name
 
 
 def _safe_extract_clip(tf: tarfile.TarFile, members: list[tarfile.TarInfo], clip_id: str, dst_dir: Path) -> int:
@@ -47,7 +74,7 @@ def _safe_extract_clip(tf: tarfile.TarFile, members: list[tarfile.TarInfo], clip
             continue
         rel = member.name[len(prefix):]
         target = (dst_root / rel).resolve()
-        if not str(target).startswith(str(dst_root)):
+        if not target.is_relative_to(dst_root):
             raise ValueError(f"Unsafe tar path: {member.name}")
         target.parent.mkdir(parents=True, exist_ok=True)
         src = tf.extractfile(member)
@@ -88,8 +115,8 @@ def extract_video_frames(video_path: Path, frames_dir: Path, *, stride: int = 1,
                     break
                 if idx % stride == 0:
                     out = frames_dir / f"rgb_{idx + 1:04d}.jpg"
-                    if not out.exists():
-                        cv2.imwrite(str(out), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                    if not cv2.imwrite(str(out), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
+                        raise OSError(f"Could not write {out}")
                     saved += 1
                     if max_frames is not None and saved >= max_frames:
                         break
@@ -157,10 +184,10 @@ def _select_rows_with_masks(repo_id: str, rows: list[dict], max_clips: int | Non
     selected: list[dict] = []
     downloaded_masks: dict[str, Path] = {}
     for mask_rel in sorted(by_mask.keys(), reverse=True):
-        mask_path = Path(hf_hub_download(repo_id, mask_rel, repo_type="dataset"))
+        mask_path = _file(repo_id, mask_rel)
         downloaded_masks[mask_rel] = mask_path
         with tarfile.open(mask_path, "r:") as tf:
-            masked_cids = {m.name.split("/", 1)[0] for m in tf.getmembers() if "/" in m.name}
+            masked_cids = {m.name.split("/", 1)[0] for m in tf.getmembers() if m.isfile() and "/labels/masks/" in m.name and m.name.endswith(".png")}
         for row in by_mask[mask_rel]:
             if row["clip_id"] in masked_cids:
                 selected.append(row)
@@ -185,12 +212,16 @@ def prepare_subset(
     clip_ids: set[str] | None = None,
 ) -> list[dict]:
     """Download selected clips and unpack annotations/masks + RGB frames."""
+    if frame_stride < 1 or (max_frames_per_clip is not None and max_frames_per_clip < 1):
+        raise ValueError("Use positive stride and frame limits")
+    if (out_dir / "clips").exists() or (out_dir / "manifest.json").exists():
+        raise FileExistsError(f"Use a fresh subset directory to avoid retaining old samples in {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    with_masks = with_masks or only_with_masks
     manifest: list[dict] = []
 
     for split in splits:
-        pq_path = hf_hub_download(repo_id, f"data/{split}.parquet", repo_type="dataset")
-        rows = pq.read_table(pq_path).to_pylist()
+        rows = _table(repo_id, _component(split))
         if renderer:
             rows = [r for r in rows if r.get("renderer") == renderer]
         if only_multiview:
@@ -215,20 +246,28 @@ def prepare_subset(
         by_ann: dict[str, list[dict]] = defaultdict(list)
         by_mask: dict[str, list[dict]] = defaultdict(list)
         for row in selected:
-            if row.get("annotation_shard"):
-                by_ann[row["annotation_shard"]].append(row)
+            cid = _component(row["clip_id"])
+            if row.get("split", split) != split or not row.get("annotation_shard"):
+                raise ValueError(f"Missing annotations or wrong split for {cid}")
+            if not row.get("video") and not skip_frames:
+                raise ValueError(f"No video for {cid}. Use --skip-frames for annotation-only exports.")
+            (out_dir / "clips" / split / cid).mkdir(parents=True)
+            by_ann[row["annotation_shard"]].append(row)
             if with_masks and row.get("mask_shard"):
                 by_mask[row["mask_shard"]].append(row)
 
         # 1. Extract annotations per shard (one tar scan per shard)
         for shard_rel, shard_rows in by_ann.items():
             print(f"[{split}] Downloading {shard_rel} ({len(shard_rows)} clips)...")
-            ann_path = hf_hub_download(repo_id, shard_rel, repo_type="dataset")
+            ann_path = _file(repo_id, shard_rel)
             with tarfile.open(ann_path, "r:gz") as tf:
                 members = tf.getmembers()
                 for row in shard_rows:
                     cdir = out_dir / "clips" / split / row["clip_id"]
                     n_files = _safe_extract_clip(tf, members, row["clip_id"], cdir)
+                    if group := row.get("multiview_group"):
+                        worlds = [m for m in members if m.name == f"{group}/world.npz"]
+                        _safe_extract_clip(tf, worlds, group, cdir)
                     print(f"  unpacked {row['clip_id']}: {n_files} annotation files")
 
         # 2. Optionally extract pixel-exact mask PNGs
@@ -236,7 +275,7 @@ def prepare_subset(
             mask_path = cached_mask_paths.get(mask_rel)
             if mask_path is None:
                 print(f"[{split}] Downloading {mask_rel} ({len(shard_rows)} clips)...")
-                mask_path = Path(hf_hub_download(repo_id, mask_rel, repo_type="dataset"))
+                mask_path = _file(repo_id, mask_rel)
             with tarfile.open(mask_path, "r:") as tf:
                 members = tf.getmembers()
                 for row in shard_rows:
@@ -247,15 +286,18 @@ def prepare_subset(
         # 3. Download MP4s and decode RGB frames
         for row in selected:
             cdir = out_dir / "clips" / split / row["clip_id"]
-            cdir.mkdir(parents=True, exist_ok=True)
+            scene = metadata(cdir)
+            if scene.get("seed") != row.get("seed", scene.get("seed")):
+                raise ValueError(f"Seed mismatch in {cdir}")
             vpath = cdir / "video.mp4"
             if not skip_frames:
-                cached_mp4 = hf_hub_download(repo_id, row["video"], repo_type="dataset")
-                if not vpath.exists():
-                    shutil.copy2(cached_mp4, vpath)
+                shutil.copy2(_file(repo_id, row["video"]), vpath)
                 n_frames = extract_video_frames(
                     vpath, cdir / "frames", stride=frame_stride, max_frames=max_frames_per_clip
                 )
+                expected = len(range(0, int(scene["n_frames"]), frame_stride))
+                if not n_frames or n_frames != min(expected, max_frames_per_clip or expected):
+                    raise ValueError(f"Unexpected decoded frame count for {cdir}: {n_frames}")
             else:
                 n_frames = 0
 
@@ -263,6 +305,9 @@ def prepare_subset(
                 "clip_id": row["clip_id"],
                 "split": split,
                 "clip_dir": str(cdir.relative_to(out_dir)),
+                "seed": scene["seed"],
+                "world_input_key": scene.get("world_input_key"),
+                "fps": scene["fps"],
                 "camera": row.get("camera"),
                 "environment": row.get("environment"),
                 "renderer": row.get("renderer"),
@@ -271,6 +316,7 @@ def prepare_subset(
                 "extracted_frames": n_frames,
             })
 
+    check_groups(manifest)
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2))
     print(f"Prepared {len(manifest)} clips -> {manifest_path}")
@@ -279,15 +325,15 @@ def prepare_subset(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Download and materialize a Sim2Rim Hugging Face subset.")
-    ap.add_argument("--repo", default="nyamkhuu/sim2rim-hoops-10h-720p", help="HF dataset repo ID")
+    ap.add_argument("--repo", default="nyamkhuu/sim2rim-hoops-10h-720p", help="HF dataset repo ID or local hf/ export directory")
     ap.add_argument("--out", type=Path, default=Path("./sim2rim_subset"), help="Output workspace directory")
     ap.add_argument("--splits", nargs="+", default=["train", "val"], help="Splits to prepare")
     ap.add_argument("--max-clips", type=int, default=8, help="Max clips per split (0 = all)")
-    ap.add_argument("--frame-stride", type=int, default=5, help="Extract every Nth frame (1 = all 30 fps frames)")
+    ap.add_argument("--frame-stride", type=int, default=5, help="Extract every Nth frame (1 = all frames)")
     ap.add_argument("--max-frames-per-clip", type=int, default=None, help="Optional cap on decoded frames per clip")
     ap.add_argument("--with-masks", action="store_true", help="Also download & unpack pixel-exact mask shards")
     ap.add_argument("--only-with-masks", action="store_true", help="Select only clips that include pixel seg masks")
-    ap.add_argument("--only-multiview", action="store_true", help="Select only synchronized 4-camera multiview clips")
+    ap.add_argument("--only-multiview", action="store_true", help="Select only synchronized multiview clips")
     ap.add_argument("--renderer", choices=["eevee", "cycles"], default=None, help="Optional renderer filter")
     ap.add_argument("--skip-frames", action="store_true", help="Skip MP4 download & frame decoding (e.g. for 2D->3D pose)")
     ap.add_argument("--clip-ids", nargs="+", default=None, help="Optional explicit clip IDs to fetch")

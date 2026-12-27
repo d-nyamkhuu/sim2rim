@@ -6,45 +6,54 @@ Stages:
   .venv/bin/python tools/build_scenario_gallery.py publish
   .venv/bin/python tools/build_scenario_gallery.py all
 """
+
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
-from dataclasses import asdict
 import json
-import math
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
 import traceback
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from sim2rim.bridge import OUTCOMES, simulate
 from sim2rim.broadcast import display_timeline
 from sim2rim.camera import CameraOperator, Spring, camera_arrays, intrinsics, look_rotation, opencv_extrinsics, project
 from sim2rim.core.court import get_court
-from sim2rim.sim.events import event_selector
-from sim2rim.sim.game import OUTCOMES
-from sim2rim.pipeline import ClipConfig
-from sim2rim.sim.runner import simulate
 from sim2rim.core.skeleton import J
+from sim2rim.pipeline import ClipConfig
+from sim2rim.sim.events import event_selector, matching_event
 
 GALLERY_DIR = ROOT / "out" / "scenario_gallery"
 WORK_DIR = ROOT / "out" / "_dev" / "scenario_gallery_v3"
 MANIFEST_PATH = WORK_DIR / "manifest.json"
 
 GALLERY_STARTS = [
-    "halfcourt", "jump_ball", "inbound", "transition", "free_throw",
-    "pregame_warmup", "tipoff", "timeout", "break", "period_end", "game_end",
-    "stepback_three", "running_bank", "outlet_break",
+    "halfcourt",
+    "jump_ball",
+    "inbound",
+    "transition",
+    "free_throw",
+    "pregame_warmup",
+    "tipoff",
+    "timeout",
+    "break",
+    "period_end",
+    "game_end",
+    "stepback_three",
+    "running_bank",
+    "outlet_break",
 ]
-GALLERY_OUTCOMES = list(OUTCOMES.keys())
+GALLERY_OUTCOMES = list(OUTCOMES)
 ALL_CLIPS = GALLERY_STARTS + GALLERY_OUTCOMES
 
 # Primary moment type and concise description for out/scenario_gallery/README.md
@@ -54,23 +63,23 @@ TABLE: dict[str, tuple[str, str]] = {
     "inbound": ("catch", "The inbounder bounce-passes from the sideline to a teammate on the floor."),
     "transition": ("made", "The fast break reaches the basket and finishes with a layup."),
     "free_throw": ("made", "The shooter sets at the line, releases and scores one point."),
-    "pregame_warmup": ("shot", "A warmup shot comes off the glass, followed by a rebound and pass."),
+    "pregame_warmup": ("shot", "A player scores a warmup basket and the ball is recovered."),
     "tipoff": ("tip", "Players walk to center court. The official tosses the ball, a jumper tips it and a teammate takes possession."),
     "timeout": ("timeout", "Play stops and the teams head toward the sideline."),
-    "break": ("break", "Players gather at the sideline during halftime."),
+    "break": ("break", "Players gather at the sideline between periods."),
     "period_end": ("period_end", "The clock reaches zero, play stops and the players turn toward the benches."),
     "game_end": ("game_end", "The final whistle ends the possession. Players meet for postgame handshakes."),
     "stepback_three": ("made", "The shooter steps back, releases from beyond the arc and scores three."),
-    "running_bank": ("backboard_hit", "A running floater banks off the glass and drops through."),
-    "outlet_break": ("catch", "A long outlet reaches the receiver, who finishes with a made jumper."),
-    "make_jumper": ("made", "The shooter catches a pass and makes a two-point jumper."),
-    "miss_jumper": ("missed", "A contested two-point jumper comes off the glass and misses."),
+    "running_bank": ("backboard_hit", "A running layup banks off the glass and drops through."),
+    "outlet_break": ("catch", "A long outlet reaches the receiver, who finishes at the rim."),
+    "make_jumper": ("made", "The shooter makes a two-point jumper."),
+    "miss_jumper": ("missed", "A contested two-point jumper misses off the rim."),
     "make_three": ("made", "A three-point jumper drops through."),
     "miss_three": ("missed", "The long jumper hits the rim and comes back into play."),
     "make_layup": ("made", "The shooter finishes a driving layup."),
-    "miss_layup": ("missed", "The layup misses and the offense rebounds the ball."),
+    "miss_layup": ("missed", "The layup misses and a player rebounds the ball."),
     "dunk": ("made", "The finisher rises and puts the ball down through the rim."),
-    "make_floater": ("made", "The runner goes high off the glass and in."),
+    "make_floater": ("made", "The floater drops in over the defense."),
     "miss_floater": ("missed", "The floater comes off the rim."),
     "make_hook": ("made", "A one-handed hook drops through."),
     "block": ("block", "The defender meets the released jumper and redirects the ball."),
@@ -90,12 +99,12 @@ TABLE: dict[str, tuple[str, str]] = {
 
 SEQS: dict[str, list[str]] = {
     "halfcourt": ["pass", "catch", "pass", "catch"],
-    "jump_ball": ["jump_ball", "tip", "recovery"],
+    "jump_ball": ["jump_ball", "tip", "catch"],
     "inbound": ["inbound", "pass", "floor_bounce", "catch"],
     "transition": ["fast_break", "shot", "made"],
     "free_throw": ["free_throw_setup", "shot", "made"],
-    "pregame_warmup": ["warmup", "shot", "backboard_hit", "rebound", "pass", "catch"],
-    "tipoff": ["period_start", "jump_ball", "tip", "recovery"],
+    "pregame_warmup": ["warmup", "shot", "practice_basket", "catch"],
+    "tipoff": ["period_start", "jump_ball", "tip", "catch"],
     "timeout": ["timeout", "referee_signal"],
     "break": ["break"],
     "period_end": ["whistle", "period_end"],
@@ -103,27 +112,27 @@ SEQS: dict[str, list[str]] = {
     "stepback_three": ["stepback", "shot", "made"],
     "running_bank": ["drive", "shot", "backboard_hit", "made"],
     "outlet_break": ["pass", "catch", "shot", "made"],
-    "make_jumper": ["pass", "catch", "shot", "made"],
-    "miss_jumper": ["shot", "backboard_hit", "missed", "rebound"],
+    "make_jumper": ["shot", "made"],
+    "miss_jumper": ["shot", "missed", "rim_hit", "rebound"],
     "make_three": ["shot", "made"],
-    "miss_three": ["shot", "rim_hit", "missed", "rebound"],
+    "miss_three": ["shot", "missed", "rim_hit", "rebound"],
     "make_layup": ["shot", "made"],
     "miss_layup": ["shot", "missed", "rebound"],
     "dunk": ["shot", "made"],
-    "make_floater": ["shot", "backboard_hit", "made"],
-    "miss_floater": ["shot", "rim_hit", "missed", "rebound"],
+    "make_floater": ["shot", "made"],
+    "miss_floater": ["shot", "missed", "rim_hit", "rebound"],
     "make_hook": ["shot", "made"],
     "block": ["shot_start", "shot", "block"],
-    "steal_pass": ["pass", "steal", "dribble_start"],
-    "steal_dribble": ["deflection", "recovery", "steal"],
+    "steal_pass": ["pass", "steal", "catch"],
+    "steal_dribble": ["steal", "catch"],
     "deflection": ["pass", "deflection"],
     "tov_bad_pass_oob": ["pass", "out_of_bounds", "turnover"],
-    "tov_travel": ["whistle", "violation", "turnover", "referee_signal"],
+    "tov_travel": ["gather", "violation", "whistle", "turnover", "referee_signal"],
     "tov_charge": ["drive", "foul", "turnover", "referee_signal"],
     "tov_step_out": ["whistle", "turnover", "referee_signal"],
-    "foul_shooting": ["shot", "foul", "referee_signal", "missed"],
-    "foul_reach": ["whistle", "foul", "referee_signal"],
-    "and_one": ["shot", "foul", "made", "and_one", "free_throw", "made"],
+    "foul_shooting": ["foul", "shot", "referee_signal", "missed"],
+    "foul_reach": ["foul", "whistle", "referee_signal"],
+    "and_one": ["foul", "shot", "made", "and_one", "free_throw", "made"],
     "putback": ["shot", "missed", "rebound", "putback_attempt", "shot", "made"],
     "alley_oop": ["pass", "catch", "shot", "made"],
 }
@@ -195,30 +204,31 @@ def clip_spec(name: str, seed: int) -> dict:
     }
     duration = durations.get(name, 11.0)
     pace = 1.0 if name in ("free_throw", "tipoff", "break", "timeout", "period_end", "game_end") else 1.15
-    return dict(
-        seed=int(seed),
-        duration=duration,
-        fps=24.0,
-        court=court,
-        start=start,
-        outcomes=outcomes,
-        defense="man",
-        camera="broadcast_main",
-        environment=env,
-        renderer="eevee",
-        width=1280,
-        height=720,
-        samples=4,
-        motion_blur=False,
-        pace=pace,
-        video_only=True,
-        required_event=None,
-        max_event_attempts=1,
-    )
+    return {
+        "seed": int(seed),
+        "duration": duration,
+        "fps": 24.0,
+        "court": court,
+        "start": start,
+        "outcomes": outcomes,
+        "defense": "man",
+        "camera": "broadcast_main",
+        "environment": env,
+        "renderer": "eevee",
+        "width": 1280,
+        "height": 720,
+        "samples": 4,
+        "motion_blur": False,
+        "pace": pace,
+        "video_only": True,
+        "required_event": None,
+        "max_event_attempts": 1,
+    }
 
 
 def _board_shape_for_seed(seed: int, env_type: str) -> str:
     from sim2rim.pipeline import sample_board_shape
+
     return sample_board_shape(seed, env_type)
 
 
@@ -230,7 +240,7 @@ def _match_subsequence(events: list[dict], seq: list[str]) -> list[dict] | None:
         while idx < len(events):
             ev = events[idx]
             idx += 1
-            if ev["type"] == typ:
+            if ev.get("observed", True) and ev["type"] == typ:
                 found = ev
                 break
         if found is None:
@@ -240,317 +250,28 @@ def _match_subsequence(events: list[dict], seq: list[str]) -> list[dict] | None:
 
 
 def _propose_window(name: str, events: list[dict], frames: list[dict], fps: float) -> tuple[int, int, list[int]] | None:
-    n = len(frames)
+    """Find a complete observed sequence and keep its preparation and recovery."""
+    seq = _match_subsequence(events, SEQS[name])
+    if seq is None:
+        return None
+    if name in GALLERY_OUTCOMES and matching_event(seq, event_selector(name)) is None:
+        return None
     cuts = [i for i, f in enumerate(frames) if f["cut"]]
-
-    def cut_before(fr: int) -> int:
-        prev = [c for c in cuts if 0 < c <= fr]
-        return max(prev) if prev else 0
-
-    def cut_after(fr: int) -> int:
-        nxt = [c for c in cuts if c > fr]
-        return min(nxt) - 1 if nxt else n - 1
-
-    if name == "break":
-        ev_b = next((e for e in events if e["type"] == "break" and e.get("attrs", {}).get("kind") == "halftime"), None)
-        if ev_b is None:
-            return None
-        last = min(cut_after(0), int(round(4.5 * fps)))
-        if last < int(3.8 * fps):
-            return None
-        return 0, last, [0, last // 2, last - 6]
-
-    if name == "tipoff":
-        seq = _match_subsequence(events, SEQS[name])
-        if seq is None:
-            return None
-        first = 0
-        last = min(cut_after(seq[-1]["frame"]), seq[-1]["frame"] + int(round(1.15 * fps)))
-        if last - seq[-1]["frame"] < int(0.65 * fps):
-            return None
-        return first, last, [e["frame"] for e in seq]
-
-    if name == "pregame_warmup":
-        # Find a missed warmup shot off the glass followed by rebound -> pass -> catch
-        shots = [e for e in events if e["type"] == "shot"]
-        for sh in shots:
-            if sh["frame"] > int(round(2.4 * fps)):
-                continue
-            sub = [e for e in events if e["frame"] >= sh["frame"]]
-            tail = _match_subsequence(sub, ["shot", "backboard_hit", "rebound", "pass", "catch"])
-            if tail is not None and tail[0]["frame"] == sh["frame"]:
-                if any(e["type"] == "made" and sh["frame"] <= e["frame"] <= tail[2]["frame"] for e in sub):
-                    continue
-                wm = events[0]
-                first = 0
-                last = min(n - 1, tail[-1]["frame"] + int(round(0.75 * fps)))
-                if last - tail[-1]["frame"] >= int(0.45 * fps) and not any(frames[i]["cut"] for i in range(first + 1, last + 1)):
-                    return first, last, [wm["frame"]] + [e["frame"] for e in tail]
+    start, end = seq[0]["frame"], seq[-1]["frame"]
+    before = max([0] + [c for c in cuts if c <= start])
+    after = min([len(frames)] + [c for c in cuts if c > end])
+    first = max(before, start - round(1.6 * fps))
+    last = min(after - 1, end + round((4 if name in ("break", "timeout", "game_end") else 1.1) * fps))
+    # An out-of-bounds pass may restart at the same output frame as
+    # the whistle. Its event position retains the actual sideline crossing.
+    if any(first < cut <= last and (name != "tov_bad_pass_oob" or cut != end) for cut in cuts):
         return None
-
-    if name == "inbound":
-        inb = next((e for e in events if e["type"] == "inbound"), None)
-        if inb is None:
-            return None
-        ps = next((e for e in events if e["type"] == "pass" and e["frame"] >= inb["frame"]), None)
-        if ps is None or ps.get("attrs", {}).get("kind") != "bounce":
-            return None
-        fb = next((e for e in events if e["type"] == "floor_bounce" and ps["frame"] <= e["frame"] <= ps["frame"] + 25), None)
-        ct = next((e for e in events if e["type"] == "catch" and e["frame"] >= ps["frame"] and e["player"] == ps["other"]), None)
-        if fb is None or ct is None:
-            return None
-        first = max(0, inb["frame"] - int(round(0.65 * fps)))
-        last = min(cut_after(ct["frame"]), ct["frame"] + int(round(1.45 * fps)))
-        if last - ct["frame"] < int(0.75 * fps):
-            return None
-        return first, last, [inb["frame"], ps["frame"], fb["frame"], ct["frame"]]
-
-    if name == "jump_ball":
-        seq = _match_subsequence(events, SEQS[name])
-        if seq is None:
-            return None
-        first = max(0, seq[0]["frame"] - int(round(1.1 * fps)))
-        last = min(cut_after(seq[-1]["frame"]), seq[-1]["frame"] + int(round(1.25 * fps)))
-        if last - seq[-1]["frame"] < int(0.70 * fps):
-            return None
-        return first, last, [e["frame"] for e in seq]
-
-    if name == "free_throw":
-        # Pick a made first free throw starting at free_throw_setup (frame 0) with no cut inside the window
-        fts = [e for e in events if e["type"] == "shot" and e.get("attrs", {}).get("kind") == "free_throw"]
-        for sh in fts:
-            setup = next((e for e in reversed(events) if e["type"] == "free_throw_setup" and e["frame"] <= sh["frame"]), None)
-            md = next((e for e in events if e["type"] in ("made", "missed") and e["frame"] > sh["frame"] and e["player"] == sh["player"]), None)
-            if setup is None or md is None or md["type"] != "made":
-                continue
-            first = setup["frame"]
-            if any(frames[k]["cut"] for k in range(first + 1, md["frame"] + 1)):
-                continue
-            last = min(cut_after(md["frame"]), md["frame"] + int(round(1.05 * fps)))
-            if sh["frame"] - first >= int(1.0 * fps) and sh["frame"] - first <= int(3.8 * fps) and last - md["frame"] >= int(0.65 * fps):
-                return first, last, [setup["frame"], sh["frame"], md["frame"]]
-        return None
-
-    if name == "timeout":
-        seq = _match_subsequence(events, SEQS[name])
-        if seq is None:
-            return None
-        f_to = seq[0]["frame"]
-        first = max(cut_before(f_to), f_to - int(round(1.6 * fps)))
-        last = min(cut_after(seq[-1]["frame"]), f_to + int(round(3.6 * fps)))
-        if f_to - first < int(1.1 * fps) or last - f_to < int(2.6 * fps):
-            return None
-        return first, last, [e["frame"] for e in seq]
-
-    if name == "period_end":
-        seq = _match_subsequence(events, SEQS[name])
-        if seq is None:
-            return None
-        f_pe = seq[1]["frame"]
-        first = max(cut_before(f_pe), f_pe - int(round(1.8 * fps)))
-        last = min(cut_after(f_pe), f_pe + int(round(2.8 * fps)))
-        if f_pe - first < int(1.2 * fps) or last - f_pe < int(2.0 * fps):
-            return None
-        return first, last, [e["frame"] for e in seq]
-
-    if name == "game_end":
-        ge = next((e for e in events if e["type"] == "game_end"), None)
-        hs = [e for e in events if e["type"] == "handshake" and ge is not None and e["frame"] > ge["frame"]]
-        if ge is None or len(hs) < 3:
-            return None
-        first = max(cut_before(ge["frame"]), ge["frame"] - int(round(1.8 * fps)))
-        last_hs = hs[-1]["frame"]
-        last = min(cut_after(last_hs), last_hs + int(round(1.15 * fps)))
-        if ge["frame"] - first < int(1.2 * fps) or last - hs[0]["frame"] < int(0.85 * fps):
-            return None
-        return first, last, [ge["frame"], hs[0]["frame"]]
-
-    if name == "halfcourt":
-        # Find two consecutive completed passes in the same halfcourt possession without cuts
-        passes = [e for e in events if e["type"] == "pass"]
-        for i in range(len(passes) - 1):
-            p1 = passes[i]
-            c1 = next((e for e in events if e["type"] == "catch" and e["frame"] > p1["frame"] and e["player"] == p1["other"]), None)
-            if c1 is None:
-                continue
-            p2 = next((e for e in events if e["type"] == "pass" and e["frame"] > c1["frame"] and e["team"] == p1["team"]), None)
-            if p2 is None:
-                continue
-            c2 = next((e for e in events if e["type"] == "catch" and e["frame"] > p2["frame"] and e["player"] == p2["other"]), None)
-            if c2 is None:
-                continue
-            first = max(cut_before(p1["frame"]), p1["frame"] - int(round(0.75 * fps)))
-            last = min(cut_after(c2["frame"]), c2["frame"] + int(round(0.95 * fps)))
-            if not any(frames[k]["cut"] for k in range(first + 1, last + 1)) and last - c2["frame"] >= int(0.55 * fps):
-                return first, last, [p1["frame"], c1["frame"], p2["frame"], c2["frame"]]
-        return None
-
-    if name == "and_one":
-        ao = next((e for e in events if e["type"] == "and_one"), None)
-        if ao is None:
-            return None
-        pid = ao["player"]
-        sh = next((e for e in reversed(events) if e["type"] == "shot" and e["player"] == pid and e["frame"] <= ao["frame"]), None)
-        fl = next((e for e in reversed(events) if e["type"] == "foul" and e.get("attrs", {}).get("kind") == "shooting" and e["frame"] <= ao["frame"]), None)
-        md1 = next((e for e in reversed(events) if e["type"] == "made" and e["player"] == pid and e["frame"] <= ao["frame"]), None)
-        ft = next((e for e in events if e["type"] == "free_throw" and e["player"] == pid and e["frame"] > ao["frame"]), None)
-        if sh is None or fl is None or md1 is None or ft is None:
-            return None
-        md2 = next((e for e in events if e["type"] in ("made", "missed") and e["player"] == pid and e["frame"] > ft["frame"]), None)
-        if md2 is None or md2["type"] != "made":
-            return None
-        first = max(cut_before(sh["frame"]), sh["frame"] - int(round(1.15 * fps)))
-        last = min(cut_after(md2["frame"]), md2["frame"] + int(round(0.95 * fps)))
-        # Exactly 1 cut (to free_throws) allowed inside [first+1, last]
-        if sum(bool(frames[k]["cut"]) for k in range(first + 1, last + 1)) != 1:
-            return None
-        if last - md2["frame"] < int(0.55 * fps):
-            return None
-        return first, last, [sh["frame"], fl["frame"], md1["frame"], ao["frame"], ft["frame"], md2["frame"]]
-
-    if name == "putback":
-        pa = next((e for e in events if e["type"] == "putback_attempt"), None)
-        if pa is None:
-            return None
-        pid = pa["player"]
-        rb = next((e for e in reversed(events) if e["type"] == "rebound" and e["player"] == pid and e["frame"] <= pa["frame"] and e.get("attrs", {}).get("kind") == "offensive"), None)
-        if rb is None:
-            return None
-        ms = next((e for e in reversed(events) if e["type"] == "missed" and e["frame"] <= rb["frame"]), None)
-        sh1 = next((e for e in reversed(events) if e["type"] == "shot" and e["frame"] <= (ms["frame"] if ms else rb["frame"])), None)
-        sh2 = next((e for e in events if e["type"] == "shot" and e["player"] == pid and e["frame"] >= pa["frame"]), None)
-        md2 = next((e for e in events if e["type"] in ("made", "missed") and e["player"] == pid and sh2 is not None and e["frame"] > sh2["frame"]), None)
-        if ms is None or sh1 is None or sh2 is None or md2 is None or md2["type"] != "made":
-            return None
-        sh1_start = next((e["frame"] for e in reversed(events) if e["type"] == "shot_start" and e["frame"] <= sh1["frame"]), sh1["frame"] - 12)
-        first = max(cut_before(sh1_start), sh1_start - int(round(0.65 * fps)))
-        last = min(cut_after(md2["frame"]), md2["frame"] + int(round(0.95 * fps)))
-        if any(frames[k]["cut"] for k in range(first + 1, last + 1)) or last - md2["frame"] < int(0.55 * fps):
-            return None
-        return first, last, [sh1["frame"], ms["frame"], rb["frame"], pa["frame"], sh2["frame"], md2["frame"]]
-
-    if name == "alley_oop":
-        ct = next((e for e in events if e["type"] == "catch" and e.get("attrs", {}).get("kind") == "alley_oop"), None)
-        if ct is None:
-            return None
-        pid = ct["player"]
-        ps = next((e for e in reversed(events) if e["type"] == "pass" and e.get("attrs", {}).get("kind") == "lob" and e["frame"] <= ct["frame"]), None)
-        sh = next((e for e in events if e["type"] == "shot" and e["player"] == pid and e["frame"] >= ct["frame"]), None)
-        md = next((e for e in events if e["type"] == "made" and e["player"] == pid and sh is not None and e["frame"] > sh["frame"]), None)
-        if ps is None or sh is None or md is None:
-            return None
-        if sh.get("attrs", {}).get("kind") != "alley_oop_dunk":
-            return None
-        # Zero rim or backboard hits between lob release and catch!
-        if any(e["type"] in ("rim_hit", "backboard_hit") and ps["frame"] <= e["frame"] <= ct["frame"] for e in events):
-            return None
-        first = max(cut_before(ps["frame"]), ps["frame"] - int(round(1.05 * fps)))
-        last = min(cut_after(md["frame"]), md["frame"] + int(round(1.05 * fps)))
-        if any(frames[k]["cut"] for k in range(first + 1, last + 1)) or last - md["frame"] < int(0.60 * fps):
-            return None
-        return first, last, [ps["frame"], ct["frame"], sh["frame"], md["frame"]]
-
-    if name in ("transition", "stepback_three", "running_bank", "outlet_break"):
-        seq = _match_subsequence(events, SEQS[name])
-        if seq is None:
-            return None
-        if name == "stepback_three" and seq[-1].get("attrs", {}).get("points") != 3:
-            return None
-        if name == "running_bank" and seq[1].get("attrs", {}).get("points") != 2:
-            return None
-        if name == "outlet_break":
-            if seq[0].get("attrs", {}).get("kind") != "outlet" or seq[-1].get("attrs", {}).get("points") != 2:
-                return None
-        first = 0 if name == "outlet_break" else max(cut_before(seq[0]["frame"]), seq[0]["frame"] - int(round(0.95 * fps)))
-        last = min(cut_after(seq[-1]["frame"]), seq[-1]["frame"] + int(round(1.05 * fps)))
-        if any(frames[k]["cut"] for k in range(first + 1, last + 1)) or last - seq[-1]["frame"] < int(0.60 * fps):
-            return None
-        return first, last, [e["frame"] for e in seq]
-
-    # Remaining possession outcomes
-    label, kind, points = event_selector(name)
-    kinds = kind if isinstance(kind, tuple) else (kind,)
-    candidates = [
-        e for e in events
-        if e["type"] == label
-        and (kind is None or e.get("attrs", {}).get("kind") in kinds)
-        and (points is None or e.get("attrs", {}).get("points") == points)
-    ]
-    for hit in candidates:
-        f_hit = hit["frame"]
-        pid = hit["player"]
-        c0 = cut_before(f_hit)
-        c1 = cut_after(f_hit)
-        win_ev = [e for e in events if c0 <= e["frame"] <= c1]
-        seq = _match_subsequence(win_ev, SEQS[name])
-        if seq is None:
-            continue
-        # Ensure our matched subsequence actually contains this hit
-        if not any(e["frame"] == f_hit and e["type"] == label for e in seq):
-            # Try matching around f_hit specifically
-            near_ev = [e for e in win_ev if e["frame"] >= max(c0, f_hit - int(3.2 * fps))]
-            seq = _match_subsequence(near_ev, SEQS[name])
-            if seq is None or not any(e["frame"] == f_hit and e["type"] == label for e in seq):
-                continue
-
-        # Outcome-specific physics/narrative checks
-        if name == "make_jumper":
-            # Catch -> shot -> made by same player, 2 points
-            if seq[1]["player"] != seq[2]["player"] or seq[-1].get("attrs", {}).get("points") != 2:
-                continue
-        elif name == "miss_jumper":
-            if seq[0].get("attrs", {}).get("points") != 2:
-                continue
-        elif name == "make_three":
-            if seq[-1].get("attrs", {}).get("points") != 3:
-                continue
-        elif name == "miss_three":
-            if seq[0].get("attrs", {}).get("points") != 3:
-                continue
-        elif name == "miss_layup":
-            if seq[-1].get("attrs", {}).get("kind") != "offensive":
-                continue
-        elif name == "dunk":
-            sh_kind = seq[0].get("attrs", {}).get("kind")
-            if sh_kind not in ("dunk", "dunk_onehand"):
-                continue
-            if float(frames[seq[0]["frame"]]["ball_pos"][2]) < 3.09:
-                continue
-        elif name == "make_floater":
-            if seq[0].get("attrs", {}).get("kind") != "floater" or seq[-1].get("attrs", {}).get("points") != 2:
-                continue
-        elif name == "miss_floater":
-            # Clean rim miss without awkward prior backboard-edge graze
-            if any(e["type"] == "backboard_hit" and seq[0]["frame"] <= e["frame"] <= seq[1]["frame"] for e in win_ev):
-                continue
-        elif name == "steal_dribble":
-            if seq[0].get("attrs", {}).get("kind") != "strip" or seq[1]["team"] != seq[2]["team"]:
-                continue
-        elif name == "deflection":
-            if seq[1].get("attrs", {}).get("kind") == "strip":
-                continue
-
-        pre_s = 1.25 if name in ("tov_travel", "tov_step_out", "foul_reach", "steal_dribble") else 1.05
-        post_s = 1.05
-        anchor_first = seq[0]["frame"]
-        if name in ("make_three", "miss_jumper", "miss_three", "make_layup", "miss_layup", "dunk", "make_floater", "miss_floater", "make_hook", "foul_shooting"):
-            sh_st = next((e["frame"] for e in reversed(win_ev) if e["type"] == "shot_start" and e["frame"] <= seq[0]["frame"]), seq[0]["frame"] - 10)
-            anchor_first = sh_st
-        first = max(c0, anchor_first - int(round(pre_s * fps)))
-        if c0 > 0 and first <= c0 + 1:
-            first = c0 + 2
-        last = min(c1, seq[-1]["frame"] + int(round(post_s * fps)))
-        if last - seq[-1]["frame"] < int(0.55 * fps):
-            continue
-        if anchor_first - first < int(0.45 * fps):
-            continue
-        if any(frames[k]["cut"] for k in range(first + 1, last + 1)):
-            continue
-        return first, last, [e["frame"] for e in seq]
-    return None
+    return first, last, [e["frame"] for e in seq]
 
 
-def _steer_phase_camera(name: str, court, frames_slice: list[dict], events_slice: list[dict], cam: dict, width: int, height: int, fps: float):
+def _steer_phase_camera(
+    name: str, court, frames_slice: list[dict], events_slice: list[dict], cam: dict, width: int, height: int, fps: float
+):
     """For dead-ball/phase clips where action moves away from the ball (break, timeout, period_end, game_end, pregame_warmup),
     smoothly steer look-at and focal length from the EXISTING broadcast camera rig (preserving cam_pos 100%)."""
     if name not in ("break", "timeout", "period_end", "game_end", "pregame_warmup"):
@@ -591,7 +312,9 @@ def _steer_phase_camera(name: str, court, frames_slice: list[dict], events_slice
             w = np.exp(-d / 6.0)
             cen_b = (P * w[:, None]).sum(0) / w.sum()
             live_tgt = np.array([0.6 * bp[0] + 0.4 * cen_b[0], 0.6 * bp[1] + 0.4 * cen_b[1], 1.1])
-            phase_tgt = np.array([cen_all[0] * (0.35 if name == "game_end" else 0.6), cen_all[1] * (0.35 if name == "game_end" else 0.75), 1.1])
+            phase_tgt = np.array(
+                [cen_all[0] * (0.35 if name == "game_end" else 0.6), cen_all[1] * (0.35 if name == "game_end" else 0.75), 1.1]
+            )
             tgt = (1.0 - alpha) * live_tgt + alpha * phase_tgt
             pts_xy = P
             pad = 1.25
@@ -623,8 +346,7 @@ def _steer_phase_camera(name: str, court, frames_slice: list[dict], events_slice
 
 
 def _validate_candidate(name: str, cfg: dict, res: dict, first: int, last: int, p_frames: list[int]) -> tuple[bool, str]:
-    g = res["game"]
-    c = g.c
+    c = res["court"]
     frames = res["frames"]
     events = res["events"]
     fps = cfg["fps"]
@@ -650,7 +372,18 @@ def _validate_candidate(name: str, cfg: dict, res: dict, first: int, last: int, 
     _steer_phase_camera(name, c, frames[first : last + 1], ev_slice, cam_s, cfg["width"], cfg["height"], fps)
 
     # 2) Physics, spacing, OOB, and referee checks across [first, last]
-    allow_oob_names = {"inbound", "outlet_break", "tov_step_out", "pregame_warmup", "tipoff", "timeout", "break", "period_end", "game_end", "and_one"}
+    allow_oob_names = {
+        "inbound",
+        "outlet_break",
+        "tov_step_out",
+        "pregame_warmup",
+        "tipoff",
+        "timeout",
+        "break",
+        "period_end",
+        "game_end",
+        "and_one",
+    }
     for idx in range(first, last + 1):
         fr = frames[idx]
         P = fr["pos"]
@@ -659,14 +392,14 @@ def _validate_candidate(name: str, cfg: dict, res: dict, first: int, last: int, 
         diff = pl_pos[:, None, :] - pl_pos[None, :, :]
         dist = np.linalg.norm(diff, axis=-1) + np.eye(10) * 9.0
         min_sep = float(dist.min())
-        sep_floor = 0.56 if name == "tov_charge" else 0.64
+        sep_floor = 0.56 if name in ("tov_charge", "foul_reach", "foul_shooting", "and_one") else 0.64
         if min_sep < sep_floor:
             return False, f"pelvis_overlap_{min_sep:.2f}"
 
         # Off-ball out-of-bounds check during live play
-        if name not in allow_oob_names and not fr["dead"]:
-            if np.any(np.abs(pl_pos[:, 0]) > L + 0.12) or np.any(np.abs(pl_pos[:, 1]) > W + 0.12):
-                return False, "live_player_oob"
+        outside = np.any(np.abs(pl_pos[:, 0]) > L + 0.12) or np.any(np.abs(pl_pos[:, 1]) > W + 0.12)
+        if name not in allow_oob_names and not fr["dead"] and outside:
+            return False, "live_player_oob"
 
         # Referee lane intrusion check (never inside the painted lane during live play or FT)
         if name not in ("jump_ball", "tipoff", "pregame_warmup", "timeout", "break", "period_end", "game_end") and len(P) > 10:
@@ -686,7 +419,7 @@ def _validate_candidate(name: str, cfg: dict, res: dict, first: int, last: int, 
         return False, "missing_primary_event"
 
     if name == "inbound":
-        inb_ev, pass_ev, fb_ev, _ = seq
+        inb_ev, _pass_ev, fb_ev, _ = seq
         if abs(inb_ev["xy"][1]) <= W:
             return False, "inbound_not_sideline"
         if not c.in_bounds(fb_ev["xy"], margin=0.25):
@@ -697,7 +430,7 @@ def _validate_candidate(name: str, cfg: dict, res: dict, first: int, last: int, 
             return False, "step_out_not_over_sideline"
     elif name == "tov_bad_pass_oob":
         oob_ev = seq[1]
-        bp = frames[oob_ev["frame"]]["ball_pos"]
+        bp = oob_ev["xy"]
         if abs(bp[1]) <= W or abs(bp[0]) > L - 0.8:
             return False, "bad_pass_not_sideline"
     elif name == "tov_travel":
@@ -709,15 +442,19 @@ def _validate_candidate(name: str, cfg: dict, res: dict, first: int, last: int, 
         if np.linalg.norm(frames[idx]["pos"][viol_ev["player"]] - frames[kf]["pos"][viol_ev["player"]]) <= 1.18:
             return False, "travel_distance_short"
     elif name == "tov_charge":
-        foul_ev = seq[1]
+        foul_ev = prim_ev
         d_contact = np.linalg.norm(frames[foul_ev["frame"]]["pos"][foul_ev["player"]] - frames[foul_ev["frame"]]["pos"][foul_ev["other"]])
         if d_contact > 0.92:
             return False, "charge_gap_wide"
-        if not any("charge_fall" in frames[k]["action"] for k in range(foul_ev["frame"], min(last + 1, foul_ev["frame"] + 20))):
-            return False, "no_charge_fall"
+        if foul_ev["attrs"].get("kind") != "offensive_charge":
+            return False, "missing_offensive_charge"
     elif name == "foul_reach":
-        foul_ev = seq[1]
-        d_contact = np.linalg.norm(frames[foul_ev["frame"]]["pos"][foul_ev["player"]] - frames[foul_ev["frame"]]["pos"][foul_ev["other"]])
+        foul_ev = prim_ev
+        frame = frames[foul_ev["frame"]]
+        target = foul_ev["other"] if foul_ev["other"] is not None else foul_ev["attrs"].get("victim", frame["ball_holder"])
+        if target < 0 or target == foul_ev["player"]:
+            return False, "missing_reach_target"
+        d_contact = np.linalg.norm(frame["pos"][foul_ev["player"]] - frame["pos"][target])
         if d_contact > 1.38:
             return False, "reach_gap_wide"
     elif name == "period_end":
@@ -782,14 +519,14 @@ def search_one_clip(args_tuple: tuple[int, str]) -> tuple[str, dict]:
         if not ok:
             reasons[why] = reasons.get(why, 0) + 1
             continue
-        return name, dict(
-            name=name,
-            cfg=cfg,
-            first=int(first),
-            last=int(last),
-            p_frames=[int(x) for x in p_frames],
-            attempts=attempt + 1,
-        )
+        return name, {
+            "name": name,
+            "cfg": cfg,
+            "first": int(first),
+            "last": int(last),
+            "p_frames": [int(x) for x in p_frames],
+            "attempts": attempt + 1,
+        }
     raise RuntimeError(f"Failed to find valid candidate for {name!r} after 180 seeds; reasons={reasons}")
 
 
@@ -806,7 +543,7 @@ def run_search(only: list[str] | None = None, force: bool = False) -> dict[str, 
     with ProcessPoolExecutor(max_workers=min(8, max(1, len(targets)))) as pool:
         futs = {pool.submit(search_one_clip, item): item[1] for item in targets}
         for fut in as_completed(futs):
-            nm = futs[fut]
+            futs[fut]
             name, entry = fut.result()
             existing[name] = entry
             MANIFEST_PATH.write_text(json.dumps({n: existing[n] for n in ALL_CLIPS if n in existing}, indent=2))
@@ -829,16 +566,21 @@ def _slice_scene_and_gt(name: str, prep_dir: Path, edit_dir: Path, first: int, l
         if name not in ("break", "timeout", "period_end", "game_end", "pregame_warmup"):
             return
         c = get_court(scene["court"])
-        fr_tmp = [dict(pos=gt["pos"][i], ball_pos=gt["ball_pos"][i]) for i in range(count)]
-        cam_tmp = dict(K=gt["cam_K"], R=gt["cam_R"], t=gt["cam_t"],
-                       pos=gt["cam_pos"], R_blender=gt["cam_R_blender"], f_mm=gt["cam_f"])
+        fr_tmp = [{"pos": gt["pos"][i], "ball_pos": gt["ball_pos"][i]} for i in range(count)]
+        cam_tmp = {
+            "K": gt["cam_K"],
+            "R": gt["cam_R"],
+            "t": gt["cam_t"],
+            "pos": gt["cam_pos"],
+            "R_blender": gt["cam_R_blender"],
+            "f_mm": gt["cam_f"],
+        }
         _steer_phase_camera(name, c, fr_tmp, events, cam_tmp, int(scene["width"]), int(scene["height"]), fps)
 
     slice_clip(prep_dir, edit_dir, first, last, camera_hook=_hook)
 
 
-def run_render(only: list[str] | None = None, force: bool = False,
-               gpus: str | None = None, workers: int | None = None):
+def run_render(only: list[str] | None = None, force: bool = False, gpus: str | None = None, workers: int | None = None):
     from sim2rim.backends.local import parse_gpus
     from sim2rim.export.post import postprocess_frames
     from sim2rim.pipeline import prepare_clip, run_blender
@@ -865,31 +607,31 @@ def run_render(only: list[str] | None = None, force: bool = False,
         done_flag = clip_work / "done.ok"
         out_mp4 = GALLERY_DIR / f"{name}.mp4"
 
-        if not force and done_flag.exists() and out_mp4.exists():
-            meta = json.loads(done_flag.read_text())
-            if meta.get("seed") == cfg_dict["seed"] and meta.get("first") == first and meta.get("last") == last:
-                print(f"  [cached] {name}", flush=True)
-                return name
+        # Reuse only frames belonging to the exact requested candidate.
+        plan = clip_work / "plan.json"
+        reuse = not force and plan.is_file() and json.loads(plan.read_text()) == entry
+        if reuse and done_flag.is_file() and out_mp4.is_file() and json.loads(done_flag.read_text()) == entry:
+            print(f"  [cached] {name}", flush=True)
+            return name
 
         t0 = time.time()
         clip_work.mkdir(parents=True, exist_ok=True)
+        done_flag.unlink(missing_ok=True)
+        if not reuse:
+            plan.unlink(missing_ok=True)
 
         # 1) Reuse already rendered & postprocessed frames when present (unless --force)
-        have_post = (
-            not force
-            and (edit_dir / "frames" / ".post.json").exists()
-            and len(list((edit_dir / "frames").glob("rgb_*.jpg"))) == count
-        )
+        have_post = reuse and (edit_dir / "frames" / ".post.json").exists() and len(list((edit_dir / "frames").glob("rgb_*.jpg"))) == count
         if not have_post:
             # Prepare locally (simulate + camera + scene randomization)
-            if force or not (prep_dir / "scene.json").exists():
+            if not reuse or not (prep_dir / "scene.json").exists():
                 if prep_dir.exists():
                     shutil.rmtree(prep_dir)
                 prepare_clip(cfg, str(prep_dir), progress=lambda *_: None)
 
             # 2) Slice [first : last + 1] cleanly into edit_dir
             _slice_scene_and_gt(name, prep_dir, edit_dir, first, last)
-            (clip_work / "plan.json").write_text(json.dumps([first, last, entry["p_frames"]]))
+            plan.write_text(json.dumps(entry))
 
             # 3) Render RGB in local Blender (EEVEE 1280x720 @ 24fps)
             env = None
@@ -914,21 +656,40 @@ def run_render(only: list[str] | None = None, force: bool = False,
         tmp_mp4 = GALLERY_DIR / f".{name}.tmp.mp4"
         subprocess.run(
             [
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-framerate", str(int(cfg_dict["fps"])),
-                "-start_number", "1",
-                "-i", str(edit_dir / "frames" / "rgb_%04d.jpg"),
-                "-frames:v", str(count),
-                "-c:v", "libx264", "-threads", "3", "-crf", "17",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                "-f", "mp4",
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-framerate",
+                str(int(cfg_dict["fps"])),
+                "-start_number",
+                "1",
+                "-i",
+                str(edit_dir / "frames" / "rgb_%04d.jpg"),
+                "-frames:v",
+                str(count),
+                "-c:v",
+                "libx264",
+                "-threads",
+                "3",
+                "-crf",
+                "17",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
                 str(tmp_mp4),
             ],
             check=True,
         )
         os.replace(tmp_mp4, out_mp4)
-        done_flag.write_text(json.dumps(dict(seed=cfg_dict["seed"], first=first, last=last)))
-        print(f"  [rendered] {name:<18s} {count:3d}f ({count / cfg_dict['fps']:.2f}s) in {time.time() - t0:.1f}s -> {out_mp4.name}", flush=True)
+        done_flag.write_text(json.dumps(entry))
+        print(
+            f"  [rendered] {name:<18s} {count:3d}f ({count / cfg_dict['fps']:.2f}s) in {time.time() - t0:.1f}s -> {out_mp4.name}",
+            flush=True,
+        )
         return name
 
     t_all = time.time()
@@ -949,16 +710,29 @@ def run_render(only: list[str] | None = None, force: bool = False,
     print(f"[render] all {len(targets)} clip(s) rendered & encoded in {time.time() - t_all:.1f}s", flush=True)
 
 
-def verify_and_publish() -> list[tuple[str, float, float, str]]:
-    manifest = json.loads(MANIFEST_PATH.read_text())
+def _publish_targets(only):
+    """Require a complete, current render for each requested and indexed clip."""
+    targets = only or ALL_CLIPS
     assert set(TABLE) == set(ALL_CLIPS), "TABLE keys mismatch ALL_CLIPS"
     mp4s = {p.stem for p in GALLERY_DIR.glob("*.mp4")}
-    missing = set(ALL_CLIPS) - mp4s
+    missing = set(targets) - mp4s
     if missing:
         raise RuntimeError(f"Missing MP4s in {GALLERY_DIR}: {sorted(missing)}")
 
+    # A partial refresh must retain all other videos in the local index.
+    targets = [name for name in ALL_CLIPS if name in mp4s]
+    manifest = json.loads(MANIFEST_PATH.read_text())
+    for name in targets:
+        done = WORK_DIR / name / "done.ok"
+        if not done.is_file() or json.loads(done.read_text()) != manifest.get(name):
+            raise RuntimeError(f"{name}: render missing or stale, run render before publish")
+    return targets
+
+
+def verify_and_publish(only=None) -> list[tuple[str, float, float, str]]:
+    targets = _publish_targets(only)
     rows_by_name: dict[str, tuple[float, float, str]] = {}
-    for name in ALL_CLIPS:
+    for name in targets:
         edit_dir = WORK_DIR / name / "edit"
         mp4_path = GALLERY_DIR / f"{name}.mp4"
         j = json.loads((edit_dir / "scene.json").read_text())
@@ -973,23 +747,27 @@ def verify_and_publish() -> list[tuple[str, float, float, str]]:
         probe = json.loads(
             subprocess.check_output(
                 [
-                    "ffprobe", "-v", "error", "-select_streams", "v:0",
-                    "-show_entries", "stream=width,height,nb_frames,r_frame_rate",
-                    "-of", "json", str(mp4_path),
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height,nb_frames,r_frame_rate",
+                    "-of",
+                    "json",
+                    str(mp4_path),
                 ]
             )
         )["streams"][0]
-        assert int(probe["width"]) == 1280 and int(probe["height"]) == 720, (name, probe)
+        assert int(probe["width"]) == j["width"] and int(probe["height"]) == j["height"], (name, probe)
         assert int(probe["nb_frames"]) == count, (name, probe["nb_frames"], count)
         num, den = map(int, probe["r_frame_rate"].split("/"))
         assert abs(num / den - fps) < 1e-6, (name, probe["r_frame_rate"], fps)
 
         # Verify zero unexpected cuts
         n_cuts = int(np.sum(g["cut"][1:]))
-        if name == "and_one":
-            assert n_cuts == 1, (name, n_cuts)
-        else:
-            assert n_cuts == 0, (name, n_cuts)
+        assert n_cuts == 0 or (name == "tov_bad_pass_oob" and n_cuts == 1), (name, n_cuts)
 
         # Match event sequence on sliced clip events (0-indexed from clip frame 0!)
         seq = _match_subsequence(j["events"], SEQS[name])
@@ -1004,13 +782,15 @@ def verify_and_publish() -> list[tuple[str, float, float, str]]:
         prim_ev = next(e for e in seq if e["type"] == prim_type)
         t_event = prim_ev["frame"] / fps
         assert 0.0 <= t_event <= duration, (name, t_event, duration)
-        assert count - 1 - seq[-1]["frame"] >= int(0.45 * fps), (name, seq[-1]["frame"], count)
+        assert seq[-1]["frame"] < count, (name, seq[-1]["frame"], count)
+        if name in GALLERY_OUTCOMES:
+            assert matching_event(seq, event_selector(name)), name
 
         if name in ("and_one", "putback", "tipoff", "game_end"):
             extra_spec = {
                 "and_one": [("foul", "Foul"), ("free_throw", "Free throw"), ("made", "Free throw scored")],
                 "putback": [("missed", "Miss"), ("rebound", "Rebound"), ("made", "Putback scored")],
-                "tipoff": [("jump_ball", "Toss"), ("recovery", "Possession secured")],
+                "tipoff": [("jump_ball", "Toss"), ("catch", "Possession secured")],
                 "game_end": [("handshake", "Handshake")],
             }[name]
             marks = []
@@ -1030,22 +810,26 @@ def verify_and_publish() -> list[tuple[str, float, float, str]]:
         "",
     ]
     for title, group in (("Game starts and phases", GALLERY_STARTS), ("Possession outcomes", GALLERY_OUTCOMES)):
+        if not set(group).intersection(targets):
+            continue
         lines.extend([f"## {title}", "", "| Clip | Event | Length | What to watch |", "| --- | ---: | ---: | --- |"])
         for nm in group:
+            if nm not in targets:
+                continue
             t_ev, dur, desc = rows_by_name[nm]
             lines.append(f"| [{nm}]({nm}.mp4) | {t_ev:.2f} s | {dur:.2f} s | {desc} |")
         lines.append("")
 
     readme_path = GALLERY_DIR / "README.md"
     readme_path.write_text("\n".join(lines))
-    print(f"[publish] verified all {len(ALL_CLIPS)} MP4s and updated {readme_path}", flush=True)
-    return [(nm, *rows_by_name[nm]) for nm in ALL_CLIPS]
+    print(f"[publish] verified {len(targets)} MP4s and updated {readme_path}", flush=True)
+    return [(nm, *rows_by_name[nm]) for nm in targets]
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("stage", choices=["search", "render", "publish", "all"])
-    ap.add_argument("--clips", nargs="*", help="optional subset of clip names")
+    ap.add_argument("--clips", nargs="*", choices=ALL_CLIPS, help="optional subset of clip names")
     ap.add_argument("--force", action="store_true", help="re-render even if cached done.ok exists")
     ap.add_argument("--gpus", default=None, help="local GPU IDs (`auto` or comma list like `0,1`)")
     ap.add_argument("--workers", type=int, default=None, help="parallel render workers (default: GPU count or 1)")
@@ -1056,7 +840,7 @@ def main():
     if args.stage in ("render", "all"):
         run_render(args.clips, force=args.force, gpus=args.gpus, workers=args.workers)
     if args.stage in ("publish", "all"):
-        verify_and_publish()
+        verify_and_publish(args.clips)
 
 
 if __name__ == "__main__":

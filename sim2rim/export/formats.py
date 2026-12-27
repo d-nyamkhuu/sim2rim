@@ -220,6 +220,10 @@ def write_tracknet(clip_dir, clip, frames) -> None:
     Path(d, "ball_extended.csv").write_text("\n".join(ext) + "\n")
 
 
+# ActivityNet names its subsets. A custom bulk split keeps its own name.
+_SUBSETS = {"train": "training", "val": "validation", "valid": "validation", "test": "testing"}
+
+
 def write_events(clip_dir, clip, frames) -> None:
     d = os.path.join(clip_dir, "labels", "events")
     os.makedirs(d, exist_ok=True)
@@ -229,14 +233,15 @@ def write_events(clip_dir, clip, frames) -> None:
     for e in clip["events"]:
         if e["type"] == "floor_bounce":
             continue
-        fr, visible = vis_frames.get(e["frame"]), "visible"
+        fr = vis_frames.get(e["frame"])
+        visible = "visible" if fr is not None and e.get("observed", True) else "not shown"
         if fr is not None and e.get("player") is not None:
             o = next((o for o in fr["objects"] if o["track_id"] == e["player"]), None)
             if o is not None and not o["in_view"]:
                 visible = "not shown"
         ms = int(round(e["t"] * 1000))
         ann.append(dict(gameTime=_game_clock(ms), label=e["type"], position=str(ms), frame=e["frame"],
-                        team=team_name.get(e["team"], "not applicable"), visibility=visible,
+                        team=team_name.get(e["team"], "not applicable"), visibility=visible, observed=e.get("observed", True),
                         player=e.get("player"), other=e.get("other"), xy=e.get("xy"), attributes=e.get("attrs", {})))
     _dump_json(os.path.join(d, "Labels-v2.json"), dict(UrlLocal=clip["clip_id"], annotations=ann, labels=EVENT_LABELS, fps=fps), indent=1)
     segs = []
@@ -250,9 +255,10 @@ def write_events(clip_dir, clip, frames) -> None:
                         segs.append(dict(label=cur, segment=[round(start / fps, 3), round(fi / fps, 3)],
                                          track_id=frames[0]["objects"][k]["track_id"], frames=[start, fi - 1]))
                     cur, start = lab, fi
+    split = clip.get("split", "train")
     _dump_json(os.path.join(d, "action_segments_activitynet.json"),
                {"version": "sim2rim-0.1", "database": {clip["clip_id"]: dict(
-                   duration=round(len(frames) / fps, 3), subset="training", annotations=segs, fps=fps)}})
+                   duration=round(len(frames) / fps, 3), subset=_SUBSETS.get(split, split), annotations=segs, fps=fps)}})
 
 
 def write_ava(clip_dir, clip, frames, stride=None) -> None:
@@ -425,6 +431,9 @@ def export_from_master(clip_dir, formats, *, rendered=True, id_pass=True):
         raise ValueError(f"Incomplete master records at {folder}")
     use_masks = rendered and id_pass and bool({"coco", "court"}.intersection(formats))
     for frame in frames:
+        for actor in frame["objects"]:
+            if actor["category"] == "referee" and actor["jersey_number"] is None:
+                actor["jersey_number"] = -1
         if use_masks and not (mask := folder / "labels/masks" / f"inst_{frame['frame'] + 1:04d}.png").is_file():
             raise FileNotFoundError(f"Re-export requires the saved instance mask {mask}")
         if rendered and "crops" in formats and not (folder / frame["image"]).is_file():

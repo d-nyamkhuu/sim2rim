@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 G = 9.81
 
@@ -43,6 +42,8 @@ def rot_z(yaw: float) -> np.ndarray:
 
 def rot_axis(axis, angle: float) -> np.ndarray:
     """Rodrigues rotation matrix for `angle` (rad) about `axis`."""
+    from scipy.spatial.transform import Rotation
+
     return Rotation.from_rotvec(unit(np.asarray(axis, dtype=float)) * float(angle)).as_matrix()
 
 
@@ -64,6 +65,8 @@ def orthonormal_frame(z_axis, x_hint) -> np.ndarray:
 
 def rot_to_quat(R: np.ndarray) -> np.ndarray:
     """Rotation matrices [T, 3, 3] -> sign-continuous quaternions [T, 4] (w, x, y, z)."""
+    from scipy.spatial.transform import Rotation
+
     R = np.asarray(R, dtype=float)
     single = R.ndim == 2
     q = Rotation.from_matrix(R[None] if single else R).as_quat(scalar_first=True)

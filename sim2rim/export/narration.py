@@ -41,7 +41,8 @@ def write_play_by_play(clip_dir: str, clip: dict, frames: list[dict]) -> None:
         fi, time = row["frame"], row["time"]
         question = lambda cat, prompt, ans, ev=None: qa.append(
             dict(question=f"At {time:g} seconds, {prompt}?", answer=str(ans), category=cat, evidence_frames=ev or [fi]))
-        for e in row["events"]:
+        observed = [e for e in row["events"] if e.get("observed", True)]
+        for e in observed:
             kind, attrs, pid, dst = e["type"], e["attrs"], e["player"], e["other"]
             who, other, detail, sentence = (actor(pid) if pid in players else None), (actor(dst) if dst in players else None), attrs.get("kind"), None
             if kind in ("possession_change", "recovery", "catch", "out_of_bounds", "shot_start"):
@@ -99,7 +100,7 @@ def write_play_by_play(clip_dir: str, clip: dict, frames: list[dict]) -> None:
                 sentence = f"The referee signals {_label(detail)}"
                 question("officiating", "what does the referee signal", _label(detail))
             elif kind in ("violation", "whistle", "foul"):
-                if kind == "whistle" and any(v["type"] in ("violation", "foul") and v["attrs"].get("kind") == detail for v in row["events"]):
+                if kind == "whistle" and any(v["type"] in ("violation", "foul") and v["attrs"].get("kind") == detail for v in observed):
                     continue
                 reason = _label(detail or kind)
                 sentence = f"The officials call {reason}" + (f" on {who}" if who and kind != "whistle" else "")
@@ -107,7 +108,7 @@ def write_play_by_play(clip_dir: str, clip: dict, frames: list[dict]) -> None:
                     sentence += f" as {other} takes the charge and falls backward"
                 question("officiating", "what is the call", reason)
             elif kind in ("pass", *_EXCHANGE_VERBS) and who and other:
-                if kind == "pass" and detail == "handoff" and any(v["type"] == "handoff" for v in row["events"]):
+                if kind == "pass" and detail == "handoff" and any(v["type"] == "handoff" for v in observed):
                     continue
                 verb = (f"throws a {_label(detail)} pass to" if detail else "passes to") if kind == "pass" else _EXCHANGE_VERBS[kind]
                 sentence = f"{who} {verb} {other}"

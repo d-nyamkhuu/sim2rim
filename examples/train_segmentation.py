@@ -15,8 +15,8 @@ Supports two modes using clips unpacked with ``examples/prepare_hf_subset.py --o
 Examples:
     uv pip install torch torchvision pycocotools pillow numpy
 
-    uv run python examples/train_segmentation.py --data ./sim2rim_seg --mode instance --epochs 3
-    uv run python examples/train_segmentation.py --data ./sim2rim_seg --mode court_lines --epochs 5
+    python examples/train_segmentation.py --data ./sim2rim_seg --mode instance --epochs 3
+    python examples/train_segmentation.py --data ./sim2rim_seg --mode court_lines --epochs 5
 """
 from __future__ import annotations
 
@@ -25,18 +25,19 @@ from collections import defaultdict
 import json
 from pathlib import Path
 
+if __package__:
+    from .clip_data import clip_dirs, require_samples
+else:
+    from clip_data import clip_dirs, require_samples
+
 import numpy as np
 from PIL import Image
 
 
 def discover_instance_samples(data_root: Path, split: str) -> list[dict]:
     """Index frames with pixel-exact COCO RLE masks under ``<data_root>/clips/<split>/``."""
-    split_dir = data_root / "clips" / split
-    if not split_dir.is_dir():
-        return []
-
     samples: list[dict] = []
-    for clip_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+    for clip_dir in clip_dirs(data_root, split):
         coco_path = clip_dir / "labels" / "coco" / "instances_keypoints.json"
         if not coco_path.is_file():
             continue
@@ -68,12 +69,8 @@ def discover_instance_samples(data_root: Path, split: str) -> list[dict]:
 
 def discover_court_line_samples(data_root: Path, split: str) -> list[tuple[Path, Path]]:
     """Index ``(rgb_path, court_line_mask_path)`` pairs under ``<data_root>/clips/<split>/``."""
-    split_dir = data_root / "clips" / split
-    if not split_dir.is_dir():
-        return []
-
     pairs: list[tuple[Path, Path]] = []
-    for clip_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+    for clip_dir in clip_dirs(data_root, split):
         frames_dir = clip_dir / "frames"
         lines_dir = clip_dir / "labels" / "court_lines"
         if not frames_dir.is_dir() or not lines_dir.is_dir():
@@ -86,78 +83,104 @@ def discover_court_line_samples(data_root: Path, split: str) -> list[tuple[Path,
     return pairs
 
 
+class Sim2RimInstanceDataset:
+    def __init__(self, samples: list[dict]) -> None:
+        self.samples = samples
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int):
+        import torch
+        from pycocotools import mask as mask_utils
+
+        item = self.samples[idx]
+        img = np.asarray(Image.open(item["image_path"]).convert("RGB"), dtype=np.float32) / 255.0
+        img_t = torch.from_numpy(img).permute(2, 0, 1)
+
+        h_im, w_im = item["height"], item["width"]
+        boxes, labels, masks = [], [], []
+        for ann in item["annotations"]:
+            x, y, w, h = ann["bbox"]
+            rle = ann["segmentation"]
+            if isinstance(rle["counts"], list):
+                rle = mask_utils.frPyObjects(rle, h_im, w_im)
+            elif isinstance(rle["counts"], str):
+                rle = {"size": rle["size"], "counts": rle["counts"].encode("utf-8")}
+            m = mask_utils.decode(rle)
+            if m.sum() == 0:
+                continue
+            boxes.append([x, y, x + w, y + h])
+            labels.append(int(ann["category_id"]))  # 1..5 (0 = background)
+            masks.append(m.astype(np.uint8))
+
+        if not boxes:
+            target = {
+                "boxes": torch.zeros((0, 4), dtype=torch.float32),
+                "labels": torch.zeros((0,), dtype=torch.int64),
+                "masks": torch.zeros((0, h_im, w_im), dtype=torch.uint8),
+            }
+        else:
+            target = {
+                "boxes": torch.tensor(boxes, dtype=torch.float32),
+                "labels": torch.tensor(labels, dtype=torch.int64),
+                "masks": torch.from_numpy(np.stack(masks, axis=0)),
+            }
+        return img_t, target
+
+class CourtLineDataset:
+    def __init__(self, pairs: list[tuple[Path, Path]], size: tuple[int, int]) -> None:
+        self.pairs = pairs
+        self.w, self.h = size
+        self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
+        self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def __getitem__(self, idx: int):
+        import torch
+
+        img_p, mask_p = self.pairs[idx]
+        img = Image.open(img_p).convert("RGB").resize((self.w, self.h), Image.BILINEAR)
+        mask = Image.open(mask_p).convert("L").resize((self.w, self.h), Image.NEAREST)
+        arr = np.asarray(img, dtype=np.float32).transpose(2, 0, 1) / 255.0
+        arr = (arr - self.mean) / self.std
+        m = (np.asarray(mask, dtype=np.uint8) > 127).astype(np.float32)[None, ...]
+        return torch.from_numpy(arr), torch.from_numpy(m)
+
+def collate_instances(batch):
+    return tuple(zip(*batch))
+
+
 def train_instance(args: argparse.Namespace) -> None:
-    from pycocotools import mask as mask_utils
     import torch
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models.detection import MaskRCNN_ResNet50_FPN_V2_Weights, maskrcnn_resnet50_fpn_v2
     from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
     from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
 
-    class Sim2RimInstanceDataset(Dataset):
-        def __init__(self, samples: list[dict]) -> None:
-            self.samples = samples
-
-        def __len__(self) -> int:
-            return len(self.samples)
-
-        def __getitem__(self, idx: int):
-            item = self.samples[idx]
-            img = np.asarray(Image.open(item["image_path"]).convert("RGB"), dtype=np.float32) / 255.0
-            img_t = torch.from_numpy(img).permute(2, 0, 1)
-
-            h_im, w_im = item["height"], item["width"]
-            boxes, labels, masks = [], [], []
-            for ann in item["annotations"]:
-                x, y, w, h = ann["bbox"]
-                rle = ann["segmentation"]
-                if isinstance(rle["counts"], list):
-                    rle = mask_utils.frPyObjects(rle, h_im, w_im)
-                elif isinstance(rle["counts"], str):
-                    rle = {"size": rle["size"], "counts": rle["counts"].encode("utf-8")}
-                m = mask_utils.decode(rle)
-                if m.sum() == 0:
-                    continue
-                boxes.append([x, y, x + w, y + h])
-                labels.append(int(ann["category_id"]))  # 1..5 (0 = background)
-                masks.append(m.astype(np.uint8))
-
-            if not boxes:
-                target = {
-                    "boxes": torch.zeros((0, 4), dtype=torch.float32),
-                    "labels": torch.zeros((0,), dtype=torch.int64),
-                    "masks": torch.zeros((0, h_im, w_im), dtype=torch.uint8),
-                }
-            else:
-                target = {
-                    "boxes": torch.tensor(boxes, dtype=torch.float32),
-                    "labels": torch.tensor(labels, dtype=torch.int64),
-                    "masks": torch.from_numpy(np.stack(masks, axis=0)),
-                }
-            return img_t, target
 
     train_samples = discover_instance_samples(args.data, "train")
-    val_samples = discover_instance_samples(args.data, "val")
-    if not train_samples:
-        train_samples = val_samples
     if not train_samples:
         raise RuntimeError(f"No COCO RLE instance masks found under {args.data}. Run prepare_hf_subset.py --only-with-masks.")
 
     if args.max_samples:
         train_samples = train_samples[: args.max_samples]
-        val_samples = val_samples[: max(1, args.max_samples // 4)]
 
     loader = DataLoader(
         Sim2RimInstanceDataset(train_samples),
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.workers,
-        collate_fn=lambda batch: tuple(zip(*batch)),
+        collate_fn=collate_instances,
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
     num_classes = 6  # background + 5 Sim2Rim classes (player, referee, ball, rim, backboard)
-    model = maskrcnn_resnet50_fpn_v2(weights=MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT)
+    model = maskrcnn_resnet50_fpn_v2(
+        weights=None if args.from_scratch else MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT, weights_backbone=None,
+    )
     in_feats = model.roi_heads.box_predictor.cls_score.in_features
     model.roi_heads.box_predictor = FastRCNNPredictor(in_feats, num_classes)
     in_feats_mask = model.roi_heads.mask_predictor.conv5_mask.in_channels
@@ -193,51 +216,33 @@ def train_instance(args: argparse.Namespace) -> None:
 def train_court_lines(args: argparse.Namespace) -> None:
     import torch
     import torch.nn as nn
-    from torch.utils.data import DataLoader, Dataset
+    from torch.utils.data import DataLoader
     from torchvision.models.segmentation import DeepLabV3_ResNet50_Weights, deeplabv3_resnet50
 
-    class CourtLineDataset(Dataset):
-        def __init__(self, pairs: list[tuple[Path, Path]], size: tuple[int, int]) -> None:
-            self.pairs = pairs
-            self.w, self.h = size
-            self.mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
-            self.std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
-
-        def __len__(self) -> int:
-            return len(self.pairs)
-
-        def __getitem__(self, idx: int):
-            img_p, mask_p = self.pairs[idx]
-            img = Image.open(img_p).convert("RGB").resize((self.w, self.h), Image.BILINEAR)
-            mask = Image.open(mask_p).convert("L").resize((self.w, self.h), Image.NEAREST)
-            arr = np.asarray(img, dtype=np.float32).transpose(2, 0, 1) / 255.0
-            arr = (arr - self.mean) / self.std
-            m = (np.asarray(mask, dtype=np.uint8) > 127).astype(np.float32)[None, ...]
-            return torch.from_numpy(arr), torch.from_numpy(m)
 
     train_pairs = discover_court_line_samples(args.data, "train")
     val_pairs = discover_court_line_samples(args.data, "val")
-    if not train_pairs:
-        train_pairs = val_pairs
-    if not train_pairs:
-        raise RuntimeError(f"No court_lines PNG masks found under {args.data}. Run prepare_hf_subset.py --only-with-masks.")
-
+    require_samples(train_pairs, val_pairs, "court line masks (use --only-with-masks)")
     if args.max_samples:
         train_pairs = train_pairs[: args.max_samples]
         val_pairs = val_pairs[: max(2, args.max_samples // 4)]
+    if args.batch_size < 2 or len(train_pairs) < 2:
+        raise ValueError("DeepLab training needs at least two samples per batch for BatchNorm")
 
     size = (640, 360)
     train_loader = DataLoader(
         CourtLineDataset(train_pairs, size), batch_size=args.batch_size, shuffle=True,
-        num_workers=args.workers, drop_last=len(train_pairs) >= args.batch_size,
+        num_workers=args.workers, drop_last=len(train_pairs) % args.batch_size == 1,
     )
     val_loader = DataLoader(
-        CourtLineDataset(val_pairs or train_pairs[:4], size), batch_size=args.batch_size,
+        CourtLineDataset(val_pairs, size), batch_size=args.batch_size,
         shuffle=False, num_workers=args.workers,
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
-    model = deeplabv3_resnet50(weights=DeepLabV3_ResNet50_Weights.DEFAULT)
+    model = deeplabv3_resnet50(
+        weights=None if args.from_scratch else DeepLabV3_ResNet50_Weights.DEFAULT, weights_backbone=None,
+    )
     model.classifier[4] = nn.Conv2d(256, 1, kernel_size=1)
     if model.aux_classifier is not None:
         model.aux_classifier[4] = nn.Conv2d(256, 1, kernel_size=1)
@@ -293,9 +298,10 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--lr", type=float, default=1e-4)
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--max-samples", type=int, default=None, help="Optional cap on training frames for smoke tests")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--from-scratch", action="store_true", help="Use random initialization without downloading weights")
     args = ap.parse_args()
 
     if args.mode == "instance":

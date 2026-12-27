@@ -195,10 +195,99 @@ def _bridge_hollows(verts, polys, direction, amount):
         verts += (0.65 * amount * np.maximum(((W @ verts - verts) * direction).sum(1), 0))[:, None] * direction
 
 
-def _jersey_offset(z, normals, hip_z, chest_z, scale, fit):
-    waist = np.clip((chest_z - z) / (chest_z - hip_z), 0, 1)
-    return scale * (0.008 + 0.006 * waist + fit * np.sin(np.pi * waist) * (
-        0.004 + 0.001 * np.cos(6 * np.arctan2(normals[:, 1], normals[:, 0]))) + 0.003 * (1 - waist) * abs(normals[:, 0]))
+def _jersey_offset(verts, hip_z, chest_z, scale, fit):
+    """Loose body panel with a gathered lower edge. Coordinates are in rest metres."""
+    x, y, z = verts.T / scale
+    z = z - hip_z / scale
+    angle = np.arctan2(y + 0.02, x)
+    depth = np.clip(1 - z / ((chest_z - hip_z) / scale), 0, 1)
+    # Inclined compression folds collect above the waistband. Keep the
+    # number panel quieter and give each cut its own pleat pattern.
+    phase = 4.5 * fit + 1.8 * np.sin(2 * angle + z * 8)
+    pleats = np.cos(8 * angle + phase + z * 6) + 0.5 * np.sin(5 * angle - phase)
+    crease = z - 0.064 + 0.019 * np.sin(3 * angle + fit) + 0.04 * x
+    gather = np.exp(-(crease / 0.074) ** 2) * (0.002 + 0.010 * np.cos(68 * crease))
+    release = np.clip(z / 0.065, 0, 1)
+    slack = 0.013 + 0.014 * depth + gather + (0.003 + 0.006 * depth) * pleats
+    return scale * (0.011 + 0.008 * depth + (0.5 + 0.5 * fit) * slack * (0.5 + 0.5 * release))
+
+
+def _leg_swing_mask(lateral, sign):
+    """Distribute thigh swing across the joining panel without a hard crease."""
+    weight = np.clip(sign * lateral / 0.035, 0, 1)
+    return weight ** 2 * (3 - 2 * weight)
+
+
+def _cloth_lag(points, fps, cuts):
+    """Velocity relative to a short trailing mean, reset across play discontinuities."""
+    vel = np.diff(points, axis=0, prepend=points[:1]) * fps
+    lag = np.zeros_like(vel, dtype=float)
+    decay = np.exp(-1.0 / (0.105 * fps))
+    for i in range(1, len(points)):
+        # Two samples are needed for the first velocity in each play.
+        if i == 1 or (cuts is not None and (cuts[i] or cuts[i - 1])):
+            continue
+        lag[i] = decay * (lag[i - 1] + vel[i - 1] - vel[i])
+    return lag
+
+
+def _waist_panel(verts, skin, weights, names, hip_z, scale, jersey, body):
+    """Span both hips with one panel, including the unstitched edge of the jersey."""
+    x, y, z = skin.T
+    height = (z - hip_z) / scale
+    # A continuous waistband follows the pelvis. Release the thighs
+    # progressively below it so a lifted knee cannot fold the shirt in half.
+    band = np.clip((0.21 - height) / 0.165, 0, 1)
+    band *= np.clip((height + 0.16) / 0.14, 0, 1)
+    band = band ** 2 * (3 - 2 * band)
+    rear = np.clip((y / scale + 0.060) / 0.14, 0, 1)
+    # Keep the overlapping front edges on the same bone while a knee
+    # rises. Hand control back to the thigh below the waist.
+    belt = np.clip((height + 0.085) / 0.095, 0, 1)
+    share = band * (0.38 + 0.55 * (rear + (1 - rear) * belt))
+    for side in ("l", "r"):
+        thigh = names.index("thigh_" + side)
+        transfer = weights[:, thigh] * share
+        weights[:, thigh] -= transfer
+        weights[:, names.index("pelvis")] += transfer
+
+    # Fit the two layers to the same hip section. The section spans the
+    # centre hollow, where following individual skin normals inverts quads.
+    rim = body[abs(body[:, 2] - hip_z) < 0.060 * scale]
+    if not len(rim):
+        return
+    # Measure at the belt line. Below it the section already widens over
+    # the thighs. Avoid carrying that extra width up onto the torso.
+    width = max(float(np.max(abs(rim[:, 0]) - 0.20 * abs(rim[:, 2] - hip_z))), 1e-6)
+    front, back = rim[:, 1].min(), rim[:, 1].max()
+    center = (back + front) / 2 if front < 0 < back else 0.0
+    depth = max(back - center, 1e-6)
+    u, v = x / width, (y - center) / depth
+    a = np.arctan2(v, u)
+    # Let the panel taper immediately above the hip. Carrying full seat
+    # depth up the back makes a horizontal roll just below the number.
+    taper = np.clip(height, 0, 0.16)
+    ease = scale * (0.021 + 0.003 * np.sin(7 * a + height * 8)) if jersey else 0.002 * scale
+    # In front, make room for the abdomen instead of cinching the hem
+    # under it. A small amount of slack there also clears the rising thigh.
+    radius = ease + scale * ((0.08 - 0.22 * rear) if jersey else -0.14) * taper
+    radius += scale * np.maximum(-height, 0) * (0.08 + 0.12 * np.cos(a) ** 2)
+    # Keep the target outside fuller sections without tracing hollows.
+    # Release the inner legs before the two panels split at the crotch.
+    distance = np.hypot(u, v)
+    gap = scale * (0.014 if jersey else 0.001)
+    rx = np.maximum(width + radius, width * distance + gap)
+    ry = np.maximum(depth + radius, depth * distance + gap)
+    blend = band * np.clip((distance - 0.25) / 0.32, 0, 1)
+    outer = np.maximum(abs(x) / scale - 0.01, y / scale)
+    blend *= np.clip(np.maximum(height + 0.10, outer) / 0.05, 0, 1)
+    verts[:, 0] += blend * (rx * np.cos(a) - verts[:, 0])
+    verts[:, 1] += blend * (ry * np.sin(a) + center - verts[:, 1])
+    if jersey:
+        # Preserve the rounded edge from _fit_shell_edges and compensate for
+        # the lower front cut. Fade the lift smoothly into the torso panel.
+        lift = np.clip((0.04 - y / scale) / 0.16, 0, 1)
+        verts[:, 2] += band * scale * (0.016 + 0.010 * lift + 0.003 * np.sin(4 * a))
 
 
 def _drape_jersey(verts, skin, normals, polys, clearance, hip_z, chest_z, tree):
@@ -264,13 +353,10 @@ def _tailor_openings(verts, weights, ease, polys, uvs, fabric_faces, chest_z):
     return np.array(cut_v), np.array(cut_w), np.array(cut_e), faces, loops, np.array(skin)
 
 
-def _neckline_distance(verts, polys, chest_z):
-    edges = _boundary_edges(polys)
-    edges = edges[np.all(verts[edges, 2] > chest_z, axis=1)]
-    seed = set(edges[np.prod(verts[edges, 0], axis=1) <= 0].ravel())
-    neck = np.concatenate([c for c in trimesh.graph.connected_components(edges) if seed.intersection(c)]) if seed else np.zeros(0, int)
-    dist = np.full(len(verts), np.ptp(verts[:, 2]))
-    for a, b in edges[np.isin(edges, neck).any(1)]:
+def _binding_distance(verts, polys):
+    """Rest distance to the cut, including armholes and irregular hems."""
+    dist = np.full(len(verts), 0.10)
+    for a, b in _boundary_edges(polys):
         e = verts[b] - verts[a]
         t = np.clip(((verts - verts[a]) @ e) / max(e @ e, 1e-12), 0, 1)
         dist = np.minimum(dist, np.linalg.norm(verts - verts[a] - t[:, None] * e, axis=1))
@@ -283,6 +369,48 @@ def _shorts_weights(weights, names):
         weights[:, names.index("thigh_" + side)] += weights[:, calf]
         weights[:, calf] = 0
     return weights / np.maximum(weights.sum(1, keepdims=True), 1e-12)
+
+
+def _drape_shorts_join(verts, hip_z, scale):
+    """Span the crotch with a dropped panel between the two flared legs."""
+    x, y, z = verts.T
+    depth = (hip_z - z) / scale
+    belt = y[(depth > -0.03) & (depth < 0.04)]
+    if not len(belt):
+        return
+    # Ease the front panel down and forward. Using a monotone remap
+    # through the depth keeps the inner faces in order and the seat taut.
+    span = np.ptp(belt)
+    u = np.clip((y - belt.min()) / max(span, 1e-6), 0, 1)
+    join = np.clip(1 - abs(x) / (0.19 * scale), 0, 1)
+    join *= np.clip(depth / 0.095, 0, 1) * np.clip((0.28 - depth) / 0.15, 0, 1)
+    join = join ** 2 * (3 - 2 * join)
+    y += join * span * (u / (1 + 12 * (1 - u) ** 4) - u)
+    z -= join * (0.05 * (1 - u)) * scale
+
+
+def _shorts_relaxation(depth):
+    """Leave the waistband and leg openings pinned while the seat bends."""
+    return np.clip((depth + 0.015) / 0.070, 0, 1) * np.clip((0.22 - depth) / 0.08, 0, 1)
+
+
+def _blend_seat(verts, weights, polys, hip_z, scale):
+    """Ease the turn from the waist into each moving thigh, leaving cuffs and belt fixed."""
+    depth = (hip_z - verts[:, 2]) / scale
+    mask = np.clip((depth + 0.02) / 0.075, 0, 1) * np.clip((0.21 - depth) / 0.085, 0, 1)
+    ids = np.flatnonzero(mask > 0)
+    if not len(ids):
+        return
+    graph, _ = _edge_graph(len(verts), polys)
+    mean = _row_normalize(graph[ids])
+    cols = np.flatnonzero(weights.any(axis=0))
+    # Diffuse both fields together. Blending the shape alone leaves a
+    # sharp line when the thigh rotates out from underneath the pelvis.
+    panel = np.column_stack((verts, weights[:, cols]))
+    for _ in range(14):
+        panel[ids] += (0.55 * mask[ids, None]) * (mean @ panel - panel[ids])
+    verts[ids] = panel[ids, :3]
+    weights[np.ix_(ids, cols)] = panel[ids, 3:]
 
 
 def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, knee_z, scale, fit):
@@ -307,13 +435,26 @@ def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, kn
         if mid.any():
             sec = skin[mid, :2] - (center + (skin[mid, 2:3] - mean_z) * axis)
             gap += 0.72 * np.maximum((radial[leg, :2] @ sec.T).max(1) - np.linalg.norm(skin[leg, :2] - centers, axis=1), 0)
-        gap = np.minimum(gap * (1 - 0.50 * inward ** 2), np.maximum(abs(skin[leg, 0]) - 0.005 * scale, 0) / np.maximum(inward, 1e-9))
+        # Loose panels break into long, oblique flutes around each thigh.
+        angle = np.arctan2(radial[leg, 1], sign * radial[leg, 0])
+        phase = 4 * fit + sign * depth[leg] * 2.7
+        gap += scale * (0.013 * np.cos(5 * angle + phase) + 0.008 * np.sin(3 * angle - phase) - 0.006)
+        gap = np.minimum(np.maximum(gap, 0.008 * scale) * (1 - 0.50 * inward ** 2), np.maximum(abs(skin[leg, 0]) - 0.005 * scale, 0) / np.maximum(inward, 1e-9))
         verts[leg] += t[:, None] * (skin[leg] + radial[leg] * gap[:, None] - verts[leg])
         tuck[leg] = np.minimum(0.011 * scale, 0.48 * gap)
         near = np.flatnonzero(leg & (skin[:, 2] < mean_z + 0.10 * scale))
         closest = loop[np.argmax(radial[near] @ radial[loop].T, axis=1)]
         verts[near, 2] += np.clip(1 - (skin[near, 2] - skin[closest, 2]) / (0.10 * scale), 0, 1) * (mean_z - skin[closest, 2])
+        # Keep a small uneven break where the lower edge hangs away
+        # from the quadriceps. The turned-in hem uses the same offset.
+        break_z = 0.009 * np.cos(3 * angle + sign * fit) + 0.006 * np.sin(5 * angle - fit)
+        verts[leg, 2] += scale * break_z * np.clip((depth[leg] - 0.5) / 0.3, 0, 1)
     _bridge_hollows(verts, polys, radial, np.clip(depth * 2, 0, 1))
+    # Span the centre back instead of tracing the anatomical cleft.
+    across = np.zeros_like(verts)
+    across[:, 1] = np.sign(skin[:, 1] + 0.015 * scale)
+    bridge = np.clip(1 - abs(skin[:, 0]) / (0.15 * scale), 0, 1) * np.clip(2.6 - depth * 6, 0, 1)
+    _bridge_hollows(verts, polys, across, bridge)
     lower = depth >= 0.45
     sign = np.sign(skin[lower, 0])
     verts[lower, 0] = sign * np.maximum(sign * verts[lower, 0], 0.005 * scale)
@@ -342,11 +483,19 @@ def _shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_wei
     polys = [remap[f] for f in fl]
     verts, weights = _fit_shell_edges(V, N, used, polys, off_v, surface, skin_weights, cuff_bones, uniform_ease)
     seam_ease = uniform_ease[used] if uniform_ease is not None else None
+    if jersey_torso is not None or shorts_hem is not None:
+        # Hands on the rest rig can reach hip height. Measure only the pelvis.
+        hips = V[skin_weights[:, names.index("pelvis")] > 0.1]
     if jersey_torso is not None:
-        _drape_jersey(verts, V[used], N[used], polys, off_v * seam_ease, *jersey_torso, surface[0])
+        hip_z, chest_z, scale = jersey_torso
+        _drape_jersey(verts, V[used], N[used], polys, off_v * seam_ease, hip_z, chest_z, surface[0])
+        _waist_panel(verts, V[used], weights, names, hip_z, scale, True, hips)
     if shorts_hem is not None:
         weights = _shorts_weights(weights, names)
         verts, weights, seam_ease = _flare_shorts(verts, N[used], polys, fu, weights, seam_ease, off_v, *shorts_hem)
+        _waist_panel(verts[:len(used)], V[used], weights[:len(used)], names, shorts_hem[0], shorts_hem[2], False, hips)
+        _blend_seat(verts, weights, polys, shorts_hem[0], shorts_hem[2])
+        _drape_shorts_join(verts, shorts_hem[0], shorts_hem[2])
     skin_patch = None
     if len(strip_ids):
         extra = [fv[starts[f]:starts[f] + counts[f]] for f in strip_ids]
@@ -497,7 +646,7 @@ def _face_landmarks(V, d, names):
 __all__ = [
     "_Regions", "_body_geometry", "_boundary_edges", "_bridge_hollows", "_cuff_planes",
     "_drape_jersey", "_face_landmarks", "_fit_shell_edges", "_flare_shorts", "_jersey_offset",
-    "_neckline_distance", "_nrm", "_poly_edges", "_round_shell_edges", "_sew_uniform",
+    "_binding_distance", "_cloth_lag", "_leg_swing_mask", "_nrm", "_poly_edges", "_round_shell_edges", "_sew_uniform",
     "_shell_geometry", "_shoe_weights", "_shorts_weights", "_sock_cuff_faces", "_tailor_openings",
     "_triangulate", "_unit", "_vertex_normals",
 ]
