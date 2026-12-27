@@ -162,3 +162,23 @@ Python or check fresh and cached results together.
 python tools/realism/audit_clip.py out/game/gt.npz assets/humans/MODEL.npz --player 0 --output out/audit2
 python tests/check_posed_audit.py out/game assets/humans/MODEL.npz
 ```
+
+## Group local reference tracks
+
+Use a directory of canonical 29-joint NPZ tracks sampled at one cadence.
+Grouping helps keep copies and mirror variants together when building
+the held-out ROM reference.
+
+```sh
+python -I tools/realism/clip_similarity.py . out/tracks out/similarity.json
+python -I tools/realism/group_clips.py out/similarity.json out/groups.csv
+python tools/realism/rom_check.py build out/tracks --groups out/groups.csv --out out/grouped.npz
+```
+
+Similarity compares 15 landmarks after removing horizontal translation,
+heading and floor height. It counts matches within two frames of a common
+time offset. The JSON records coverage at 1.5 cm and 5 cm RMS distance
+per landmark, with and without mirroring. The CSV uses the broadest
+grouping, connecting tracks that share at least half the shorter clip.
+Repeated poses, especially near-stationary tracks, can cause false matches.
+Inspect the groups before relying on the split.
