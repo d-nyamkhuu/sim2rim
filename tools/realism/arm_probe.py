@@ -52,12 +52,19 @@ def samples(result):
                 rows[f"palm_{action}"].append(palm[held])
         for t, pid in np.argwhere(peaks["flip_rate"][..., k] > 30):
             flips.append((int(pid), int(t), side, str(actions[t, pid]), round(peaks["flip_rate"][t, pid, k]), round(flex[t, pid])))
+    flips.sort(key=lambda row: (row[1], row[0], row[2]))
     return {key: np.concatenate(parts) for key, parts in rows.items()}, flips
 
 
 def percentiles(values, q):
     valid = values[np.isfinite(values)]
     return "/".join(f"{v:.1f}" for v in np.percentile(valid, q)) if valid.size else "-"
+
+
+def palm_sectors(azimuth):
+    names = ("behind", "outside", "front", "inside")
+    sectors = ((azimuth + 45) % 360 // 90).astype(int)
+    return " ".join(f"{name} {(sectors == i).mean():.1%}" for i, name in enumerate(names))
 
 
 def main(argv=None):
@@ -98,8 +105,7 @@ def main(argv=None):
                 "latitude p10/p50/p90",
                 percentiles(lat, [10, 50, 90]),
                 f"top {(lat > 35).mean():.1%} bottom {(lat < -35).mean():.1%}",
-                "azimuth p50",
-                percentiles(a[:, 1], [50]),
+                palm_sectors(a[:, 1]),
                 "gap cm p50",
                 percentiles(a[:, 2], [50]),
             )

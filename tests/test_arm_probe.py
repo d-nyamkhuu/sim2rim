@@ -7,6 +7,9 @@ from tools.realism import arm_probe
 
 
 class ArmProbeTests(unittest.TestCase):
+    def test_front_crosses_azimuth_wrap(self):
+        self.assertIn("front 100.0%", arm_probe.palm_sectors(np.array([-179, 179])))
+
     def test_actions_and_palms(self):
         game = simulate(duration=1.2, fps=30, seed=0, required_event="shot_start:layup")
         arrays, flips = arm_probe.samples(game)
