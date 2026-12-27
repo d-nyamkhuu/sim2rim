@@ -51,7 +51,7 @@ with `--no-mpfb`.
 ### Install on another worker
 
 Run `uv build` in the checkout, then copy the wheel under `dist/` to the worker.
-In a fresh environment, run `python -m pip install './sim2rim-0.3.1-py3-none-any.whl[production]'`
+In a fresh environment, run `python -m pip install './sim2rim-0.4.0-py3-none-any.whl[production]'`
 from the directory containing it. This installs the `sim2rim` command, the viewer, fonts,
 evaluation labels, 60 crowd meshes and nine environment maps. To render, set
 `SIM2RIM_ASSETS_DIR` to a writable copy of the complete shared assets tree before
@@ -71,8 +71,8 @@ isolated environment and runs the command line outside the source tree.
 ### Docker
 
 Each release publishes `ghcr.io/d-nyamkhuu/sim2rim-blender` under its version, such as
-`0.3.1`, plus `0.3` and `latest`. To release, set `__version__` in `sim2rim/__init__.py`,
-then push a matching `v0.3.1` tag. Pushes to `main` run the tests but publish no image.
+`0.4.0`, plus `0.4` and `latest`. To release, set `__version__` in `sim2rim/__init__.py`,
+then push a matching `v0.4.0` tag. Pushes to `main` run the tests but publish no image.
 
 You can also build the Linux x86-64 worker image locally from the checkout. It includes Blender
 5.3.0, FFmpeg, MPFB 2.0.18, MakeHuman data, the shared assets and the Python package.
