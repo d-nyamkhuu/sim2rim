@@ -269,7 +269,13 @@ def _interactions(frames, contest_targets, pass_targets, initial=None, opening=(
             if target in objects and objects[target]["team"] == 1 - o["team"]:
                 edges[fi].add(("contesting", pid, target))
     for row, frame_edges in zip(frames, edges):
-        row["interactions"] = [dict(kind=k, src=s, dst=d) for k, s, d in sorted(frame_edges)]
+        # Earlier recordings may carry a referee exchange or a dead-ball
+        # return to an opponent in the event log, pass targets or slice state.
+        teams = {o["track_id"]: o.get("team", -1) for o in row["objects"]}
+        row["interactions"] = [
+            dict(kind=k, src=s, dst=d) for k, s, d in sorted(frame_edges)
+            if k != "passing" or (s != d and teams.get(s, -1) >= 0 and teams[s] == teams.get(d))
+        ]
 
 
 def _joint_support(mask, uv, ids):

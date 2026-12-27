@@ -161,6 +161,37 @@ def trial_seed(seed: int, index: int) -> int:
     )
 
 
+def team_pass(actors, passer, target):
+    """A pass attempt is directed to a teammate, even if it is intercepted."""
+    if not 0 <= passer < len(actors) or actors[passer]["team"] < 0:
+        return False
+    # Native preview plays omit the intended receiver on the launch event.
+    return target is None or (
+        0 <= target < len(actors) and passer != target
+        and actors[passer]["team"] == actors[target]["team"]
+    )
+
+
+def classify_transfers(events, actors):
+    """Distinguish administrative exchanges while retaining native flight events."""
+    recipient = None
+    for event in events:
+        action = None
+        actor = event.get("actor")
+        if event["type"] == "pass":
+            recipient = None
+            if event.get("kind") == "jump_ball":
+                action = "jump_ball_toss"
+            elif actor is not None and not team_pass(actors, actor, event.get("target")):
+                recipient = event.get("target")
+                action = "dead_ball_transfer"
+        elif event["type"] == "catch":
+            if actor is not None and actor == recipient:
+                action = "dead_ball_receipt"
+            recipient = None
+        yield event, action
+
+
 def search(run, seed: int, required, limit: int):
     """Run independent simulations, retaining the complete rejection history."""
     if type(limit) is not int or limit < 1:
@@ -177,7 +208,9 @@ def search(run, seed: int, required, limit: int):
             record["rejected"] = str(exc)
             continue
         found = set()
-        for e in replay.events:
+        for e, transfer in classify_transfers(replay.events, getattr(replay, "actors", ())):
+            if transfer:
+                continue
             names = [e["type"]]
             if e["type"] in ("foul", "violation") and e.get("kind"):
                 found.add(e["kind"])

@@ -264,7 +264,7 @@ def _events(replay, native, times=None):
     shooter = passer = release = buzzer = None
     shot_form = None
     gathered = {}
-    for event in native:
+    for event, transfer in rules.classify_transfers(native, replay.actors):
         attrs = dict(event)
         tick, frame = attrs.pop("tick"), attrs.pop("frame", event["tick"])
         pid = attrs.pop("actor")
@@ -328,6 +328,10 @@ def _events(replay, native, times=None):
             if raw == "block":
                 hands = replay.joints[tick, pid, _CONTACT[:2]]
                 attrs["hand_ball_distance"] = float(np.linalg.norm(hands - replay.ball[tick], axis=1).min())
+        elif transfer:
+            name = "action"
+            attrs.update(kind=transfer, native_kind=detail)
+            passer = None
         elif raw == "pass":
             passer = pid
             if start == "outlet_break" and release is None and not any(e["type"] == "pass" for e in result):
@@ -471,6 +475,8 @@ def _actions(frames, events):
                     if frames[j]["ball_holder"] != p:
                         break
                     frames[j]["action"][p] = action
+        elif name == "action" and kind == "jump_ball_toss":
+            f["action"][p] = "jump_ball"
         elif name == "pass":
             action = (
                 "inbound_pass"
@@ -483,7 +489,6 @@ def _actions(frames, events):
                     "lob": "pass_overhead",
                     "handoff": "pass_handoff",
                     "outlet": "pass_chest",
-                    "jump_ball": "jump_ball",
                 }.get(e["attrs"].get("technique", kind), "pass_chest" if kind == "outlet" else None)
             )
             if action:
@@ -770,7 +775,9 @@ def _frames(replay, sampled, events, reference=None):
                 ):
                     dead = True
                 elif name in ("free_throw", "inbound") or (
-                    name in ("pass", "tip") and event["attrs"].get("kind") == "jump_ball"
+                    name == "action" and event["attrs"].get("kind") == "jump_ball_toss"
+                ) or (
+                    name == "tip" and event["attrs"].get("kind") == "jump_ball"
                 ):
                     dead = False
                 if name in ("shot", "pass", "catch", "made", "steal", "rebound", "restart"):
@@ -804,7 +811,8 @@ def _frames(replay, sampled, events, reference=None):
             action[owner] = "hold" if state == "held" else "dribble"
             if mode == "drive" and owner == clock["handler"]:
                 action[owner] = "dribble"
-            if mode in ("throw_in", "pass") and clock["target"] >= 0 and owner == clock["handler"]:
+            if (mode in ("throw_in", "pass") and clock["target"] >= 0 and owner == clock["handler"]
+                    and rules.team_pass(replay.actors, owner, clock["target"])):
                 target = clock["target"]
                 action[owner] = "inbound_pass" if mode == "throw_in" else "pass_chest"
             if mode == "shoot":
