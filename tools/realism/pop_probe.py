@@ -23,7 +23,7 @@ def measure(frames, fps):
     for t, pid in np.argwhere((speed.max(axis=-1) > 14) & continuous[:, None]):
         frame = frames[t + 1]
         change = bool(frame["airborne"][pid] != frames[t]["airborne"][pid])
-        joint = JOINTS[speed[t, pid].argmax()].split("_")[-1]
+        joint = JOINTS[speed[t, pid].argmax()].removeprefix("l_").removeprefix("r_")
         rows.append((frame["loco"][pid], change, joint, float(np.linalg.norm(frame["vel"][pid, :2]))))
     return rows, int(continuous.sum() * pose.shape[1])
 

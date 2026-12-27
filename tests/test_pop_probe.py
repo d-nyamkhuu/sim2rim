@@ -15,3 +15,5 @@ class PopProbeTests(unittest.TestCase):
         frames[1]["joints"][0, J["l_knee"], 2] += 0.5
         self.assertEqual(measure(frames, 30), ([("run", True, "knee", 5.0)], 2))
         self.assertEqual(measure(frames, 24), ([], 2))
+        frames[1]["joints"][0, J["head_top"], 2] += 1
+        self.assertEqual(measure(frames, 30)[0][0][2], "head_top")
