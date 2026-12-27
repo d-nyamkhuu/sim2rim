@@ -450,7 +450,7 @@ def pick_hdri(cfg, rng, env_type):
     if not os.path.isdir(sub):
         return None
     files = sorted(f for f in os.listdir(sub) if f.endswith((".hdr", ".exr")))
-    return os.path.join(sub, files[int(rng.integers(len(files)))]) if files else None
+    return os.path.abspath(os.path.join(sub, files[int(rng.integers(len(files)))])) if files else None
 
 
 def _report_body_selection(people):

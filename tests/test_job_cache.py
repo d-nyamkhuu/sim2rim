@@ -151,6 +151,32 @@ class JobTests(unittest.TestCase):
                     (worker / "body.npz").write_bytes((self.root.parent / "body.npz").read_bytes())
                 self.assertTrue(is_phase_done(self.root, "prepare", current, env=override))
 
+    def test_external_hdri_is_resolved_before_staging_and_checked_by_content(self):
+        from sim2rim.pipeline import pick_hdri
+
+        custom = self.root.parent / "skies"
+        sky = custom / "outdoor" / "sky.hdr"
+        sky.parent.mkdir(parents=True)
+        sky.write_bytes(b"day")
+        cfg = replace(self.cfg, hdri_dir=os.path.relpath(custom))
+
+        def scene(cfg, game, rng, folder, environment):
+            value = small_scene(cfg, game, rng, folder, environment)
+            value["env"]["hdri"] = pick_hdri(cfg, rng, environment)
+            return value
+
+        with patch("sim2rim.pipeline.randomize_scene", scene):
+            self.run_phase("prepare", cfg)
+            data = json.loads(Path(view_dirs(self.root)[0], "scene.json").read_text())
+            self.assertEqual(data["env"]["hdri"], str(sky))
+            self.assertTrue(is_phase_done(self.root, "prepare", cfg))
+            sky.write_bytes(b"dusk")
+            self.assertFalse(is_phase_done(self.root, "prepare", cfg))
+            self.run_phase("all", cfg)
+            self.assertTrue(is_clip_done(self.root, cfg))
+            sky.write_bytes(b"dawn")
+            self.assertFalse(is_clip_done(self.root, cfg))
+
     def test_simulation_only_skips_spectator_library(self):
         with patch("sim2rim.clip_cache.spectator_files", side_effect=AssertionError("unexpected spectator lookup")):
             self.run_phase("all")

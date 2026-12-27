@@ -59,7 +59,13 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
     # Hash the same shared textures and bodies as the Blender subprocess.
     assets = current_assets_dir((env or {}).get("SIM2RIM_ASSETS_DIR", render_assets_dir.get()))
     inputs = {}
-    for token in set(_assets(scenes)):
+    tokens = set(_assets(scenes))
+    # A custom HDRI directory may be outside both the clip and asset roots.
+    for view in scenes:
+        hdri = view.get("env", {}).get("hdri")
+        if hdri and Path(hdri).is_absolute():
+            tokens.add(hdri)
+    for token in tokens:
         path = Path(resolve_path(token, root, assets))
         if preparing and token.startswith("@assets/") and not path.is_file():
             # Fingerprint the host copy until transfer. Later worker checks
