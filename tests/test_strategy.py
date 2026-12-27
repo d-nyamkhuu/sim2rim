@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from rim.strategy import clearance, evaluate, sides
-from rim.timeline import HZ, rng
+from sim2rim.engine.strategy import clearance, evaluate, sides
+from sim2rim.engine.timeline import HZ, rng
 
 
 class StrategyTests(unittest.TestCase):

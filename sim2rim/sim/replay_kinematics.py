@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from rim.physics import GRAVITY
-from rim.spin import rotation_track
-from rim.timeline import HZ, J, Replay
+from ..engine.physics import GRAVITY
+from ..engine.spin import rotation_track
+from ..engine.timeline import HZ, J, Replay
 
 
 def velocity(points: np.ndarray, cuts) -> np.ndarray:

@@ -1,4 +1,4 @@
-# Training with Rim recordings
+# Training with Sim2Rim recordings
 
 Use the production labels from `python -m sim2rim`. See [production](../docs/PRODUCTION.md) and the [label conventions](../docs/LABELS.md). Run the examples from the source checkout. Choose compatible PyTorch and Torchvision builds for your machine.
 
@@ -10,7 +10,7 @@ uv pip install torch torchvision pyyaml ultralytics
 
 ## Prepare data
 
-For new Rim motion, point `--data` directly at a rendered bulk job with `clips/train` and `clips/val`. Keep RGB frames, request all tasks and enable the ID pass for masks. Each group may contain a single view or a `views/<camera>` rig. For separate `generate` runs, put each complete clip directory under the appropriate split. Use disjoint seeds across train, validation and test.
+For new motion, point `--data` directly at a rendered bulk job with `clips/train` and `clips/val`. Keep RGB frames, request all tasks and enable the ID pass for masks. Each group may contain a single view or a `views/<camera>` rig. For separate `generate` runs, put each complete clip directory under the appropriate split. Use disjoint seeds across train, validation and test.
 
 Alternatively, prepare a fresh subset from a local `hf/` export or a Hub dataset. The older [published dataset](https://huggingface.co/datasets/nyamkhuu/sim2rim-hoops-10h-720p) uses the previous simulator. Replace the local path below with its repository ID to use those clips. Local exports can use Parquet or JSONL. Hub metadata uses Parquet.
 

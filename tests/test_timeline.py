@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from rim.timeline import HZ, J, JOINTS, Replay, rng
+from sim2rim.engine.timeline import HZ, J, JOINTS, Replay, rng
 
 
 def fixture():
@@ -67,7 +67,7 @@ class TimelineTests(unittest.TestCase):
             clone.save(path)
             self.assertEqual(path.read_bytes(), original)
             summary = json.loads(subprocess.check_output(
-                [sys.executable, "-m", "rim", "inspect", str(path)]
+                [sys.executable, "-m", "sim2rim", "inspect", str(path)]
             ))
             self.assertEqual(summary["ticks"], HZ)
             self.assertEqual(summary["actors"], replay.actors)
@@ -81,7 +81,7 @@ class TimelineTests(unittest.TestCase):
                 Replay.load(path)
 
     def test_source_frame_is_distinct_from_output_frame(self):
-        from rim.diagnostics import common_frames
+        from sim2rim.engine.diagnostics import common_frames
 
         replay = fixture()
         replay.events[0]["frame"] = 87

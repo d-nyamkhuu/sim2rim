@@ -176,7 +176,7 @@ buzzer, gather, land, move, net, post_up, practice_basket, restart and takeoff.
 Every steal also records a turnover by the player who lost the ball: `steal_pass` for an interception and
 `lost_ball` for a strip.
 
-Game-phase labels from `rim.rules` include warmup, period_start, timeout, timeout_end, break, period_end,
+Game-phase labels from `sim2rim.engine.rules` include warmup, period_start, timeout, timeout_end, break, period_end,
 game_end, handshake. While a phase is active every event carries `attributes.phase` (pregame / timeout / break /
 period_end / game_end). Warm-up attempts are ordinary `shot` events with `phase: "pregame"`, so filter on `phase`
 for game statistics. Their makes are `practice_basket` events, which carry no points and leave the score at 0–0.

@@ -1,4 +1,4 @@
-"""Command-line access to basketball recordings."""
+"""Inspect native recordings. Needs only NumPy, so it runs without the production extra."""
 
 import argparse
 import json
@@ -20,13 +20,13 @@ def _inspect(args: argparse.Namespace) -> None:
     }, indent=2))
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(prog="rim")
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="sim2rim")
     commands = parser.add_subparsers(required=True)
     inspect = commands.add_parser("inspect", help="Validate a replay and print its JSON summary")
     inspect.add_argument("file", type=Path)
     inspect.set_defaults(run=_inspect)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         args.run(args)
     except (OSError, ValueError) as exc:

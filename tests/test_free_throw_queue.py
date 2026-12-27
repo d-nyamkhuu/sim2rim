@@ -2,7 +2,7 @@
 
 import unittest
 
-from rim.rules import simulate
+from sim2rim.engine.rules import simulate
 
 
 class FreeThrowQueueTests(unittest.TestCase):

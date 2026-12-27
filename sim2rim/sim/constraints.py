@@ -5,9 +5,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from rim.anatomy import limb
-
 from ..core.skeleton import J
+from ..engine.anatomy import limb
 from .action_capture import WRIST_MAX_BEND, _pairs, _volumes, encounter_parts
 from .diagnostics import planted_speed
 

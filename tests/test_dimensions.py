@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from rim.dimensions import COURTS
+from sim2rim.engine.dimensions import COURTS
 
 
 class CourtTests(unittest.TestCase):
@@ -28,8 +28,8 @@ class CourtTests(unittest.TestCase):
     def test_geometry_matches_production_for_all_presets(self):
         import numpy as np
 
-        from rim.dimensions import court_for
         from sim2rim.core.court import get_court
+        from sim2rim.engine.dimensions import court_for
         for league in COURTS:
             for shape in ("rect", "fan"):
                 native = court_for(league, shape)
@@ -51,8 +51,8 @@ class CourtTests(unittest.TestCase):
 
         import numpy as np
 
-        from rim.timeline import Replay
         from sim2rim.bridge import sample, simulate
+        from sim2rim.engine.timeline import Replay
 
         with tempfile.TemporaryDirectory() as directory:
             options = dict(duration=2.8, fps=24, seed=3, court="wnba",
@@ -75,7 +75,7 @@ class CourtTests(unittest.TestCase):
     def test_corner_and_arc_stripe_edges(self):
         import numpy as np
 
-        from rim.official import arc_distance
+        from sim2rim.engine.official import arc_distance
 
         for league in COURTS.values():
             for side in (-1, 1):

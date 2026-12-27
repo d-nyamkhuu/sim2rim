@@ -6,11 +6,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from rim import rules
-from rim.spin import launch_spin
-from rim.timeline import HZ, J, Replay
-
 from ..core.court import get_court
+from ..engine import rules
+from ..engine.spin import launch_spin
+from ..engine.timeline import HZ, J, Replay
 
 _CONTACT = [J[name] for name in ("l_hand", "r_hand", "l_wrist", "r_wrist")]
 _SOLE = [J[name] for name in ("l_heel", "r_heel", "l_toe", "r_toe")]

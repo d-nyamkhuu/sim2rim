@@ -1078,66 +1078,6 @@ wheels = [
 ]
 
 [[package]]
-name = "rim"
-source = { editable = "." }
-dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "matplotlib" },
-    { name = "opencv-python-headless" },
-    { name = "pillow" },
-    { name = "pycocotools" },
-    { name = "ruff" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "trimesh" },
-]
-hf = [
-    { name = "huggingface-hub" },
-    { name = "pyarrow" },
-]
-production = [
-    { name = "opencv-python-headless" },
-    { name = "pillow" },
-    { name = "pycocotools" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "trimesh" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "rim", extra = ["dev"] },
-]
-production = [
-    { name = "rim", extra = ["production"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "huggingface-hub", marker = "extra == 'hf'", specifier = ">=0.26" },
-    { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.7" },
-    { name = "numpy", specifier = ">=1.26" },
-    { name = "opencv-python-headless", marker = "extra == 'production'", specifier = ">=4.9" },
-    { name = "pillow", marker = "extra == 'production'", specifier = ">=10" },
-    { name = "pyarrow", marker = "extra == 'hf'", specifier = ">=18" },
-    { name = "pycocotools", marker = "extra == 'production'", specifier = ">=2.0.7" },
-    { name = "rim", extras = ["production"], marker = "extra == 'dev'" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
-    { name = "scipy", marker = "extra == 'production'", specifier = ">=1.11" },
-    { name = "trimesh", marker = "extra == 'production'", specifier = ">=4.0" },
-]
-provides-extras = ["production", "hf", "dev"]
-
-[package.metadata.requires-dev]
-dev = [{ name = "rim", extras = ["dev"] }]
-production = [{ name = "rim", extras = ["production"] }]
-
-[[package]]
 name = "ruff"
 version = "0.17.8"
 source = { registry = "https://pypi.org/simple" }
@@ -1309,6 +1249,66 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/5c/a2/5b7d5270621ab7cfa3f7766067bf95dc360b5efb6394694e8143b4156e2b/scipy-1.18.1-cp315-cp315t-win_amd64.whl", hash = "sha256:5632e3ae3d09197c446310cd5187de63e28448ce22f0f67b2b93d97503c0c230", size = 37408295, upload-time = "2026-08-21T23:28:40.724Z" },
     { url = "https://files.pythonhosted.org/packages/63/ad/741c19fcb66755ff953daf9243af8480e4bf3d7fbe57583c178c7d2b6b51/scipy-1.18.1-cp315-cp315t-win_arm64.whl", hash = "sha256:eda632a7981f69730d6281f451db9c1c370993a2c0d7ddb43e2a809a2862b83a", size = 25319710, upload-time = "2026-08-21T23:28:45.713Z" },
 ]
+
+[[package]]
+name = "sim2rim"
+source = { editable = "." }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "matplotlib" },
+    { name = "opencv-python-headless" },
+    { name = "pillow" },
+    { name = "pycocotools" },
+    { name = "ruff" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "trimesh" },
+]
+hf = [
+    { name = "huggingface-hub" },
+    { name = "pyarrow" },
+]
+production = [
+    { name = "opencv-python-headless" },
+    { name = "pillow" },
+    { name = "pycocotools" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "trimesh" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "sim2rim", extra = ["dev"] },
+]
+production = [
+    { name = "sim2rim", extra = ["production"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "huggingface-hub", marker = "extra == 'hf'", specifier = ">=0.26" },
+    { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.7" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "opencv-python-headless", marker = "extra == 'production'", specifier = ">=4.9" },
+    { name = "pillow", marker = "extra == 'production'", specifier = ">=10" },
+    { name = "pyarrow", marker = "extra == 'hf'", specifier = ">=18" },
+    { name = "pycocotools", marker = "extra == 'production'", specifier = ">=2.0.7" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
+    { name = "scipy", marker = "extra == 'production'", specifier = ">=1.11" },
+    { name = "sim2rim", extras = ["production"], marker = "extra == 'dev'" },
+    { name = "trimesh", marker = "extra == 'production'", specifier = ">=4.0" },
+]
+provides-extras = ["production", "hf", "dev"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "sim2rim", extras = ["dev"] }]
+production = [{ name = "sim2rim", extras = ["production"] }]
 
 [[package]]
 name = "tqdm"

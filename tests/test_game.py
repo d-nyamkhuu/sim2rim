@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.diagnostics import audit, ownership, palm_distance
-from rim.game import Game, simulate
-from rim.timeline import HZ, J
+from sim2rim.engine.diagnostics import audit, ownership, palm_distance
+from sim2rim.engine.game import Game, simulate
+from sim2rim.engine.timeline import HZ, J
 
 
 class GameTests(unittest.TestCase):

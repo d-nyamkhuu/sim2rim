@@ -11,9 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
-from rim.anatomy import norm, unit
-from rim.rules import OUTCOMES, STARTS
-from rim.timeline import HZ, J, JOINTS
+from sim2rim.engine.anatomy import norm, unit
+from sim2rim.engine.rules import OUTCOMES, STARTS
+from sim2rim.engine.timeline import HZ, J, JOINTS
 from sim2rim.bridge import simulate
 
 

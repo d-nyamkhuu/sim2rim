@@ -3,9 +3,9 @@ import unittest
 
 import numpy as np
 
-from rim.diagnostics import audit, locked_differences
-from rim.physics import ballistic
-from rim.timeline import J, JOINTS, Replay
+from sim2rim.engine.diagnostics import audit, locked_differences
+from sim2rim.engine.physics import ballistic
+from sim2rim.engine.timeline import J, JOINTS, Replay
 
 
 def track():

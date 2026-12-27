@@ -80,12 +80,10 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
             # A finish or merge host need not have Blender's shared asset library.
             # If an asset *is* present we still check its current content.
             inputs[token] = shared_assets[token]
-    import rim
-    package = Path(rim.__file__).parent
-    simulation = {str(p.relative_to(package)): _content(p) for p in package.rglob("*.py")}
     keys["world"] = stage_key("world", {
-        "upstream": keys, "simulation": simulation, "input": scene["world_input_key"], "assets": inputs,
-        "code": _sources("core/*.py", "sim/*.py", "bridge.py", "assets/*.py", "pipeline*.py", "world.py", "broadcast.py"),
+        "upstream": keys, "input": scene["world_input_key"], "assets": inputs,
+        "code": _sources("core/*.py", "engine/*.py", "sim/*.py", "bridge.py", "assets/*.py", "pipeline*.py", "world.py",
+                         "broadcast.py"),
     })
     keys["cameras"] = stage_key("cameras", {
         "upstream": keys["world"], "views": [_content(v / "gt.npz") for v in views], "code": _sources("camera.py"),

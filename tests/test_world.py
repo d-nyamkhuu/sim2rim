@@ -3,10 +3,10 @@ import json
 import unittest
 from unittest.mock import patch
 
-from rim.play import plan
-from rim.routes import request
-from rim.skin import skin
-from rim.world import annotate, validate
+from sim2rim.engine.play import plan
+from sim2rim.engine.routes import request
+from sim2rim.engine.skin import skin
+from sim2rim.engine.world import annotate, validate
 
 
 class WorldTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class WorldTests(unittest.TestCase):
         cls.master = annotate(cls.replay, "side", **cls.options)["side"]
 
     def test_common_world(self):
-        with patch("rim.world.skin", wraps=skin) as evaluate:
+        with patch("sim2rim.engine.world.skin", wraps=skin) as evaluate:
             data = annotate(self.replay, ("broadcast", "side"), **self.options)
         self.assertEqual(evaluate.call_count, len(self.master["frames"]) * len(self.replay.actors))
         self.assertEqual(self.master, data["side"])

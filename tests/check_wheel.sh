@@ -11,20 +11,21 @@ cd "$work"
 export PATH="$work/venv/bin:$PATH"
 wheel=("$work"/dist/*.whl)
 uv pip install --python "$work/venv/bin/python" "${wheel[0]}"
-python -m rim.game --duration 0.1 --out native.npz
-rim inspect native.npz >native.json
-python -m rim inspect native.npz | cmp - native.json
+python -m sim2rim.engine.game --duration 0.1 --out native.npz
+sim2rim inspect native.npz >native.json
+python -m sim2rim inspect native.npz | cmp - native.json
 python - <<'PY'
 from importlib.util import find_spec
 from pathlib import Path
 import sys
 
-import rim
 import sim2rim
+import sim2rim.engine
 from sim2rim.core.paths import ASSETS_DIR
-from rim.game import simulate
+from sim2rim.engine.game import simulate
 
-for module in (rim, sim2rim):
+assert find_spec("rim") is None
+for module in (sim2rim, sim2rim.engine):
     assert Path(module.__file__).is_relative_to(sys.prefix), module
 assert find_spec("cv2") is None
 assert find_spec("scipy") is None

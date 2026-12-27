@@ -11,11 +11,10 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from rim.dimensions import recorded_court
-from rim.rules import DEFAULT_WEIGHTS
-from rim.timeline import HZ
-
 from ..core.skeleton import Body
+from ..engine.dimensions import recorded_court
+from ..engine.rules import DEFAULT_WEIGHTS
+from ..engine.timeline import HZ
 from .footwork import GatherTracker
 
 OUTCOMES = dict(DEFAULT_WEIGHTS)

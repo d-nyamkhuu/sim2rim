@@ -4,7 +4,6 @@
 !uv.lock
 !LICENSE
 !docs/ASSETS.md
-!rim/**/*.py
 !sim2rim/**/*.py
 !sim2rim/replay_viewer.html
 !sim2rim/assets/fonts/DejaVuSans-Bold.ttf

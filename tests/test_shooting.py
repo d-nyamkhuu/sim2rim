@@ -3,9 +3,9 @@ import unittest
 
 import numpy as np
 
-from rim.anatomy import norm, unit
-from rim.rules import simulate
-from rim.timeline import HZ, J
+from sim2rim.engine.anatomy import norm, unit
+from sim2rim.engine.rules import simulate
+from sim2rim.engine.timeline import HZ, J
 
 
 def angle(first, second):
@@ -107,7 +107,7 @@ class ShotTests(unittest.TestCase):
         self.assertLess(norm(np.diff(hands[ready:t+1], axis=0)).max()*HZ, 3.)
 
     def test_high_reception_and_short_dribble_gap(self):
-        from rim.body import solve
+        from sim2rim.engine.body import solve
         t = np.arange(180)
         xy = np.zeros((len(t), 2))
         facing = np.tile([1., 0.], (len(t), 1))

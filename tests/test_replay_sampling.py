@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from rim import game
 from sim2rim.bridge import simulate
 from sim2rim.core.court import get_court
+from sim2rim.engine import game
 from sim2rim.sim.diagnostics import planted_speed
 from sim2rim.sim.replay import Replay, record
 

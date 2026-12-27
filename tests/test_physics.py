@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from rim.physics import GRAVITY, FLOOR_RESTITUTION, RADIUS, aim, ballistic, bounce_aim, flight
-from rim.timeline import HZ
+from sim2rim.engine.physics import GRAVITY, FLOOR_RESTITUTION, RADIUS, aim, ballistic, bounce_aim, flight
+from sim2rim.engine.timeline import HZ
 
 
 class BallTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class BallTests(unittest.TestCase):
 
 class ShotTests(unittest.TestCase):
     def test_clean_score_net_and_floor(self):
-        from rim.physics import shot
+        from sim2rim.engine.physics import shot
         a, b = [6., 0., 2.6], [12.7254, 0., 3.048]
         v = aim(a, b, 138)
         trace = shot(a, v, 300, b)
@@ -59,7 +59,7 @@ class ShotTests(unittest.TestCase):
         self.assertLess(trace.events[1]["velocity"][0], .25*v[0])
 
     def test_board_and_ring_deflections(self):
-        from rim.physics import shot
+        from sim2rim.engine.physics import shot
         for sign in (1, -1):
             rim = np.array([sign*12.7254, 0, 3.048])
             center = rim + [-sign*1.5, 0, .5]
@@ -76,8 +76,8 @@ class ShotTests(unittest.TestCase):
                 np.testing.assert_allclose(trace.positions[e["tick"]], at_tick)
 
     def test_board_outline_setback_and_thickness(self):
-        from rim.dimensions import court_for
-        from rim.physics import shot
+        from sim2rim.engine.dimensions import court_for
+        from sim2rim.engine.physics import shot
         for league in ("nba", "wnba", "fiba"):
             for side in (-1, 1):
                 for profile, hits in (("rect", True), ("fan", False)):
@@ -95,7 +95,7 @@ class ShotTests(unittest.TestCase):
                                            c.board+c.backboard_thickness+c.ball_radius)
 
     def test_venue_and_ball_specific_floor(self):
-        from rim.dimensions import court_for
+        from sim2rim.engine.dimensions import court_for
         tight = court_for("wnba", environment="gym")
         open_air = court_for("wnba", environment="outdoor")
         for c in (tight, open_air):
@@ -106,8 +106,8 @@ class ShotTests(unittest.TestCase):
             self.assertTrue((trace.positions[:, 2] >= .1155).all())
 
     def test_fan_face_velocity_and_contact_normal(self):
-        from rim.dimensions import court_for
-        from rim.physics import shot
+        from sim2rim.engine.dimensions import court_for
+        from sim2rim.engine.physics import shot
         court = court_for("nba", "fan")
         for sign in (1., -1.):
             for speed in np.linspace(3, 6, 40):

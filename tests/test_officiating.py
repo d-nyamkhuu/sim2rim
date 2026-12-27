@@ -185,7 +185,7 @@ class Officiating(unittest.TestCase):
         self.assertEqual(ACTION_MAP["charge_fall"], "defend")
 
     def test_count_and_made_three_gestures(self):
-        from rim.rules import simulate as native
+        from sim2rim.engine.rules import simulate as native
 
         for kind, cause in (("ref_count", "inbound"), ("ref_three", "score")):
             r = native(duration=3.0, seed=15, require_event="referee_signal:" + kind, max_event_attempts=1)
@@ -206,9 +206,9 @@ class Officiating(unittest.TestCase):
                 self.assertGreater(np.linalg.norm(points[J["r_hand"]] - points[J["r_shoulder"]]), 0.5)
 
     def test_contact_actions_survive_hand_retargeting(self):
-        from rim.rules import simulate as native
-        from rim.timeline import J as joints
         from sim2rim.bridge import sample
+        from sim2rim.engine.rules import simulate as native
+        from sim2rim.engine.timeline import J as joints
 
         r = native(start="inbound", seed=15, duration=3.0)
         baseline = sample(r, 30)
@@ -246,7 +246,7 @@ class Officiating(unittest.TestCase):
                 self.assertEqual(r["frames"][e["frame"]]["action"][e["player"]], e["attrs"]["kind"])
 
     def test_official_signals_stay_on_the_exported_crew(self):
-        from rim.rules import simulate as native
+        from sim2rim.engine.rules import simulate as native
 
         for name in ("ref_three", "ref_count", "ref_charge"):
             r = native(seed=15, require_event="referee_signal:" + name, duration=3.0, n_refs=1)
@@ -259,8 +259,8 @@ class Officiating(unittest.TestCase):
         self.assertNotIn("referee_signal", [e["type"] for e in r.events])
 
     def test_recovery_steps_do_not_drag_a_planted_heel(self):
-        from rim.rules import simulate as native
-        from rim.timeline import J as joints
+        from sim2rim.engine.rules import simulate as native
+        from sim2rim.engine.timeline import J as joints
 
         r = native(seed=1, start="tov_charge", duration=5.0)
         e = next(e for e in r.events if e.get("kind") == "charge_fall")

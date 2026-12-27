@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim import signature, staging
-from rim.game import Game
-from rim.timeline import HZ, J
+from sim2rim.engine import signature, staging
+from sim2rim.engine.game import Game
+from sim2rim.engine.timeline import HZ, J
 
 
 def finish(start, outcome=None, seed=1, hand="right"):

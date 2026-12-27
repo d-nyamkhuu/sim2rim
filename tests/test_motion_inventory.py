@@ -3,8 +3,8 @@ import unittest
 
 import numpy as np
 
-from rim.timeline import HZ
 from sim2rim.bridge import simulate
+from sim2rim.engine.timeline import HZ
 from tools.motion_inventory import measure
 
 
@@ -39,7 +39,7 @@ class MotionInventory(unittest.TestCase):
         self.assertTrue(np.isfinite(edited["peaks"]["speed"]["mps"]))
 
     def test_recovery_swing_and_reversal_are_not_single_tick_snaps(self):
-        from rim.timeline import J
+        from sim2rim.engine.timeline import J
         # Stepback recovery used to put the heel through a complete stride
         # in two ticks. The reverse-layup defender abruptly changed the arm
         # swing amplitude while turning through zero forward speed.
@@ -64,7 +64,7 @@ class MotionInventory(unittest.TestCase):
             self.assertLess(measure(r)["peaks"]["speed"]["mps"], 21.)
 
     def test_dribbles_clear_stride_and_defender_at_floor_impact(self):
-        from rim.timeline import J
+        from sim2rim.engine.timeline import J
         for start, outcome, actor, tick in (("halfcourt", "steal_pass", 1, 177),
                                             ("transition", None, 0, 285),
                                             ("transition", None, 0, 345),
@@ -100,8 +100,8 @@ class MotionInventory(unittest.TestCase):
                         self.assertTrue(hands[active])
 
     def test_behind_back_tuck_reaches_around_the_hip_without_an_elbow_snap(self):
-        from rim.rules import simulate as native
-        from rim.timeline import J
+        from sim2rim.engine.rules import simulate as native
+        from sim2rim.engine.timeline import J
         for hand in ("left", "right"):
             with self.subTest(hand=hand):
                 r = native(seed=1, start="behind_back_drive", hand=hand, duration=2., warmup=.6)
@@ -122,8 +122,8 @@ class MotionInventory(unittest.TestCase):
                 self.assertLess((el-sh)[:, 2].max(), .10)
 
     def test_behind_back_gather_clears_the_chest(self):
-        from rim.rules import simulate as native
-        from rim.timeline import J
+        from sim2rim.engine.rules import simulate as native
+        from sim2rim.engine.timeline import J
         for hand in ("left", "right"):
             with self.subTest(hand=hand):
                 r = native(seed=1, start="behind_back_drive", hand=hand, duration=2., warmup=.6)
@@ -141,8 +141,8 @@ class MotionInventory(unittest.TestCase):
                     self.assertGreater(radius.min(), .09*r.actors[0]["height"])
 
     def test_reaimed_dribble_metadata_reproduces_flight(self):
-        from rim import physics
-        from rim.game import Game
+        from sim2rim.engine import physics
+        from sim2rim.engine.game import Game
         game = Game("live", 1, 2., 1., "right", "man", "nba")
         game.drive(np.array([12., -2.]), cycles=4)
         replay = game.replay()
@@ -166,7 +166,7 @@ class MotionInventory(unittest.TestCase):
                     np.testing.assert_allclose(contact[field], event[field], atol=1e-6)
 
     def test_receive_and_pivot_leads_the_return_past_the_turning_thigh(self):
-        from rim.timeline import J
+        from sim2rim.engine.timeline import J
         clip = simulate(start="running_bank", seed=1, fps=HZ, duration=6.)
         # The first pass after the score arrives overhead. Check the initial
         # tuck against the face and the rising bounce against the thigh.

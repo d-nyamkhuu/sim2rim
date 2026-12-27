@@ -5,7 +5,7 @@
   python -m sim2rim bulk     --out datasets/hoops_10h --hours 10 --tasks detect,pose,track --env-mix arena=0.5,gym=0.3,outdoor=0.2
   python -m sim2rim simulate --out out/sim1 --duration 20          (engine only: 3D ground truth, no render)
   python -m sim2rim replay --out out/replays/layup --start horns_split --seed 1 --duration 6 --outcomes make_layup
-  python -m sim2rim overlay  out/clip1 | verify | relabel | slice | list
+  python -m sim2rim overlay  out/clip1 | verify | relabel | slice | inspect | list
 """
 from __future__ import annotations
 
@@ -199,6 +199,7 @@ def main(argv=None):
           ("--no-mpfb", dict(action="store_true", help="bake pure-NumPy bodies without MPFB extension")),
           ("--male-only", dict(action="store_true", help="skip female (WNBA) variants")),
           ("--out", dict(default=None, help="output directory (default: assets/humans/)"))]),
+        ("inspect", "validate a native engine recording and print its JSON summary", [("file", {})]),
         ("list", "list outcomes, cameras, environments, starts, tasks, and formats", []),
     ):
         p = sub.add_parser(name, help=hlp)
@@ -287,6 +288,9 @@ def main(argv=None):
         print(f"{len(recording.frames)} ticks at {recording.clock['tick_hz']} Hz. Open {(out / 'index.html').resolve()}")
         return 0
 
+    if a.cmd == "inspect":
+        from .engine.__main__ import main as inspect
+        return inspect(argv)
     if a.cmd == "list":
         for k, vals in (
             ("outcomes    ", OUTCOMES), ("events      ", EVENT_LABELS), ("cameras     ", _CAM_CHOICES),

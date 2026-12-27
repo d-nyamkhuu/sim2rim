@@ -18,7 +18,7 @@ import shutil
 
 import numpy as np
 
-from rim.timeline import HZ
+from ..engine.timeline import HZ
 
 from ..backends import get_backend
 from ..camera import CAMERA_TYPES

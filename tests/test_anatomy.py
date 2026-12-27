@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from rim.anatomy import Rig, limb, norm
+from sim2rim.engine.anatomy import Rig, limb, norm
 
 
 class Anatomy(unittest.TestCase):

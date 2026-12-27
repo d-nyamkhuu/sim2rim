@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.physics import flight
-from rim.spin import matrices, rotation_track
-from rim.timeline import JOINTS, Replay
+from sim2rim.engine.physics import flight
+from sim2rim.engine.spin import matrices, rotation_track
+from sim2rim.engine.timeline import JOINTS, Replay
 
 
 class SpinTests(unittest.TestCase):

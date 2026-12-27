@@ -6,8 +6,8 @@ from math import sqrt
 
 import numpy as np
 
-from sim2rim.core.court import COURTS as SPECS
-from sim2rim.core.court import CourtSpec, get_court
+from ..core.court import COURTS as SPECS
+from ..core.court import CourtSpec, get_court
 
 
 @dataclass(frozen=True)

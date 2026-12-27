@@ -2,10 +2,10 @@ import unittest
 
 import numpy as np
 
-from rim.anatomy import norm
-from rim.physics import ballistic
-from rim.rules import simulate
-from rim.timeline import J
+from sim2rim.engine.anatomy import norm
+from sim2rim.engine.physics import ballistic
+from sim2rim.engine.rules import simulate
+from sim2rim.engine.timeline import J
 
 
 class ReleaseStyleTests(unittest.TestCase):

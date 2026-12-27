@@ -3,7 +3,7 @@
 from importlib.util import find_spec
 import unittest
 
-from rim import rules
+from sim2rim.engine import rules
 from sim2rim import simulate
 from sim2rim.sim.events import EventNotFound
 

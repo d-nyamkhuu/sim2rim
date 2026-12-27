@@ -4,9 +4,9 @@
 
 ## Production provenance
 
-Rim reuses the renderer, procedural artwork, crowd, environment maps, export formats and
+Sim2Rim reuses the renderer, procedural artwork, crowd, environment maps, export formats and
 production orchestration from sim2rim commit `33bf4ce`. The simulation, poses and event
-timing come from `rim` via `sim2rim.bridge`. No motion capture recordings are required.
+timing come from `sim2rim.engine` via `sim2rim.bridge`. No motion capture recordings are required.
 The [production guide](PRODUCTION.md) describes installation and worker setup.
 
 | Component | Source | License | Checked in |
@@ -23,7 +23,7 @@ The [production guide](PRODUCTION.md) describes installation and worker setup.
 The evaluation package contains the prior project's manual player boxes
 (`tools/evaluation/nba_players.csv`) and source URLs and hashes
 (`tools/evaluation/nba_sources.json`). The source videos are external and are not
-distributed with Rim. The wheel includes the font license and this manifest.
+distributed with Sim2Rim. The wheel includes the font license and this manifest.
 The [Docker image](../docker/Dockerfile) additionally contains Blender and MPFB.
 Redistribution of those components is subject to their GPL terms.
 

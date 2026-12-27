@@ -1,10 +1,10 @@
 import unittest
 import numpy as np
 
-from rim.game import Game
-from rim.physics import ballistic
-from rim.rules import MOVES
-from rim.signature import opening
+from sim2rim.engine.game import Game
+from sim2rim.engine.physics import ballistic
+from sim2rim.engine.rules import MOVES
+from sim2rim.engine.signature import opening
 
 
 class SignatureTests(unittest.TestCase):
@@ -75,7 +75,7 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(g.score, [2, 2])
 
     def test_transfer_turn_and_airborne_head_clearance(self):
-        from rim.timeline import HZ, J
+        from sim2rim.engine.timeline import HZ, J
         for finish in ("dunk", "putback", "alley_oop"):
             for hand in ("left", "right"):
                 with self.subTest(finish=finish, hand=hand):

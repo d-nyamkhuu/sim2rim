@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from rim import rules
-from rim.timeline import HZ
 from sim2rim.bridge import simulate
 from sim2rim.core.cache import file_digest
+from sim2rim.engine import rules
+from sim2rim.engine.timeline import HZ
 from sim2rim.sim.replay_events import sampled_events
 from sim2rim.sim.replay_frames import sampled_frames
 from sim2rim.sim.replay_kinematics import velocity

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from rim.timeline import HZ, J, Replay
-
 from ..core.court import get_court
+from ..engine.timeline import HZ, J, Replay
 from .replay_kinematics import velocity
 
 _HANDS = [J["l_hand"], J["r_hand"]]

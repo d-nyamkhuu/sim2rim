@@ -9,12 +9,11 @@ from pathlib import Path
 
 import numpy as np
 
-from rim import rules
-from rim.strategy import DEFENSES
-from rim.timeline import HZ, Replay
-
 from .core.cache import stage_key
 from .core.court import get_court
+from .engine import rules
+from .engine.strategy import DEFENSES
+from .engine.timeline import HZ, Replay
 from .sim.events import EventNotFound, event_selector, matching_event, preferred_start
 from .sim.replay_events import sampled_events
 from .sim.replay_frames import sampled_frames
@@ -39,7 +38,7 @@ def _record(options, required, cache_dir, fps):
         package / "sim/replay_actions.py",
         package / "sim/replay_kinematics.py",
         package / "core/court.py",
-        *Path(rules.__file__).parent.glob("*.py"),
+        *(package / "engine").glob("*.py"),
     ]
     key = stage_key(
         "simulation",
@@ -210,7 +209,7 @@ def simulate(
         if start in (None, "random"):
             start = preferred
             if outcomes is not None and start in (*rules.MOVES, *rules.CALLS):
-                from rim.signature import compatible
+                from .engine.signature import compatible
 
                 first = outcomes.partition(",")[0].strip() if isinstance(outcomes, str) else outcomes[0]
                 if not (compatible(start, first) if start in rules.MOVES else first == start):
@@ -318,7 +317,7 @@ def _roster(result, teams, n_refs):
 
 
 def sample(replay, fps, board_shape=None, *, required_event=None, _reference=None):
-    """Adapt a native rim.game or rim.rules recording without mutating it."""
+    """Adapt a native engine.game or engine.rules recording without mutating it."""
     if replay.meta.get("source") != "game":
         raise ValueError("Expected a native full-court game replay")
     meta = dict(replay.meta)

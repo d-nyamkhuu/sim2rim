@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from rim import rules
-from rim.timeline import HZ, J, Replay
-
 from ..core.court import get_court
+from ..engine import rules
+from ..engine.timeline import HZ, J, Replay
 from .footwork import GatherTracker
 from .replay_actions import apply_event_actions, refine_situational_actions
 from .replay_kinematics import ball_motion, dribble_phases, locomotion, velocity

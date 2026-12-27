@@ -37,7 +37,7 @@ class ProductionTest(unittest.TestCase):
                 self.assertNotEqual(*(standalone[name][0]["shutter"] for name in names))
 
     def test_environments_and_labels(self):
-        from rim.timeline import JOINTS
+        from sim2rim.engine.timeline import JOINTS
         from sim2rim import ClipConfig, generate_clip
         from sim2rim.export import ALL_FORMATS, resolve_formats
         from sim2rim.pipeline import ENVIRONMENTS, is_clip_done

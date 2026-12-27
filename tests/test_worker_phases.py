@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from rim.rules import PHASES as PHASE_STARTS
 from sim2rim.cli import main as cli_main
 from sim2rim.core.paths import clip_root_dir, portabilize_scene, resolve_scene_paths
+from sim2rim.engine.rules import PHASES as PHASE_STARTS
 from sim2rim.export.bulk import BulkSpec, parse_worker_slice, plan_bulk, run_bulk
 from sim2rim.export.formats import export_all
 from sim2rim.export.hf import export_hf_dataset

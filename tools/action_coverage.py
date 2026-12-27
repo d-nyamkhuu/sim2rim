@@ -9,8 +9,8 @@ import json
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from rim.rules import EXTRA_FINISHES, OUTCOMES, STARTS
 from sim2rim.bridge import simulate
+from sim2rim.engine.rules import EXTRA_FINISHES, OUTCOMES, STARTS
 from sim2rim.export.master import ACTION_MAP, AVA_ACTIONS, MOVE_LABELS
 
 

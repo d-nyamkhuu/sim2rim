@@ -3,10 +3,10 @@ import unittest
 
 import numpy as np
 
-from rim.anatomy import Rig, axes
-from rim.body import solve
-from rim.gait import steps
-from rim.timeline import HZ, J
+from sim2rim.engine.anatomy import Rig, axes
+from sim2rim.engine.body import solve
+from sim2rim.engine.gait import steps
+from sim2rim.engine.timeline import HZ, J
 
 
 class ImpulseTests(unittest.TestCase):
@@ -123,8 +123,8 @@ class ImpulseTests(unittest.TestCase):
         straight = self.root.copy()
         straight[:, 0] = 2.4*self.t/HZ
         straight[:, 1] = 0.
-        from rim.impulse import braking_load
-        from rim.gait import rate
+        from sim2rim.engine.impulse import braking_load
+        from sim2rim.engine.gait import rate
 
         self.assertLess(braking_load(rate(straight)).max(), 1.e-6)
         load = braking_load(rate(self.root))

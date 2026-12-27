@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.anatomy import Rig, norm
-from rim.body import solve
-from rim.timeline import HZ, J, JOINTS
+from sim2rim.engine.anatomy import Rig, norm
+from sim2rim.engine.body import solve
+from sim2rim.engine.timeline import HZ, J, JOINTS
 
 
 def inputs(n=240, speed=2.6):
@@ -220,7 +220,7 @@ class Body(unittest.TestCase):
         self.assertLess(abs(np.diff(bend)).max(), 9.)
 
     def test_compact_gathers_fold_the_wrist_instead_of_pushing_the_palm_through_the_ball(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
         for move in ("pump_fake_drive", "stepback_three", "spin_move"):
             with self.subTest(move=move):
                 r = simulate(start=move, hand="right", seed=1, duration=3., warmup=.6)
@@ -234,7 +234,7 @@ class Body(unittest.TestCase):
                     self.assertGreater(cosine.min(), np.cos(np.radians(limit)) - 1e-5)
 
     def test_guard_withdraws_from_fast_pass_without_snapping_or_losing_real_touches(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
         r = simulate(start="onehand_dunk", seed=1, duration=6., warmup=.6)
         guard = r.joints[591:607, 8]
         for joint in ("l_hand", "l_elbow"):
@@ -254,7 +254,7 @@ class Body(unittest.TestCase):
                 self.assertLess(norm(np.diff(near, n=2, axis=0)).max()*HZ, 8.)
 
     def test_clearance_reaches_around_crossing_ball_and_rechecks_charge_brace(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
         for start, actor, tick in (("halfcourt", 8, 532), ("stepback_three", 0, 98),
                                    ("tov_charge", 1, 127), ("double_dribble", 3, 685)):
             with self.subTest(start=start):

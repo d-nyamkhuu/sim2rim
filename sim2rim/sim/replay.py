@@ -10,13 +10,12 @@ from pathlib import Path
 
 import numpy as np
 
-from rim.timeline import FORMAT, sampling_grid
-from rim.timeline import HZ as TICK_HZ
-from rim.timeline import Replay as Timeline
-
 from .. import bridge
 from ..core.court import CourtSpec
 from ..core.geom import wrap_angle
+from ..engine.timeline import FORMAT, sampling_grid
+from ..engine.timeline import HZ as TICK_HZ
+from ..engine.timeline import Replay as Timeline
 
 VERSION = 1
 

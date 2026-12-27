@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.game import Game
-from rim.moves import EVENTS, opening
-from rim.timeline import HZ
+from sim2rim.engine.game import Game
+from sim2rim.engine.moves import EVENTS, opening
+from sim2rim.engine.timeline import HZ
 
 
 class MoveTests(unittest.TestCase):
@@ -73,7 +73,7 @@ class MoveTests(unittest.TestCase):
             np.testing.assert_allclose(g.floor.xy[send, 8], [10., .86])
 
     def test_horns_cut_preserves_facing_at_both_catches(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
         r = simulate("horns_split", 1, duration=6., outcomes=["make_layup"])
         speed = np.linalg.norm(np.diff(r.joints, axis=0), axis=-1)*HZ
         for event in r.events:
@@ -83,7 +83,7 @@ class MoveTests(unittest.TestCase):
         self.assertLess(speed[:, [0, 6]].max(), 20.)
 
     def test_pick_does_not_switch_back_at_same_tick(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
         r = simulate("pnr", duration=1.2, defense="switch", require_event="switch")
         exchanges = [e for e in r.events if e["type"] == "switch"]
         self.assertEqual(len(exchanges), 1)

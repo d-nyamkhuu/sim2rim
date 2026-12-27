@@ -8,9 +8,9 @@ import unittest
 
 import numpy as np
 
-from rim.anatomy import norm, unit
-from rim.body import SWIVEL_RATE, _steady_pole
-from rim.timeline import HZ, J
+from sim2rim.engine.anatomy import norm, unit
+from sim2rim.engine.body import SWIVEL_RATE, _steady_pole
+from sim2rim.engine.timeline import HZ, J
 from sim2rim import simulate
 
 

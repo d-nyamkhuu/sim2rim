@@ -8,11 +8,11 @@ import numpy as np
 if not (find_spec("scipy") and find_spec("trimesh")):
     raise unittest.SkipTest("requires the production extra")
 
-from rim.anatomy import norm, unit
-from rim.rules import simulate
-from rim.timeline import HZ, J
 from sim2rim.assets import humans
 from sim2rim.core.court import get_court
+from sim2rim.engine.anatomy import norm, unit
+from sim2rim.engine.rules import simulate
+from sim2rim.engine.timeline import HZ, J
 from sim2rim.render import rig_pose as rp
 from tools.realism.audit_clip import load_rig
 

@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.game import Game
-from rim.rules import SETS
-from rim.staging import opening
+from sim2rim.engine.game import Game
+from sim2rim.engine.rules import SETS
+from sim2rim.engine.staging import opening
 
 
 def live(seed=1, duration=6.0):
@@ -78,8 +78,8 @@ class Openings(unittest.TestCase):
         self.assertGreater(np.ptp(arrival), 24)
 
     def test_handshakes_and_walk_on(self):
-        from rim.rules import simulate
-        from rim.timeline import J
+        from sim2rim.engine.rules import simulate
+        from sim2rim.engine.timeline import J
 
         a = simulate("game_end", duration=5.0, require_event="handshake")
         shakes = [e for e in a.events if e["type"] == "handshake"]
@@ -109,7 +109,7 @@ class Openings(unittest.TestCase):
             self.assertTrue(all(entry["paused"] for entry in game.clocks))
 
     def test_perimeter_search(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
 
         clip = simulate(
             "halfcourt",
@@ -122,7 +122,7 @@ class Openings(unittest.TestCase):
         self.assertEqual(clip.meta["event_attempts"], [{"seed": 1}])
 
     def test_three_after_tip_or_opponent_score(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
 
         for start, order, team in (
             ("jump_ball", "make_three", 0),
@@ -135,7 +135,7 @@ class Openings(unittest.TestCase):
             self.assertEqual(makes[team]["outcome"], "make_three")
 
     def test_huddle_at_benches_after_court_rotation(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
         from sim2rim.render.context import bench_colors
 
         for sign in (-1, 1):

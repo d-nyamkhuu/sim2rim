@@ -3,9 +3,9 @@ import unittest
 
 import numpy as np
 
-from rim import rules
-from rim.diagnostics import ownership, palm_distance
-from rim.timeline import HZ, J
+from sim2rim.engine import rules
+from sim2rim.engine.diagnostics import ownership, palm_distance
+from sim2rim.engine.timeline import HZ, J
 
 
 def clip(name, seed):
@@ -34,7 +34,7 @@ class ClearanceTests(unittest.TestCase):
                 self.check_window(r, net, catch["tick"])
 
     def test_pass_clears_crossing_players_and_reaches_receiver(self):
-        from rim.physics import ballistic
+        from sim2rim.engine.physics import ballistic
 
         for name, seed, inbound in (("jump_ball", 1, False), ("drive_kick", 3, False),
                                     ("pnr", 2, False), ("tov_step_out", 3, False),
@@ -75,7 +75,7 @@ class ClearanceTests(unittest.TestCase):
                 self.check_window(r, 0, catches[-1])
 
     def test_rebound_sidestep_and_sideline_save(self):
-        from rim.game import Game
+        from sim2rim.engine.game import Game
 
         g = Game("live", 1, 3., 1., "right", "man", "nba")
         floor = g.floor
@@ -103,8 +103,8 @@ class ClearanceTests(unittest.TestCase):
         self.check_window(r, ticks["score"], ticks["catch"])
 
     def test_shooting_foul_near_expiry_keeps_the_shooter(self):
-        from rim.game import Game
-        from rim.whistles import opening
+        from sim2rim.engine.game import Game
+        from sim2rim.engine.whistles import opening
 
         for reason, attempts in (("foul_shooting", 2), ("and_one", 1)):
             g = Game("live", 1, 15., 1., "right", "man", "nba")

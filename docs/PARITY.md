@@ -1,6 +1,8 @@
 # Sim2Rim compatibility
 
-Use **`sim2rim`** for existing production recipes, calibrated views and training labels. The `rim` distribution installs both commands. The separate `rim` command uses [native recording and label formats](native-labels.md).
+Use **`sim2rim`** for existing production recipes, calibrated views and training labels. The motion engine lives in `sim2rim.engine` and uses [native recording and label formats](native-labels.md).
+
+Releases up to 0.3.1 shipped the engine as a separate `rim` package. Replace `import rim` with `import sim2rim.engine`, `python -m rim.game` with `python -m sim2rim.engine.game`, and `rim inspect` with `sim2rim inspect`. The distribution is now named `sim2rim`, so uninstall `rim` before installing it. Saved recordings and labels keep their `rim.replay/1` and `rim.labels/1` format names and still load. The first run after upgrading repeats cached simulations.
 
 The audit compared Sim2Rim `33bf4ce` with the rewrite at `796fa81`. Targeted reruns covered fixes through `5d21817`, including camera order (`b139642`), worker caching (`6500b45`) and jump-ball labels. **Verified** means the listed workflow passed on the stated inputs. **Partial** identifies missing test coverage. See [production setup](PRODUCTION.md) for the checkout, wheel and Blender worker.
 
@@ -12,7 +14,7 @@ The audit compared Sim2Rim `33bf4ce` with the rewrite at `796fa81`. Targeted rer
 | Timing | Simulation runs at 120 Hz even with `fixed_clock=False`. The CLI still accepts `--fixed-clock`. Output FPS controls sampling. CLI and `ClipConfig` pace now default to 1.0. Pass `--pace 1.5` for the old setting. |
 | Opening selection | `sim2rim.simulate()` opens in halfcourt. An explicit `start=None` or omitted CLI start requests seeded selection. Ordered or weighted outcomes restrict random openings to five core starts. Autonomous play or a required event can select the opening. |
 | Python inspection | `result["game"]` is a [snapshot](../sim2rim/sim/game.py) at the last visible sample. Code that stepped the old simulator needs adaptation. Analyze `frames`, `people`, `events` and `replay_metadata` directly. |
-| Player IDs and uniforms | Read `team` from metadata. The reference grouped IDs 0–4 and 5–9. New teams use even and odd player IDs. Saved clips retain their IDs. [Seeded jersey numbers](../rim/team.py) now span 0–99, previously 0–55. Update fixed-size classifiers accordingly. |
+| Player IDs and uniforms | Read `team` from metadata. The reference grouped IDs 0–4 and 5–9. New teams use even and odd player IDs. Saved clips retain their IDs. [Seeded jersey numbers](../sim2rim/engine/team.py) now span 0–99, previously 0–55. Update fixed-size classifiers accordingly. |
 | Officials | Identify officials by `category="referee"` in master labels. Their `role` changed from `REF` to `lead`, `trail` or `center`. Earlier rewrite clips can contain a null jersey number. New labels use [the original −1 value](../tests/test_official_labels.py). |
 | Passes | In `sim2rim`, use `action:jump_ball_toss`, `action:dead_ball_transfer` and `action:dead_ball_receipt` for [administrative exchanges](../tests/test_dead_ball_transfers.py). Inbounds to teammates still count as passes. |
 | Saved work | Reopen [saved motion](FIXED_REPLAY.md) to preserve trajectories. Regenerating a seed can change movement, timing and cameras. Use a fresh output root. Sampling includes the last partial frame and excludes later events from visible selections. Use `Replay.sample(fps, legacy_timing=True)` for v1 rounding and selection. |

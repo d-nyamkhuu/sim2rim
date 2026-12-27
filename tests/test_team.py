@@ -2,11 +2,11 @@ import unittest
 
 import numpy as np
 
-from rim.dimensions import COURTS
-from rim.routes import proposals, request, routes
-from rim.strategy import DEFENSES
-from rim.team import Floor, lineup, opening
-from rim.timeline import HZ
+from sim2rim.engine.dimensions import COURTS
+from sim2rim.engine.routes import proposals, request, routes
+from sim2rim.engine.strategy import DEFENSES
+from sim2rim.engine.team import Floor, lineup, opening
+from sim2rim.engine.timeline import HZ
 
 
 class TeamTests(unittest.TestCase):
@@ -89,8 +89,8 @@ class TeamTests(unittest.TestCase):
         self.assertLess(np.max(floor.defend[66]), .3)
 
     def test_wings_read_the_jumper_while_the_low_guard_steps_in(self):
-        from rim import staging
-        from rim.game import Game
+        from sim2rim.engine import staging
+        from sim2rim.engine.game import Game
 
         game = Game("live", 13, 4., 1., "right", "man", "nba")
         staging.opening(game, "halfcourt", "make_jumper")
@@ -107,8 +107,8 @@ class TeamTests(unittest.TestCase):
         self.assertLess(floor.xy[end, 6, 0], floor.xy[end-30, 6, 0]-.5)
 
     def test_stepback_wings_follow_the_shot_before_turning_upcourt(self):
-        from rim import signature
-        from rim.game import Game
+        from sim2rim.engine import signature
+        from sim2rim.engine.game import Game
 
         game = Game("live", 1, 3., 1., "right", "man", "nba")
         signature.opening(game, "stepback_three", None)

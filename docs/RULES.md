@@ -1,11 +1,11 @@
 # Basketball scenarios and rulings
 
-`rim.rules.simulate` returns a `rim.timeline.Replay`. The recording contains ten players and three officials. By default even player IDs attack the positive X basket and odd player IDs attack the negative X basket. Setting `attack_sign=-1` rotates the live action by 180 degrees. Bench seats stay on the positive Y sideline. Both rows use the jersey colors assigned at the start of the clip, including during breaks and changes of possession. The owner is a player or official ID, or −1 during free flight. An interrupted dribble can change owners directly. A tip can have a hand contact while the owner is −1.
+`sim2rim.engine.rules.simulate` returns a `sim2rim.engine.timeline.Replay`. The recording contains ten players and three officials. By default even player IDs attack the positive X basket and odd player IDs attack the negative X basket. Setting `attack_sign=-1` rotates the live action by 180 degrees. Bench seats stay on the positive Y sideline. Both rows use the jersey colors assigned at the start of the clip, including during breaks and changes of possession. The owner is a player or official ID, or −1 during free flight. An interrupted dribble can change owners directly. A tip can have a hand contact while the owner is −1.
 
 Run this example from the project root with NumPy installed.
 
 ```python
-from rim.rules import simulate
+from sim2rim.engine.rules import simulate
 
 play = simulate("horns_split", seed=1, duration=6, court="nba",
                 outcomes="make_layup", require_event="made:layup",
@@ -16,7 +16,7 @@ play.save("out/horns.npz")
 
 ## Directing a clip
 
-`STARTS` and `OUTCOMES` in `rim.rules` list the 38 starts and 23 weighted possession outcomes. To direct a missed hook or lob layup, pass `miss_hook` or `alley_oop_layup` in `outcomes`. Those extra finishes are outside the weighted distribution.
+`STARTS` and `OUTCOMES` in `sim2rim.engine.rules` list the 38 starts and 23 weighted possession outcomes. To direct a missed hook or lob layup, pass `miss_hook` or `alley_oop_layup` in `outcomes`. Those extra finishes are outside the weighted distribution.
 
 Use `start="random"` for seeded selection. Its `scenario_share` gives the probability of choosing one of the six game phases. Other draws use the five core openings, with halfcourt twice as likely as each other opening. With ordered outcomes or weights, the random opening comes from the five core starts and skips phase draws. With `autonomous=True`, a random opening defaults to halfcourt. A required event can select a specific start first. The native preview openings `layup`, `stepback`, `outlet` and `live` are also accepted without outcomes.
 

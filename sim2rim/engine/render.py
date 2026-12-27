@@ -1,7 +1,7 @@
 """Render a replay with Blender 5 (bpy) and FFmpeg.
 
-python -m rim.render play.npz side.mp4 --device gpu --view side
-python -m rim.render play.npz frame.png --start 24 --preset final
+python -m sim2rim.engine.render play.npz side.mp4 --device gpu --view side
+python -m sim2rim.engine.render play.npz frame.png --start 24 --preset final
 """
 
 import argparse

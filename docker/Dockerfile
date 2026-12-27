@@ -1,4 +1,4 @@
-# Build with docker build -f docker/Dockerfile -t rim-blender .
+# Build with docker build -f docker/Dockerfile -t sim2rim-blender .
 # Source and third-party licensing are documented in docs/ASSETS.md.
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
@@ -47,7 +47,6 @@ RUN mkdir -p /opt/blender-extensions \
 COPY pyproject.toml uv.lock LICENSE ./
 COPY docs/ASSETS.md docs/
 COPY sim2rim sim2rim
-COPY rim rim
 COPY tools tools
 COPY assets assets
 
@@ -61,18 +60,18 @@ RUN set -eu; \
     uv pip install -c /tmp/constraints.txt --break-system-packages --no-cache --python "$BLENDER_PY" \
       "numpy==${NUMPY_VER}" "matplotlib>=3.7" -e '.[production]'; \
     ln -s "$BLENDER_PY" /usr/local/bin/python; \
-    for cli in rim sim2rim; do ln -s "$(dirname "$BLENDER_PY")/$cli" /usr/local/bin/; done
+    ln -s "$(dirname "$BLENDER_PY")/sim2rim" /usr/local/bin/
 
 WORKDIR /work
-RUN rim --help && sim2rim list \
+RUN sim2rim list \
     && blender -b --factory-startup -noaudio --python-exit-code 1 --python-expr \
-       "import addon_utils, rim, sim2rim, numpy, PIL, cv2, scipy, trimesh; \
+       "import addon_utils, sim2rim, sim2rim.engine, numpy, PIL, cv2, scipy, trimesh; \
         from sim2rim.assets.humans import load_base; \
         assert 'bl_ext.user_default.mpfb' in [m.__name__ for m in addon_utils.modules()]; \
         assert len(load_base()['verts']) > 0; \
-        print('RIM_CONTAINER_OK', sim2rim.__version__, numpy.__version__)"
+        print('SIM2RIM_CONTAINER_OK', sim2rim.__version__, numpy.__version__)"
 
-LABEL org.opencontainers.image.description="Rim, sim2rim, Blender ${BLENDER_VERSION}, MPFB 2.0.18 and MakeHuman CC0 data" \
+LABEL org.opencontainers.image.description="Sim2Rim, Blender ${BLENDER_VERSION}, MPFB 2.0.18 and MakeHuman CC0 data" \
       org.opencontainers.image.licenses="MIT AND GPL-3.0-or-later AND CC0-1.0"
 
 CMD ["sim2rim", "--help"]

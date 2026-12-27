@@ -1,6 +1,6 @@
-# Rim
+# Sim2Rim
 
-Rim simulates five-on-five basketball, records the play at 120 Hz and generates synchronized video and training labels. Use the **`sim2rim`** command for the production workflow. It uses Rim motion by default and retains the Sim2Rim rendering pipeline, calibrated cameras and dataset formats.
+Sim2Rim simulates five-on-five basketball, records the play at 120 Hz and generates synchronized video and training labels. The **`sim2rim`** command runs the whole workflow. The motion engine in [`sim2rim/engine/`](sim2rim/engine) plays the game. The rest of the package renders and labels it.
 
 A single recording drives every view. You can inspect a possession before rendering, sample it at different frame rates, or compare an action from several angles with consistent player IDs and ball positions.
 
@@ -103,11 +103,11 @@ See the [production code map](docs/PRODUCTION.md#production-code-map) for how a 
 
 ### Native recordings
 
-For direct access to the smaller NumPy simulation interface, use `rim.game` and `rim inspect`. These commands use the native replay schema. The [native label exporter](docs/native-labels.md) and [native Blender renderer](docs/render.md) have their own file layouts and presets. Use the production commands above for the training examples.
+For direct access to the smaller NumPy simulation interface, use `sim2rim.engine.game` and `sim2rim inspect`. These commands use the native replay schema. The [native label exporter](docs/native-labels.md) and [native Blender renderer](docs/render.md) have their own file layouts and presets. Use the production commands above for the training examples.
 
 ```sh
-python -m rim.game --scenario live --seed 1 --duration 2 --out out/first/native.npz
-rim inspect out/first/native.npz > out/first/native.json
+python -m sim2rim.engine.game --scenario live --seed 1 --duration 2 --out out/first/native.npz
+sim2rim inspect out/first/native.npz > out/first/native.json
 ```
 
 ## Validation and limits

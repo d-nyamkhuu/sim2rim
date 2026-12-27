@@ -10,9 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
-from rim.timeline import HZ, Replay
-
 from ..core.cache import stage_key
+from ..engine.timeline import HZ, Replay
 
 
 def _stage(replay, cache_dir, name, sources, parameters, transform):

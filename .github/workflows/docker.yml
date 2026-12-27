@@ -10,7 +10,6 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "sim2rim/**"
-      - "rim/**"
       - "tools/**"
       - "docs/ASSETS.md"
       - "LICENSE"

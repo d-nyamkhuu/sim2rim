@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rim"
+name = "sim2rim"
 dynamic = ["version"]
 description = "Tick-based basketball simulation, replay and synthetic training footage"
 requires-python = ">=3.11"
@@ -21,17 +21,16 @@ production = [
 ]
 hf = ["pyarrow>=18", "huggingface_hub>=0.26"]
 
-dev = ["rim[production]", "matplotlib>=3.7", "ruff>=0.8"]
+dev = ["sim2rim[production]", "matplotlib>=3.7", "ruff>=0.8"]
 
 [dependency-groups]
-production = ["rim[production]"]
-dev = ["rim[dev]"]
+production = ["sim2rim[production]"]
+dev = ["sim2rim[dev]"]
 
 [tool.uv]
 default-groups = ["production", "dev"]
 
 [project.scripts]
-rim = "rim.__main__:main"
 sim2rim = "sim2rim.__main__:main"
 
 [tool.setuptools.dynamic]
@@ -40,8 +39,8 @@ version = {attr = "sim2rim.__version__"}
 [tool.setuptools]
 # Keep the repository's shared asset tree, but namespace these files in wheels.
 packages = [
-    "rim", "sim2rim", "sim2rim.assets", "sim2rim.backends", "sim2rim.core",
-    "sim2rim.export", "sim2rim.render", "sim2rim.sim", "sim2rim._bundled",
+    "sim2rim", "sim2rim.assets", "sim2rim.backends", "sim2rim.core",
+    "sim2rim.engine", "sim2rim.export", "sim2rim.render", "sim2rim.sim", "sim2rim._bundled",
     "tools", "tools.evaluation", "tools.realism", "tools.mpfb",
 ]
 package-dir = {"sim2rim._bundled" = "assets"}

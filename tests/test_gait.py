@@ -3,10 +3,10 @@ from pathlib import Path
 
 import numpy as np
 
-from rim.anatomy import Rig, axes
-from rim.gait import runs, steps
-from rim.body import solve
-from rim.timeline import HZ, J
+from sim2rim.engine.anatomy import Rig, axes
+from sim2rim.engine.gait import runs, steps
+from sim2rim.engine.body import solve
+from sim2rim.engine.timeline import HZ, J
 
 
 class Footwork(unittest.TestCase):
@@ -190,7 +190,7 @@ class Footwork(unittest.TestCase):
                 self.assertTrue(gait.feet[jump == 0].all())
 
     def test_adjusted_plant_respects_an_intentional_cross_step_and_ball_lane(self):
-        from rim.gait import _separate
+        from sim2rim.engine.gait import _separate
         n = 25
         support = np.ones((n, 2), bool)
         left = np.tile([0., 1., 0.], (n, 1))
@@ -260,8 +260,8 @@ class Footwork(unittest.TestCase):
         self.assertLess(np.abs(yaw-angle[:, None]).max(), np.deg2rad(45.))
 
     def test_cut_flexes_the_free_knee_before_extension(self):
-        from rim.anatomy import UP, limb
-        from rim.body import _swing_reach
+        from sim2rim.engine.anatomy import UP, limb
+        from sim2rim.engine.body import _swing_reach
         t = np.arange(61)
         hip = np.tile(UP, (len(t), 1))
         ankle = hip - (.86 + .20*np.sin(np.pi*t/60))[:, None]*UP
@@ -300,7 +300,7 @@ class Footwork(unittest.TestCase):
                     self.assertAlmostEqual(pitch.max(), .3)
 
     def test_free_foot_can_open_while_opposite_shoe_reserves_bounce_lane(self):
-        from rim.gait import _separate
+        from sim2rim.engine.gait import _separate
         n = 60
         left = np.tile([0., 1., 0.], (n, 1))
         support = np.ones((n, 2), bool)
@@ -317,7 +317,7 @@ class Footwork(unittest.TestCase):
                 np.testing.assert_allclose(np.diff(ankle, axis=0), 0.)
 
     def test_edge_and_mid_swing_reserve_ball_lane_at_visible_plants(self):
-        from rim.gait import _separate
+        from sim2rim.engine.gait import _separate
         n = 61
         left = np.tile([0., 1., 0.], (n, 1))
         support = np.ones((n, 2), bool)
@@ -334,7 +334,7 @@ class Footwork(unittest.TestCase):
                 self.assertLess(heel[t, 1, 1], -.12)
 
     def test_lateral_step_respects_the_reach_of_the_supporting_leg(self):
-        from rim.gait import _separate
+        from sim2rim.engine.gait import _separate
         t = np.arange(36)/HZ
         root = np.column_stack((0*t, -1.4*t, 0*t))
         n = len(t)
@@ -353,7 +353,7 @@ class Footwork(unittest.TestCase):
             np.testing.assert_allclose(np.diff(ankle[:, i], axis=0), 0.)
 
     def test_support_limited_shoe_transfers_the_shortfall_to_its_partner(self):
-        from rim.gait import _separate
+        from sim2rim.engine.gait import _separate
         n = 24
         left = np.tile([0., 1., 0.], (n, 1))
         support = np.ones((n, 2), bool)
@@ -455,7 +455,7 @@ class Footwork(unittest.TestCase):
                 np.testing.assert_allclose(np.linalg.norm(axis, axis=-1), .15*h, atol=1.e-6)
 
     def test_turning_on_either_heel_preserves_the_rigid_shoe(self):
-        from rim.gait import _open_landing
+        from sim2rim.engine.gait import _open_landing
         rig = Rig(1.94)
         t = np.arange(38)
         ground = (t >= 8) & (t <= 29)
@@ -488,7 +488,7 @@ class Footwork(unittest.TestCase):
         np.testing.assert_allclose(mirrored[0], np.asarray(mirrored[1])*[1., -1., 1.], atol=1.e-12)
 
     def test_double_support_holds_the_opening_until_the_other_shoe_lifts(self):
-        from rim.gait import _open_landing
+        from sim2rim.engine.gait import _open_landing
         rig = Rig(1.94)
         t = np.arange(38)
         heading = np.tile([1., 0., 0.], (len(t), 1))

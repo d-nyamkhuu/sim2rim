@@ -3,10 +3,10 @@
 import unittest
 import numpy as np
 
-from rim.anatomy import Rig
-from rim.body import solve
-from rim.skin import skin
-from rim.timeline import J
+from sim2rim.engine.anatomy import Rig
+from sim2rim.engine.body import solve
+from sim2rim.engine.skin import skin
+from sim2rim.engine.timeline import J
 
 
 class SkinTests(unittest.TestCase):
@@ -68,8 +68,8 @@ class SkinTests(unittest.TestCase):
         np.testing.assert_array_equal(model.landmarks[J["l_hand"]], hand)
 
     def test_backspin_freezes_in_contact_and_restarts_at_cut(self):
-        from rim.render import ball_rotations
-        from rim.timeline import Replay
+        from sim2rim.engine.render import ball_rotations
+        from sim2rim.engine.timeline import Replay
 
         replay = Replay(
             np.tile(self.pose, (4, 1, 1, 1)),
@@ -90,7 +90,7 @@ class SkinTests(unittest.TestCase):
 
     def test_render_parser_accepts_fractional_rate_and_decoupled_venue(self):
         import argparse
-        from rim.render import configure_parser
+        from sim2rim.engine.render import configure_parser
 
         parser = argparse.ArgumentParser()
         configure_parser(parser)
@@ -108,7 +108,7 @@ class SkinTests(unittest.TestCase):
         import subprocess
         import sys
         from tempfile import TemporaryDirectory
-        from rim.timeline import Replay
+        from sim2rim.engine.timeline import Replay
 
         if importlib.util.find_spec("bpy") is None:
             self.skipTest("optional Blender Python package is absent")
@@ -134,7 +134,7 @@ class SkinTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "rim.render",
+                    "sim2rim.engine.render",
                     str(clip),
                     str(scene),
                     "--preset",
@@ -148,9 +148,9 @@ class SkinTests(unittest.TestCase):
 import sys
 import bpy
 import numpy as np
-from rim.timeline import Replay
-from rim.skin import skin
-from rim.camera import camera_track
+from sim2rim.engine.timeline import Replay
+from sim2rim.engine.skin import skin
+from sim2rim.engine.camera import camera_track
 replay=Replay.load(sys.argv[1])
 samples=replay.sample(24)
 bpy.ops.wm.open_mainfile(filepath=sys.argv[2])

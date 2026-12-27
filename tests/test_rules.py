@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from rim.rules import (
+from sim2rim.engine.rules import (
     CORE,
     DEFAULT_WEIGHTS,
     OUTCOMES,

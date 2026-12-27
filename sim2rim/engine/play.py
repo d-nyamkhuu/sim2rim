@@ -1,4 +1,4 @@
-"""Directed basketball possessions. Run with python -m rim.play."""
+"""Directed basketball possessions. Run with python -m sim2rim.engine.play."""
 import argparse
 import json
 from pathlib import Path

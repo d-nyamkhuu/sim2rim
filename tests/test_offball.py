@@ -3,9 +3,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from rim.anatomy import Rig, norm
-from rim.rules import simulate
-from rim.timeline import J, HZ
+from sim2rim.engine.anatomy import Rig, norm
+from sim2rim.engine.rules import simulate
+from sim2rim.engine.timeline import J, HZ
 
 
 class OffBallTests(unittest.TestCase):
@@ -112,8 +112,8 @@ class OffBallTests(unittest.TestCase):
                     self.assertEqual(label["contact_end_tick"], length-1)
 
     def test_rejected_pressure_replans_the_pair_before_planting(self):
-        from rim import offball, staging
-        from rim.game import Game
+        from sim2rim.engine import offball, staging
+        from sim2rim.engine.game import Game
 
         game = Game("live", 1, 4., 1., "right", "man", "nba", warmup=.6)
         staging.opening(game, "halfcourt", "miss_layup")

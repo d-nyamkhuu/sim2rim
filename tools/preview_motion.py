@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from rim.timeline import J, JOINTS
+from sim2rim.engine.timeline import J, JOINTS
 from sim2rim.core.court import get_court
 
 _FIELDS = ("joints", "ball_pos", "ball_quat")

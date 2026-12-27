@@ -6,7 +6,7 @@
 
 ## Run on a new image or video
 
-Install Rim and matching PyTorch and TorchVision builds for your hardware. The measured run used Python 3.13, PyTorch 2.14.1+cu130, TorchVision 0.29.1+cu130, OpenCV 4.14.0 and NumPy 2.4.6 on an NVIDIA L4. The CLI verifies the SHA-256 of the official [Faster R-CNN ResNet-50 FPN V2 COCO weights](https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_v2_coco-dd69338a.pth). Model files and study recordings are separate from the Git checkout.
+Install Sim2Rim and matching PyTorch and TorchVision builds for your hardware. The measured run used Python 3.13, PyTorch 2.14.1+cu130, TorchVision 0.29.1+cu130, OpenCV 4.14.0 and NumPy 2.4.6 on an NVIDIA L4. The CLI verifies the SHA-256 of the official [Faster R-CNN ResNet-50 FPN V2 COCO weights](https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_v2_coco-dd69338a.pth). Model files and study recordings are separate from the Git checkout.
 
 ```bash
 python -m pip install -e '.[production]' torch torchvision

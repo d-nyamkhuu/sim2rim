@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from rim.game import simulate
-from rim.timeline import HZ
+from sim2rim.engine.game import simulate
+from sim2rim.engine.timeline import HZ
 
 
 class GameOptions(unittest.TestCase):
@@ -35,8 +35,8 @@ class GameOptions(unittest.TestCase):
         self.assertTrue(np.isfinite(r.joints).all())
 
     def test_seeded_roster_and_handed_controls(self):
-        from rim.game import Game
-        from rim.team import lineup
+        from sim2rim.engine.game import Game
+        from sim2rim.engine.team import lineup
         people = lineup(3)
         self.assertEqual(people, lineup(3))
         self.assertNotEqual(people, lineup(8))
@@ -64,8 +64,8 @@ class GameOptions(unittest.TestCase):
 
     def test_directed_preroll_preserves_running_approach(self):
         from unittest.mock import patch
-        from rim.game import solve
-        with patch("rim.game.solve", wraps=solve) as solver:
+        from sim2rim.engine.game import solve
+        with patch("sim2rim.engine.game.solve", wraps=solve) as solver:
             r = simulate("layup", 1, 2., warmup=.3)
         lead = r.meta["warmup_ticks"]
         for actor in (0, 1, 2):

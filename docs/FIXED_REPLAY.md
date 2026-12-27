@@ -15,7 +15,7 @@ Open `out/shot/index.html` directly in a browser. The file includes the court, a
 python -m sim2rim replay --load out/shot/replay.npz --out out/reopened
 ```
 
-The command accepts Sim2Rim v1 archives, including recordings saved before the engine rewrite, and native full-court game archives from Rim. Loading leaves the input unchanged and writes only the viewer. It rejects simulation flags. Use a saved file to recover the original movement exactly. Generating from a seed uses the current engine. A required event can select a later candidate seed, recorded in the clock and shown by the viewer.
+The command accepts Sim2Rim v1 archives, including recordings saved before the engine rewrite, and native full-court game archives from `sim2rim.engine`. Loading leaves the input unchanged and writes only the viewer. It rejects simulation flags. Use a saved file to recover the original movement exactly. Generating from a seed uses the current engine. A required event can select a later candidate seed, recorded in the clock and shown by the viewer.
 
 ## Inspect two selected tracks
 

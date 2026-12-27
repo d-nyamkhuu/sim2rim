@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.game import Game
-from rim.rules import EventSearchError, simulate
-from rim.whistles import opening
+from sim2rim.engine.game import Game
+from sim2rim.engine.rules import EventSearchError, simulate
+from sim2rim.engine.whistles import opening
 
 
 def trial(reason):
@@ -112,7 +112,7 @@ class Plays(unittest.TestCase):
                 self.assertNotEqual(turnover["team"], steal["team"])
 
     def test_live_ball_audit(self):
-        from rim.diagnostics import audit
+        from sim2rim.engine.diagnostics import audit
 
         for outcome in ("steal_pass", "steal_dribble", "deflection"):
             replay = simulate(outcomes=outcome, duration=2.0)
@@ -135,8 +135,8 @@ class Plays(unittest.TestCase):
         self.assertEqual(score["outcome"], "make_jumper")
 
     def test_foul_signal_uses_a_free_arm(self):
-        from rim.diagnostics import audit
-        from rim.timeline import J
+        from sim2rim.engine.diagnostics import audit
+        from sim2rim.engine.timeline import J
 
         play = simulate(
             outcomes="foul_reach", require_event="referee_signal:ref_foul", duration=2.0

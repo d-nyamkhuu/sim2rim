@@ -1,8 +1,8 @@
 # Production rendering
 
-The `sim2rim` entry point uses Rim’s 120 Hz simulation, with a shared world timeline for all cameras.
+The `sim2rim` entry point uses the [engine](../sim2rim/engine)’s 120 Hz simulation, with a shared world timeline for all cameras.
 Use it for textured MakeHuman bodies, animated rig bones, detailed venues, calibrated projections
-and the [full training exports](LABELS.md). The lightweight Rim renderer remains available separately.
+and the [full training exports](LABELS.md). The lightweight [engine renderer](render.md) remains available separately.
 
 ## Setup
 
@@ -22,7 +22,7 @@ Use `uv sync --locked` to include the test and visualization tools or
 `uv sync --locked --extra hf` to add Parquet and Hugging Face support. With an existing
 virtual environment, `python -m pip install -e '.[production]'` installs the production
 dependencies from their declared version ranges. A plain `python -m pip install -e .`
-or `uv sync --locked --no-default-groups` installs only NumPy and Rim for native
+or `uv sync --locked --no-default-groups` installs only NumPy and Sim2Rim for native
 simulation. Activate the environment before running the remaining examples.
 
 ### Render dependencies
@@ -51,22 +51,22 @@ with `--no-mpfb`.
 ### Install on another worker
 
 Run `uv build` in the checkout, then copy the wheel under `dist/` to the worker.
-In a fresh environment, run `python -m pip install './rim-0.3.1-py3-none-any.whl[production]'`
-from the directory containing it. This installs both commands, the viewer, fonts,
+In a fresh environment, run `python -m pip install './sim2rim-0.3.1-py3-none-any.whl[production]'`
+from the directory containing it. This installs the `sim2rim` command, the viewer, fonts,
 evaluation labels, 60 crowd meshes and nine environment maps. To render, set
 `SIM2RIM_ASSETS_DIR` to a writable copy of the complete shared assets tree before
 starting the worker. Alternatively, initialize a new directory from the installed
 wheel and download the body data directly on that machine.
 
 ```sh
-export SIM2RIM_ASSETS_DIR="$HOME/rim-assets"
+export SIM2RIM_ASSETS_DIR="$HOME/sim2rim-assets"
 pkg=$(python -c 'from pathlib import Path; import sim2rim; print(Path(sim2rim.__file__).parent)')
 bash "$pkg/../tools/mpfb/setup.sh"
 ```
 
 The local Blender and FFmpeg requirements still apply. For an installation check,
 `bash tests/check_wheel.sh` builds the source archive and wheel, installs the wheel in an
-isolated environment and runs both command lines outside the source tree.
+isolated environment and runs the command line outside the source tree.
 
 ### Docker
 
@@ -75,18 +75,18 @@ Each release publishes `ghcr.io/d-nyamkhuu/sim2rim-blender` under its version, s
 then push a matching `v0.3.1` tag. Pushes to `main` run the tests but publish no image.
 
 You can also build the Linux x86-64 worker image locally from the checkout. It includes Blender
-5.3.0, FFmpeg, MPFB 2.0.18, MakeHuman data, the shared assets and both Python packages.
+5.3.0, FFmpeg, MPFB 2.0.18, MakeHuman data, the shared assets and the Python package.
 The build downloads and verifies the Blender and body archives. The installed worker
 can run offline.
 
 ```sh
-docker build -f docker/Dockerfile -t rim-blender .
+docker build -f docker/Dockerfile -t sim2rim-blender .
 mkdir -p out
 docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD/out:/work/out" rim-blender \
+  -v "$PWD/out:/work/out" sim2rim-blender \
   sim2rim simulate --out /work/out/container --seed 1 --duration 0.25 --fps 24
 docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD/out:/work/out" rim-blender sim2rim verify /work/out/container
+  -v "$PWD/out:/work/out" sim2rim-blender sim2rim verify /work/out/container
 ```
 
 Use `sim2rim generate` for rendered clips. Add `--gpus all -e SIM2RIM_DEVICE=gpu`

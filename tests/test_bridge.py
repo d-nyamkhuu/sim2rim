@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from rim import rules
-from rim.timeline import HZ, JOINTS
 from sim2rim.bridge import simulate
 from sim2rim.core.skeleton import JOINTS as LABELS
+from sim2rim.engine import rules
+from sim2rim.engine.timeline import HZ, JOINTS
 from sim2rim.sim.events import EventNotFound
 
 
@@ -440,9 +440,9 @@ class ProductionBridge(unittest.TestCase):
             self.assertIsNotNone(matching_event(result["events"], event_selector("shot:jump_shot")))
 
     def test_missed_long_set_shot_keeps_release_value(self):
-        from rim.game import simulate as play
-        from rim.staging import formation
         from sim2rim.bridge import sample
+        from sim2rim.engine.game import simulate as play
+        from sim2rim.engine.staging import formation
         from sim2rim.sim.events import event_selector, matching_event
 
         def opening(game):

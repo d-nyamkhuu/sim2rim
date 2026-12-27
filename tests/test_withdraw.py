@@ -3,10 +3,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from rim.anatomy import Rig, norm
-from rim.offball import _withdraw
-from rim.rules import simulate
-from rim.timeline import HZ, J
+from sim2rim.engine.anatomy import Rig, norm
+from sim2rim.engine.offball import _withdraw
+from sim2rim.engine.rules import simulate
+from sim2rim.engine.timeline import HZ, J
 
 
 class WithdrawalTests(unittest.TestCase):
@@ -57,7 +57,7 @@ class WithdrawalTests(unittest.TestCase):
             np.testing.assert_array_equal(cutter[[0, -1]], original[[0, -1]])
             np.testing.assert_array_equal(cutter[:, J["l_hip"]:], original[:, J["l_hip"]:])
 
-        with patch("rim.offball._withdraw", side_effect=withdraw):
+        with patch("sim2rim.engine.offball._withdraw", side_effect=withdraw):
             r = simulate("halfcourt", 9, duration=4., warmup=.6, defense="man", max_event_attempts=1)
         e = next(e for e in r.events if e.get("paired"))
         stop = e["end_tick"] + 1

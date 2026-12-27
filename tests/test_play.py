@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.physics import GRAVITY
-from rim.routes import SCENARIOS, proposals, request, routes
-from rim.timeline import HZ
+from sim2rim.engine.physics import GRAVITY
+from sim2rim.engine.routes import SCENARIOS, proposals, request, routes
+from sim2rim.engine.timeline import HZ
 
 
 class RoutesTests(unittest.TestCase):
@@ -33,9 +33,9 @@ class RoutesTests(unittest.TestCase):
 
 class PlannerTests(unittest.TestCase):
     def test_valid_actions_and_possession(self):
-        from rim.play import plan
-        from rim.timeline import J
-        from rim.physics import RADIUS
+        from sim2rim.engine.play import plan
+        from sim2rim.engine.timeline import J
+        from sim2rim.engine.physics import RADIUS
         for s in SCENARIOS:
             for pace, hand in ((1., "right"), (1.5, "left")):
                 with self.subTest(s=s, pace=pace):
@@ -61,14 +61,14 @@ class PlannerTests(unittest.TestCase):
                     np.testing.assert_allclose(distances[replay.hands], RADIUS, atol=.008)
 
     def test_reproducible(self):
-        from rim.play import plan
+        from sim2rim.engine.play import plan
         a, b = [plan(request(seed=19), attempts=3) for _ in range(2)]
         np.testing.assert_equal(a.joints, b.joints)
         self.assertEqual(a.events, b.events)
         self.assertEqual(a.meta, b.meta)
 
     def test_exhaustion_is_a_result(self):
-        from rim.play import plan, Unsatisfied
+        from sim2rim.engine.play import plan, Unsatisfied
         req = request()
         req["actors"][1]["xy"] = req["actors"][0]["xy"]
         with self.assertRaises(Unsatisfied) as caught:
@@ -77,7 +77,7 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(all(a["rejected"] == "Player clearance" for a in caught.exception.attempts))
 
     def test_outlet_dribble_keeps_running_speed_to_clip_end(self):
-        from rim.play import plan
+        from sim2rim.engine.play import plan
         r = plan(request("outlet"), attempts=1)
         actor = np.asarray(r.meta["xy"])[:, 0]
         start = next(e["tick"] for e in r.events if e["type"] == "dribble")
@@ -89,7 +89,7 @@ class PlannerTests(unittest.TestCase):
         self.assertLess(np.linalg.norm(expected-r.ball[-1, :2]), .09)
 
     def test_stepback_accepts_initial_velocity(self):
-        from rim.play import plan
+        from sim2rim.engine.play import plan
         req = request("stepback")
         first = plan(req, attempts=1)
         req["ball_velocity"] = [0., 0., .5]
@@ -98,8 +98,8 @@ class PlannerTests(unittest.TestCase):
                                .5*(1.-1./13)**2)
 
     def test_contest_momentum_and_recovery(self):
-        from rim.play import plan
-        from rim.timeline import J
+        from sim2rim.engine.play import plan
+        from sim2rim.engine.timeline import J
         for pace in (1., 1.5):
             req = request("layup", seed=11, pace=pace)
             r = plan(req)

@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from rim.dimensions import COURTS
-from rim.official import (
+from sim2rim.engine.dimensions import COURTS
+from sim2rim.engine.official import (
     arc_distance,
     backcourt,
     collision,
@@ -89,8 +89,8 @@ class Officials(unittest.TestCase):
         self.assertEqual(out_bounce(bounces, COURTS["nba"]), 100)
 
     def test_takeoff_feet_control_ruling(self):
-        from rim.game import Game
-        from rim.staging import route
+        from sim2rim.engine.game import Game
+        from sim2rim.engine.staging import route
 
         for sign in (-1, 1):
             for offset, expected in ((0.16, 2), (0.33, 3)):

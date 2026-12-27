@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from rim.anatomy import norm
-from rim.body import solve
-from rim.timeline import HZ, J
+from sim2rim.engine.anatomy import norm
+from sim2rim.engine.body import solve
+from sim2rim.engine.timeline import HZ, J
 
 
 def inputs(speed=0.):
@@ -204,7 +204,7 @@ class UpperBody(unittest.TestCase):
         self.assertGreater(drive(60)[2]-drive(60, 4.)[2], .06)
 
     def test_rear_dribble_stays_below_the_shoulder_and_keeps_contact(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
 
         for hand in ("left", "right"):
             with self.subTest(hand=hand):
@@ -264,7 +264,7 @@ class UpperBody(unittest.TestCase):
                                       frames[end-1]["joints"][9, joints])
 
     def test_lateral_rebound_far_arm_clears_the_chest(self):
-        from rim.rules import simulate
+        from sim2rim.engine.rules import simulate
 
         r = simulate(seed=1, duration=6., warmup=.6, hand="right", start="halfcourt")
         catch = next(e["tick"] for e in r.events

@@ -5,9 +5,9 @@ Generate frames from a committed recording and write each view to its own direct
 ```python
 import json
 from pathlib import Path
-from rim.timeline import Replay
-from rim.world import annotate, validate
-from rim.export import export
+from sim2rim.engine.timeline import Replay
+from sim2rim.engine.world import annotate, validate
+from sim2rim.engine.export import export
 
 replay = Replay.load("play.npz")
 masters = annotate(replay, ("broadcast", "side"), fps=24, width=640, height=360,
@@ -23,7 +23,7 @@ Use the same replay, view, frame rate, resolution and distortion coefficients fo
 
 ## Master records
 
-`annotate` returns a dictionary keyed by camera name. Each value is a JSON-ready `rim.labels/1` record. Names come from `rim.camera.VIEWS`. A single name also works. The director changes shots every three seconds and at replay cuts. Views share one evaluation of the skinned geometry per time step.
+`annotate` returns a dictionary keyed by camera name. Each value is a JSON-ready `rim.labels/1` record. Names come from `sim2rim.engine.camera.VIEWS`. A single name also works. The director changes shots every three seconds and at replay cuts. Views share one evaluation of the skinned geometry per time step.
 
 - The header gives `view`, `width`, `height`, `fps`, `ticks`, `masks`, replay `meta`, `actors`, ordered `joints`, world-space `court` landmarks and `events`. Events preserve the original 120 Hz tick and the first sample on or after that tick, capped at the final frame.
 - Each item in `frames` has a zero-based `frame`, `time` in seconds, `camera`, `players` including officials, `ball` and projected `court`. Coordinates are metres from court centre with +Z up. East is +X and north is +Y.

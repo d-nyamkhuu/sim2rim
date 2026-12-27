@@ -6,10 +6,10 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from rim.export import FORMATS, export
-from rim.play import plan
-from rim.routes import request
-from rim.world import annotate
+from sim2rim.engine.export import FORMATS, export
+from sim2rim.engine.play import plan
+from sim2rim.engine.routes import request
+from sim2rim.engine.world import annotate
 
 
 class ExportTests(unittest.TestCase):
