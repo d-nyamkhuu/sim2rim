@@ -61,9 +61,17 @@ def _apply_view_scene_settings(ctx: RenderContext) -> None:
     s.render.image_settings.quality = rc.get("jpeg_quality", 92)
 
 
+def _requested_device() -> str:
+    """Apply the same hardware requirement to Cycles and EEVEE."""
+    raw = os.environ.get("SIM2RIM_DEVICE", "cpu")
+    device = raw.strip().lower()
+    if device not in ("cpu", "gpu", "auto"):
+        raise ValueError(f"Invalid SIM2RIM_DEVICE={raw!r}. Expected cpu, gpu or auto.")
+    return device
+
+
 def setup_device(ctx: RenderContext, s) -> None:
-    """Cycles device from `$SIM2RIM_DEVICE`: cpu (default) | gpu | auto."""
-    want = os.environ.get("SIM2RIM_DEVICE", "cpu").lower()
+    want = _requested_device()
     if want != "cpu":
         prefs = bpy.context.preferences.addons["cycles"].preferences
         for typ in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
@@ -124,10 +132,11 @@ def setup_render(ctx: RenderContext) -> None:
                         rto.use_backface_hit = False
         if ctx.stage in ("rgb", "rgb_id", "rgb_labels", "all"):
             import gpu
+            want = _requested_device()
             gpu.init()
             device = gpu.platform.renderer_get()
             ctx.log("EEVEE device", device, gpu.platform.backend_type_get())
-            if os.environ.get("SIM2RIM_DEVICE") == "gpu" and gpu.platform.device_type_get() == "SOFTWARE":
+            if want == "gpu" and gpu.platform.device_type_get() == "SOFTWARE":
                 raise RuntimeError(f"EEVEE needs a hardware graphics context on this worker; found {device}")
     else:
         r.engine = "CYCLES"

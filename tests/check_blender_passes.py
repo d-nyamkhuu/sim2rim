@@ -1,5 +1,6 @@
 """Blender-side regressions. Run by smoke_render.py with a freshly generated clip."""
 
+import os
 import sys
 import tempfile
 from collections import Counter
@@ -145,5 +146,31 @@ for config, scale in (({"quality": "preview"}, 0.35), ({"quality": "draft"}, 0.3
     )
     bm.setup_render(setup_ctx)
     assert np.isclose(bpy.context.scene.eevee.shadow_resolution_scale, scale)
+# Exercise the render-stage hardware gate even on workstations with a real GPU.
+setup_ctx.stage = "rgb"
+software = Mock()
+software.platform.device_type_get.return_value = "SOFTWARE"
+software.platform.renderer_get.return_value = "llvmpipe"
+with patch.dict(sys.modules, gpu=software), patch.dict(os.environ):
+    for mode in ("gpu", "GPU", " gpu "):
+        os.environ["SIM2RIM_DEVICE"] = mode
+        try:
+            bm.setup_render(setup_ctx)
+        except RuntimeError as exc:
+            assert "llvmpipe" in str(exc), exc
+        else:
+            raise AssertionError(f"EEVEE used software for {mode!r}")
+    os.environ["SIM2RIM_DEVICE"] = "auto"
+    bm.setup_render(setup_ctx)
+    os.environ["SIM2RIM_DEVICE"] = "gup"
+    for engine in ("eevee", "cycles"):
+        setup_ctx.cfg["render"]["engine"] = engine
+        try:
+            bm.setup_render(setup_ctx)
+        except ValueError as exc:
+            assert "SIM2RIM_DEVICE" in str(exc), exc
+        else:
+            raise AssertionError(f"{engine} accepted an unknown device")
+
 ctx.close()
 print("Verified blend assets, render settings, exposure reuse, occlusion identities and trajectory reads.")
