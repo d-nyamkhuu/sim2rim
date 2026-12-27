@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rim"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Tick-based basketball simulation, replay and synthetic training footage"
 requires-python = ">=3.11"
 license = "MIT"
@@ -33,6 +33,9 @@ default-groups = ["production", "dev"]
 [project.scripts]
 rim = "rim.__main__:main"
 sim2rim = "sim2rim.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "sim2rim.__version__"}
 
 [tool.setuptools]
 # Keep the repository's shared asset tree, but namespace these files in wheels.
