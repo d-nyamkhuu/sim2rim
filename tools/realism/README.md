@@ -194,3 +194,24 @@ when the lower of heel and toe stays within 3.5 cm of the clip floor and
 the foot midpoint moves below 0.9 m/s for at least two samples. Times
 are inclusive seconds. Distances in metres use the initial pelvis as
 origin and the initial hip line as the left axis.
+
+## Inspect local FBX files
+
+Open each directory in a separate background Blender process. These tools
+reset the scene before loading each file. They never modify the input files.
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/probe_fbx.py -- out/fbx
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/loco_probe.py -- out/fbx
+```
+
+The first command reports objects, geometry, rig names, animation channels
+and the first armature's active root motion between `PROBE_JSON_BEGIN` and
+`PROBE_JSON_END`. The second prints `LOCO_JSON` for animated `Bip001`
+armatures with pelvis, head and bilateral thigh, calf, foot, forearm and
+hand bones. Distances use Blender units. Speed uses net displacement,
+while path includes all horizontal travel. Loop error measures the mean
+endpoint distance of nine landmarks after removing pelvis translation
+and heading change. Inspect each file's `ok` value for import and rig errors.
+With `bpy` installed, `python tests/check_fbx_review.py` creates a temporary
+synthetic rig and checks both workflows.
