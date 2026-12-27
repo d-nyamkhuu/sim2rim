@@ -1,5 +1,6 @@
 """Blender-side regressions. Run by smoke_render.py with a freshly generated clip."""
 
+from io import StringIO
 import os
 import sys
 import tempfile
@@ -187,6 +188,7 @@ scene = SimpleNamespace(cycles=SimpleNamespace(device="GPU"))
 with patch.object(bm, "bpy", Mock(context=Mock(preferences=Mock(addons=addons)))), patch.dict(os.environ):
     for mode in ("auto", "", "   "):
         os.environ["SIM2RIM_DEVICE"] = mode
+        scene.cycles.device = "GPU"
         prefs.get_devices.reset_mock()
         bm.setup_device(setup_ctx, scene)
         assert prefs.get_devices.called and scene.cycles.device == "CPU"
@@ -197,6 +199,33 @@ with patch.object(bm, "bpy", Mock(context=Mock(preferences=Mock(addons=addons)))
         assert "no GPU device" in str(exc), exc
     else:
         raise AssertionError("Cycles silently selected CPU for an explicit GPU request")
+
+    cuda = SimpleNamespace(type="CUDA", use=False, name="Test GPU")
+    cpu = SimpleNamespace(type="CPU", use=True)
+    prefs.devices = [cpu, cuda]
+    for mode in ("gpu", "auto"):
+        os.environ["SIM2RIM_DEVICE"] = mode
+        scene.cycles.device, cuda.use, cpu.use = "CPU", False, True
+        bm.setup_device(setup_ctx, scene)
+        assert scene.cycles.device == "GPU" and cuda.use and not cpu.use
+    for mode in ("cpu", None):
+        if mode is None:
+            del os.environ["SIM2RIM_DEVICE"]
+        else:
+            os.environ["SIM2RIM_DEVICE"] = mode
+        scene.cycles.device = "GPU"
+        prefs.get_devices.reset_mock()
+        bm.setup_device(setup_ctx, scene)
+        assert scene.cycles.device == "CPU" and not prefs.get_devices.called
+
+# An explicit blank means auto even when a warm process inherited a GPU setting.
+jobs = StringIO('{"clip_dir": ".", "device": ""}\n{"clip_dir": "."}\n')
+selected = []
+with patch.dict(os.environ, SIM2RIM_DEVICE="gpu"), patch.object(sys, "stdin", jobs), \
+        patch.object(RenderContext, "from_dir"), patch.object(bm, "run", lambda _: selected.append(bm._requested_device())):
+    bm._run_daemon()
+    assert os.environ["SIM2RIM_DEVICE"] == "gpu"
+assert selected == ["auto", "gpu"], selected
 
 ctx.close()
 print("Verified blend assets, render settings, exposure reuse, occlusion identities and trajectory reads.")

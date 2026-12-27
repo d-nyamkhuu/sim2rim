@@ -913,7 +913,7 @@ def _run_daemon() -> None:
         prev_dev = os.environ.get("SIM2RIM_DEVICE")
         if "frames" in req and req["frames"] is not None:
             os.environ["SIM2RIM_FRAMES"] = str(req["frames"])
-        if "device" in req and req["device"]:
+        if req.get("device") is not None:
             os.environ["SIM2RIM_DEVICE"] = str(req["device"])
         ctx = None
         try:
