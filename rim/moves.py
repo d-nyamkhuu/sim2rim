@@ -4,7 +4,7 @@ import numpy as np
 from .routes import right, unit
 from .staging import formation, route
 from .strategy import pass_timing
-from .timeline import HZ
+from .timeline import HZ, rng
 
 EVENTS = ("hesitation", "crossover", "backdoor_cut", "pass:skip", "double_team", "switch", "roll")
 
@@ -102,20 +102,39 @@ def _post(g):
     g.pass_to(4, skip=True)
 
 
+def _screen_coverage(g):
+    """How the screener's defender plays the pick. Zones have no such matchup."""
+    if g.floor.defense == "man":
+        return str(rng(g.seed, "pnr_coverage").choice(("drop", "switch", "hedge")))
+    return g.floor.defense if g.floor.defense in ("switch", "trap") else None
+
+
 def _roll(g):
     formation(g, p0=(5., 0.), p1=(6.1, .48), p8=(6.8, 1.55), p6=(7.7, -2.1),
               p2=(7., 5.), p3=(7.7, 4.1), p9=(7.94, 1.12))
     g.floor.next_switch_tick = 92
     route(g, 8, 92, [6.05, 1.42], [5., 0.])
+    coverage = _screen_coverage(g)
+    if coverage == "drop":
+        # Give up the pull-up and stay between the roller and the rim.
+        route(g, 9, 92, [9.5, .95], [5., 0.])
+    elif coverage == "hedge":
+        route(g, 9, 92, [7.2, 2.35], [5.4, .8])
     g.hold(92)
-    g.event("screen", actor=8, target=0, kind="pnr", pnr_coverage=g.floor.defense)
-    if g.floor.defense == "switch":
+    g.event("screen", actor=8, target=0, kind="pnr", pnr_coverage=coverage)
+    if coverage == "switch":
         _exchange(g, 1, 9)
+    elif coverage == "hedge":
+        # Show beside the pick, then chase the roller from behind.
+        route(g, 9, 70, [6.85, 2.8], [5.4, 1.5])
     # Keep the roller moving to the receiving spot through the windup.
     duration = 2*(15+round(47/np.sqrt(g.pace))) + round(42/g.pace)
     route(g, 8, duration, [10., .86], [6.5, 2.5])
+    if coverage == "drop":
+        route(g, 9, duration, [11.4, .75], [6.5, 2.5])
     g.event("roll", actor=8, target=0)
-    g.drive(np.array([6.8, 2.72]), cycles=2)
+    # A hedge takes away the corner and sends the dribbler wide of it.
+    g.drive(np.array([5.6, 3.15] if coverage == "hedge" else [6.8, 2.72]), cycles=2)
     g.pass_to(8)
 
 

@@ -40,7 +40,7 @@ python examples/train_pose3d_lift.py --data out/subset --epochs 15
 | YOLO11 detection | Five classes in `labels/yolo/detect`. Add `--device cpu` for CPU training. |
 | YOLO11 human pose | Two classes with 17 COCO joints in `labels/yolo/pose`. |
 | YOLO11 court | One class with 33 court landmarks in `labels/yolo/court`. |
-| Mask R-CNN | Five classes in COCO RLE masks. Excludes crowd regions. Reports training loss only. |
+| Mask R-CNN | Five classes in COCO RLE masks. Glass backboards have boxes without masks, so only opaque ones are trained. Excludes crowd regions. Reports training loss only. |
 | DeepLabV3 | Binary visible court lines from `labels/court_lines`. Reports validation IoU. |
 | TrackNetLite | Three consecutive frames per center in `labels/tracknet/Label.csv`. Error uses visible balls in resized pixels. |
 | ResNet-18 | Multi-label AVA person crops sampled at whole seconds using each clip's FPS. Reports micro F1. |

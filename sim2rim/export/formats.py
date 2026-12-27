@@ -98,8 +98,13 @@ def write_coco(clip_dir, clip, frames, with_masks=True, *, inst_cache=None, mask
                 continue  # hidden behind a player / out of the visible raster: not detectable in this frame
             x, y, w, h = _xyxy_to_xywh(hp.get("bbox_visible") or hp["bbox"])
             if w >= 2 and h >= 2:
-                anns.append(dict(id=aid, image_id=img_id, category_id=4 if hp["category"] == "rim" else 5,
-                                 bbox=_r([x, y, w, h]), area=float(w * h), iscrowd=0, side=hp["side"], occlusion=hp["occlusion"]))
+                a = dict(id=aid, image_id=img_id, category_id=4 if hp["category"] == "rim" else 5,
+                         bbox=_r([x, y, w, h]), area=float(w * h), iscrowd=0, side=hp["side"], occlusion=hp["occlusion"])
+                # Glass boards never reach the ID pass. They keep a box without a mask.
+                if has_masks and hp.get("bbox_visible") and (seg := store.rle(
+                        img_id, INST_VALUES[f"{hp['category']}_{hp['side']}"], hp["bbox_visible"])) is not None:
+                    a.update(segmentation=seg, area=float(hp["visible_pixels"]))
+                anns.append(a)
                 aid += 1
 
         for region in r.get("ignore_regions", []):

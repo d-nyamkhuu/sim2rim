@@ -49,7 +49,7 @@ clip_xxx/
   of the visible pixels in the instance mask. COCO uses `bbox_visible` (xywh); MOT uses `bbox` (1-based);
   YOLO uses `bbox_visible` (normalized centre format). Rims (and backboards, when opaque) follow the same rule:
   COCO/YOLO use their `bbox_visible` and skip them in frames where they have no visible pixels. Glass backboards
-  are transparent in the ID pass, so they carry no `visible_pixels` and keep their clipped amodal `bbox`.
+  are transparent in the ID pass, so they carry no `visible_pixels` or COCO mask and keep their clipped amodal `bbox`.
 * **MOT classes**: players are class 1 (pedestrian); referees are class 2, a MOT17/TrackEval *distractor* class,
   so evaluating with TrackEval neither requires nor penalises referee tracks (SportsMOT annotates players only).
   To evaluate referee tracking too, rewrite column 8 from 2 to 1.
@@ -69,6 +69,7 @@ ends of the flat bottom edge.
 | `frame`, `time`, `image` | frame index, seconds, relative image path |
 | `camera` | `K`(9), `R`(9), `t`(3), `position`, `f_mm`, `sensor_w_mm`, `H_floor_to_image`(9), `shot_id` (increments at camera cuts), `kind` (rig type) |
 | `game` | `possession_team`, `ball_holder` (track id or −1), `ball_state` (held/dribble/flight/loose/dead), `dead_ball`, `camera_cut`, `score`, `game_clock`, `shot_clock`, `paused` |
+| `events[]` | Events at this frame, with the fields of `clip.json: events`. |
 | `objects[]` | one entry per person (players + referees), always present (check `in_view`) |
 | `interactions[]` | Directed player edges with `kind`, `src`, `dst` (track IDs). Guarding runs defender → assignment, screening runs screener → beneficiary, passing runs passer → target (including handoffs), contesting runs defender → shooter, and double_teaming runs helper → trapped player. |
 | `scorebug` | When shown, the final-image rectangle and OCR fields described below. |
@@ -114,11 +115,11 @@ self-occluded), 2 = visible. With an ID pass, a visible landmark must also have 
 of its own actor within two pixels on each axis of its projected position. This check uses
 the final distorted mask after score graphic occlusion. The 3D and 2D coordinates stay unchanged.
 
-Keypoint placement: body joints (elbows, wrists, hips, knees, ankles, …) are the engine's skeleton
-joints, and the skinned body's bones are posed exactly onto them. Shoulders are the exception with
-`body_model="human"`: the trunk is retargeted to the MakeHuman rig's proportions, so the shoulder keypoints
-(2D and `keypoints_3d`) are the rendered shoulder joints (≈6 cm inside / below the engine's raw shoulder
-joints, which stay in `gt.npz`). With `body_model="human"` the **face points
+Keypoint placement: in a rendered clip, keypoints (2D and `keypoints_3d`) follow the body as drawn. The pelvis,
+neck, head centre and hips are the engine's skeleton joints. Shoulders, elbows, spine, chest, knees, ankles, heels,
+toes and hands are taken from the pose fitted to the MakeHuman rig, as are wrists where grip or collision
+fitting moved them. The rig has its own proportions, so the shoulders sit ≈6 cm inside / below the engine's.
+The raw engine joints stay in `gt.npz`. Clips without a render label the engine joints directly. The **face points
 (nose, eyes, ears) and head_top are measured on the rendered, deformed mesh** (fixed vertex sets: front of the
 eyeballs, nose tip, outermost head vertices at ear height, crown), so they sit on the visible features; their
 visibility uses a 4 cm self-occlusion tolerance (a far-side ear/eye is marked 1). Joints are anatomical joint
@@ -142,7 +143,7 @@ of the clip's court (NBA/WNBA/NCAA/FIBA), line centre-line intersections. Indice
 points below the basket centres. Roboflow's y=0 sideline is mapped to our near sideline (−y); flip
 `flip_idx` is in `data.yaml`. Visibility: 2 = floor visible at that pixel, 1 = covered (by a person, the ball,
 a hoop, unlabelled scenery such as benches, or the scorebug), 0 = outside the image. Raised extended landmarks
-(rim centres, backboard corners) are 1 only when a person or the ball covers them.
+(rim centres, backboard corners) are 1 only when a person, the ball or the scorebug covers them.
 
 ## Events (`Labels-v2.json`, also `clip.json: events`)
 
@@ -152,29 +153,41 @@ and `type` is the recorded event type. It also contains `required_event`, `initi
 `simulation_seed`, and the number of simulation `attempts`. RGB filenames use one-based numbering.
 
 `annotations[]`: `gameTime` ("1 - mm:ss"), `label`, `position` (ms from clip start), `frame`, `team`
-(home/away/not applicable), `visibility` (visible / not shown — actor out of view), `player`, `other`
-(second actor: receiver, fouled player, …), `xy` (court position), `attributes` (shot kind, points,
-miss type, pass kind, foul kind, …). A block includes `hand_ball_distance` in metres from
+(home/away/not applicable), `visibility` (visible / not shown — actor out of view or event not observed),
+`observed` (false when the event falls after the last sample), `player`, `other`
+(second actor: receiver, charged or illegally screened defender, …), `xy` (court position), `attributes` (shot kind,
+points, miss type, pass kind, foul kind, …). Shooting and reach-in fouls name the fouled player in
+`attributes.victim` and leave `other` null. Where a label uses a general `kind`, `native_kind` keeps the
+simulator's own name, such as `three` for a `jump_shot`. A block includes `hand_ball_distance` in metres from
 the closest palm to the centre of the ball at contact.
 
 Labels: jump_ball, tip, possession_start, possession_change, inbound(_setup), dribble_start/end,
 crossover, pass, catch, screen, roll, cut, drive, fast_break, shot_start (gather), shot (release),
 made, missed, block, rebound (offensive/defensive), assist, steal (interception/strip), turnover
-(bad_pass, lost_ball, travel, stepped_out_of_bounds, offensive_foul), deflection, recovery, foul
-(shooting, reach_in, offensive_charge), and_one, violation (travel), whistle, out_of_bounds,
-referee_signal, free_throw_setup, free_throw (made flag once the attempt resolves), putback_attempt, rim_hit, backboard_hit,
-floor_bounce (only in clip.json), camera_cut. Additional native labels include action, award,
+(bad_pass, steal_pass, lost_ball, travel, stepped_out_of_bounds, offensive_foul, shot_clock, backcourt, double_dribble,
+three_seconds), deflection, recovery, foul (shooting, reach_in, offensive_charge, illegal_screen), and_one,
+violation (travel, bad_pass, stepped_out_of_bounds, shot_clock, backcourt, double_dribble, three_seconds,
+goaltending), whistle, out_of_bounds, referee_signal, free_throw_setup, free_throw (made flag once the attempt resolves), putback_attempt, rim_hit, backboard_hit,
+floor_bounce (only in clip.json), camera_cut. Moves and team actions are stepback, pump_fake, behind_back,
+hesitation, spin_move, contest, switch, handoff, double_team and backdoor_cut. Officiating showcases add
+buzzer_beater and toe_on_line. Additional native labels include action, award,
 buzzer, gather, land, move, net, post_up, practice_basket, restart and takeoff.
+
+Every steal also records a turnover by the player who lost the ball: `steal_pass` for an interception and
+`lost_ball` for a strip.
 
 Game-phase labels from `rim.rules` include warmup, period_start, timeout, timeout_end, break, period_end,
 game_end, handshake. While a phase is active every event carries `attributes.phase` (pregame / timeout / break /
-period_end / game_end). Shots, makes and rebounds of the pre-game warm-up are ordinary events with
-`phase: "pregame"`; they also move the score counter, so filter on `phase` for game statistics.
+period_end / game_end). Warm-up attempts are ordinary `shot` events with `phase: "pregame"`, so filter on `phase`
+for game statistics. Their makes are `practice_basket` events, which carry no points and leave the score at 0–0.
 
 **Tactical and shot attributes.** A `possession_start` event carries `play_type`,
-`defense_scheme` (man, switch, trap, zone_23, zone_32 or press), and nullable `pnr_coverage` (drop, hedge,
-switch). A `shot` event records the release `kind`, `points`, and, where
-applicable, `distance`, `miss_type` and `fadeaway`. Use `made` or `missed` for the outcome.
+`defense_scheme` (man, switch, trap, zone_23, zone_32 or press), and `pnr_coverage`, which names how the
+screener's defender plays a pick-and-roll. Man defense picks one per seed: `drop` stays between the roller and the
+rim, `hedge` steps out beside the dribbler and then chases the roller, and `switch` trades the two assignments.
+The switch and trap schemes always give `switch` and `trap`. It is null for zones, the press, and possessions
+without that screen.
+A `shot` event records the release `kind`, `points`, and, where applicable, `distance`, `miss_type` and `fadeaway`. Use `made` or `missed` for the outcome.
 Release measurements include `release_speed_mps`, `shooter_speed_mps`, signed `backspin_rpm`,
 `apex_m`, and `entry_angle_deg` (nullable for an interrupted arc).
 `closest_defender_dist_m` measures horizontal player separation and `contest_hand_to_ball_m`

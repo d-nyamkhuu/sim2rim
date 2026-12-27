@@ -6,7 +6,8 @@ Supports two modes using clips unpacked with ``examples/prepare_hf_subset.py --o
      Fine-tunes ``maskrcnn_resnet50_fpn_v2`` for 5-class instance segmentation
      (``player``, ``referee``, ``ball``, ``rim``, ``backboard``) using COCO RLE
      masks from ``labels/coco/instances_keypoints.json`` (automatically skipping
-     ``iscrowd=1`` sideline bench ignore regions).
+     ``iscrowd=1`` sideline bench ignore regions). Glass backboards have boxes
+     without masks, so they receive no samples.
 
   2. ``--mode court_lines``:
      Fine-tunes ``deeplabv3_resnet50`` for binary painted court-line segmentation

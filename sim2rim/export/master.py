@@ -490,11 +490,11 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
 
     if rl is not None and id_pass:
         os.makedirs(store.masks_dir, exist_ok=True)
-        obj_ids = [pm["pid"] + 1 for pm in people] + [INST_VALUES["ball"]]
+        obj_ids = [pm["pid"] + 1 for pm in people] + [
+            INST_VALUES[k] for k in ("ball", "rim_L", "rim_R", "backboard_L", "backboard_R")]
         decoded_frames = store.decode_all(
             T, _instance_palette(rl["id_colors"]), gt, frame_rects,
-            obj_ids + [INST_VALUES[k] for k in ("rim_L", "rim_R", "backboard_L", "backboard_R")],
-            keep_in_cache=inst_cache is not None, sample_points=_kp_pixels, sample_people=_sample_people if people else None, rle_ids=obj_ids)
+            obj_ids, keep_in_cache=inst_cache is not None, sample_points=_kp_pixels, sample_people=_sample_people if people else None, rle_ids=obj_ids)
 
     # Hoop parts that never show in the ID mask (glass backboards are excluded from the ID pass) cannot be measured:
     # they keep amodal boxes and get no `visible_pixels`, instead of reading as "fully hidden".

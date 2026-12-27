@@ -36,6 +36,7 @@ _KINDS = {
     "tov_step_out": "stepped_out_of_bounds",
     "tov_bad_pass_oob": "bad_pass",
     "tov_travel": "travel",
+    "steal_dribble": "lost_ball",
     "foul_shooting": "shooting",
     "foul_reach": "reach_in",
     "shot_clock_violation": "shot_clock",

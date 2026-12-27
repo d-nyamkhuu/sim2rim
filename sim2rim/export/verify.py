@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ..clip import view_dirs
+from .master import INST_VALUES
 
 
 @dataclass
@@ -111,7 +112,7 @@ def _verify_view(rep, redraw_frame, redraw):
                 m = coco.annToMask(a)
                 nmask += 1
                 ys, xs = np.nonzero(m)
-                if len(xs) and a["category_id"] in (1, 2, 3):
+                if len(xs):
                     if xs.min() < x - 1 or xs.max() > x + w + 1 or ys.min() < y - 1 or ys.max() > y + h + 1:
                         rep.fail(f"mask outside bbox ann {aid}")
                         break
@@ -119,7 +120,9 @@ def _verify_view(rep, redraw_frame, redraw):
                         ref = np.zeros((H, W), dtype=bool)
                         ref[int(y):int(y + h), int(x):int(x + w)] = True
                     else:
-                        value = 200 if a["category_id"] == 3 else a["track_id"] + 1  # ball = INST_VALUES["ball"]
+                        part = {3: "ball", 4: "rim", 5: "backboard"}.get(a["category_id"])
+                        value = (a["track_id"] + 1 if part is None else
+                                 INST_VALUES[part if part == "ball" else f"{part}_{a['side']}"])
                         ref = np.array(Image.open(os.path.join(lab, "masks", f"inst_{a['image_id']:04d}.png"))) == value
                     if (ref != m.astype(bool)).sum() == 0:
                         nmask_ok += 1

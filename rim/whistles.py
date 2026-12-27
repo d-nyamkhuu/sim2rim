@@ -224,6 +224,7 @@ def _steal(g, reason):
             outcome=reason,
             from_actor=actor,
         )
+        g.event("turnover", actor, kind=reason)
     g.event("catch")
 
 

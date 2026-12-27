@@ -95,6 +95,22 @@ class Plays(unittest.TestCase):
         self.assertTrue(any(e["type"] == "bounce" for e in r.events))
         self.assertTrue(np.any(r.owner == -1))
 
+    def test_steals_charge_the_player_who_lost_the_ball(self):
+        from sim2rim import simulate as sample
+
+        for outcome, kind in (("steal_pass", "steal_pass"), ("steal_dribble", "lost_ball"), ("deflection", None)):
+            with self.subTest(outcome=outcome):
+                events = sample(seed=1, start="halfcourt", outcomes=[outcome], duration=4, fps=24)["events"]
+                first = [e for e in events if e["type"] in ("steal", "turnover")][:2]
+                if kind is None:
+                    self.assertFalse([e for e in first if e["tick"] < 240])
+                    continue
+                steal, turnover = first
+                self.assertEqual((steal["type"], turnover["type"]), ("steal", "turnover"))
+                self.assertEqual(turnover["attrs"]["kind"], kind)
+                self.assertEqual((turnover["tick"], turnover["player"]), (steal["tick"], steal["other"]))
+                self.assertNotEqual(turnover["team"], steal["team"])
+
     def test_live_ball_audit(self):
         from rim.diagnostics import audit
 

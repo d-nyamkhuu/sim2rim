@@ -90,6 +90,42 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(exchanges[0]["target"], 8)
         self.assertEqual(exchanges[0]["other_target"], 0)
 
+    def pick(self, defense, seed, pace=1., hand="right"):
+        g = Game("live", seed, 4., pace, hand, defense, "nba")
+        opening(g, "roll")
+        return g, next(e for e in g.events if e["type"] == "screen")
+
+    def test_big_plays_the_named_pick_coverage(self):
+        seen = {}
+        for seed in range(1, 13):
+            for pace in (.6, 1., 1.8):
+                g, screen = self.pick("man", seed, pace, "left" if seed % 2 else "right")
+                name, t = screen["pnr_coverage"], screen["tick"]
+                with self.subTest(seed=seed, pace=pace, coverage=name):
+                    xy = g.floor.xy[:g.t+1, :10]
+                    hoop = g.rim()[:2]
+                    # Deeper than the screener by this many metres at the pick.
+                    depth = np.linalg.norm(xy[t, 8]-hoop)-np.linalg.norm(xy[t, 9]-hoop)
+                    ahead = np.linalg.norm(xy[t:t+120, 9]-xy[t:t+120, 0], axis=1).min()
+                    swapped = [e for e in g.events if e["type"] == "switch"]
+                    if name == "drop":
+                        self.assertGreater(depth, 2.8)
+                        self.assertGreater(ahead, 2.5)
+                    elif name == "hedge":
+                        self.assertLess(depth, 2.)
+                        self.assertLess(ahead, 2.1)
+                    self.assertEqual(len(swapped), int(name == "switch"))
+                    self.assertEqual(list(g.floor.marks), [4, 1, 2, 3, 0] if name == "switch" else [0, 1, 2, 3, 4])
+                    i, j = np.triu_indices(10, 1)
+                    self.assertGreater(np.linalg.norm(xy[:, i]-xy[:, j], axis=2).min(), .7)
+                    self.assertLess(np.linalg.norm(np.diff(xy, axis=0), axis=2).max()*HZ, 7.)
+                seen[seed] = seen.get(seed, name)
+                self.assertEqual(seen[seed], name)
+        self.assertEqual(set(seen.values()), {"drop", "switch", "hedge"})
+        for defense, name in (("switch", "switch"), ("trap", "trap"), ("press", None),
+                              ("zone_23", None), ("zone_32", None)):
+            self.assertEqual(self.pick(defense, 1)[1]["pnr_coverage"], name)
+
     def test_backdoor_and_switch(self):
         g = self.move("backdoor_cut")
         e = next(e for e in g.events if e["type"] == "backdoor_cut")
