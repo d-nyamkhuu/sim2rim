@@ -81,6 +81,37 @@ class JobTests(unittest.TestCase):
             mesh.unlink()
             self.assertFalse(is_phase_done(self.root, "cpu-build", cfg))
 
+    def test_worker_asset_root_checks_scene_files_before_reusing_build(self):
+        cfg = replace(self.cfg, render=True, video_only=True)
+        worker = self.root.parent / "worker"
+        worker.mkdir()
+        override = {"SIM2RIM_ASSETS_DIR": str(worker)}
+
+        def scene(*args):
+            value = small_scene(*args)
+            value["env"]["hdri"] = "@assets/sky.hdr"
+            return value
+
+        def build(cfg, folder, **kwargs):
+            from sim2rim.core.paths import clip_root_dir
+            (clip_root_dir(folder) / "scene.blend").write_bytes(b"scene")
+
+        with (patch.dict(os.environ, SIM2RIM_ASSETS_DIR=str(self.root.parent)),
+              patch("sim2rim.pipeline.randomize_scene", scene),
+              patch("sim2rim.pipeline.run_blender", side_effect=build) as blender):
+            (self.root.parent / "sky.hdr").write_bytes(b"day")
+            (worker / "sky.hdr").write_bytes(b"day")
+            self.run_phase("prepare", cfg)
+            generate_clip(cfg, self.root, progress=lambda _: None, env=override, phase="cpu-build")
+            self.assertTrue(is_phase_done(self.root, "cpu-build", cfg, env=override))
+            (worker / "sky.hdr").write_bytes(b"night")
+            self.assertTrue(is_phase_done(self.root, "cpu-build", cfg))
+            for phase in ("prepare", "cpu-build"):
+                self.assertFalse(is_phase_done(self.root, phase, cfg, env=override))
+            with self.assertRaisesRegex(ValueError, "matching inputs"):
+                generate_clip(cfg, self.root, progress=lambda _: None, env=override, phase="render")
+            blender.assert_called_once()
+
     def test_simulation_only_skips_spectator_library(self):
         with patch("sim2rim.clip_cache.spectator_files", side_effect=AssertionError("unexpected spectator lookup")):
             self.run_phase("all")

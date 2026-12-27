@@ -56,9 +56,11 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
             config.pop(key, None)
     scene = scenes[0]
     keys = dict(scene.get("replay_metadata", {}).get("stage_keys", {}))
+    # Hash the same shared textures and bodies as the Blender subprocess.
+    assets = current_assets_dir((env or {}).get("SIM2RIM_ASSETS_DIR", render_assets_dir.get()))
     inputs = {}
     for token in set(_assets(scenes)):
-        path = Path(resolve_path(token, root, current_assets_dir()))
+        path = Path(resolve_path(token, root, assets))
         if path.is_file():
             inputs[token] = _content(path)
             if token.startswith("@assets/") and shared_assets is not None:
@@ -89,9 +91,6 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
         # The arena discovers prototypes at build time, outside scene.json.
         # Hash the effective library, including sparse or legacy overrides,
         # without coupling the keys to a particular worker's filesystem.
-        assets = (env or {}).get("SIM2RIM_ASSETS_DIR", render_assets_dir.get())
-        if assets is None:
-            assets = current_assets_dir()
         recorded = (shared_assets or {}).get("@assets/crowd")
         # Finish/merge hosts may lack the external library entirely. An
         # available directory, even an empty one, is a new inventory.

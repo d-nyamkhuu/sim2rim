@@ -27,8 +27,10 @@ _SCENE_LIST_PATHS = {
 }
 
 
-def current_assets_dir() -> str:
+def current_assets_dir(override: str | None = None) -> str:
     """Resolve the active shared assets directory (honouring runtime `SIM2RIM_ASSETS_DIR` overrides)."""
+    if override is not None:
+        return os.path.abspath(override or _DEFAULT_ASSETS)
     return os.path.abspath(os.environ["SIM2RIM_ASSETS_DIR"]) if os.environ.get("SIM2RIM_ASSETS_DIR") else ASSETS_DIR
 
 

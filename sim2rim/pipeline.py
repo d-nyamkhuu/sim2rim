@@ -815,7 +815,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None, *, e
         return False
     if phase == "prepare":
         meta = _read_marker(clip_dir, PREPARED_MARKER)
-        if not _prepared_matches(clip_dir, meta, cfg, phase):
+        if not _prepared_matches(clip_dir, meta, cfg, phase, env=env):
             return False
         return all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views)
     if phase == "cpu-build":
@@ -860,13 +860,13 @@ def _complete_passes(views, video_only, id_pass):
     return True
 
 
-def _prepared_matches(clip_dir, marker, cfg, phase):
+def _prepared_matches(clip_dir, marker, cfg, phase, *, env=None):
     if not marker or not _marker_matches_cfg(marker, cfg):
         return False
     offline = phase == "finish"
     if offline and cfg.render and not Path(clip_dir, RENDERED_MARKER).exists():
         # Direct Blender runs add evaluated poses outside the orchestrator.
-        return stage_matches(clip_dir, marker, "cameras", offline=True)
+        return stage_matches(clip_dir, marker, "cameras", offline=True, env=env)
     # A label pass legitimately replaces world.npz with the evaluated pose.
     # Validate against the most recent snapshot of this same camera rig.
     for name in (RENDERED_MARKER, CPU_READY_MARKER):
@@ -874,7 +874,7 @@ def _prepared_matches(clip_dir, marker, cfg, phase):
         if latest and latest.get("stage_keys", {}).get("cameras") == marker.get("stage_keys", {}).get("cameras"):
             marker = latest
             break
-    return stage_matches(clip_dir, marker, "prepared", offline=offline)
+    return stage_matches(clip_dir, marker, "prepared", offline=offline, env=env)
 
 
 def _require_prepared(clip_dir: str, phase: str, cfg: ClipConfig) -> list[str]:
