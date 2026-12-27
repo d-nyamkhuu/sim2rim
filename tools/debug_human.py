@@ -1,6 +1,7 @@
 """Blender: build person K of a clip alone, report bone-vs-joint error, render close-ups (workbench).
 blender -b --factory-startup -P tools/debug_human.py -- <clip_dir> <k> <frame> <out_png>"""
 
+import json
 import math
 import os
 import sys
@@ -9,23 +10,27 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-argv = sys.argv[sys.argv.index("--") + 1 :]
-clip, K, F, out = argv[0], int(argv[1]), int(argv[2]), argv[3]
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sim2rim.core.skeleton import J
 from sim2rim.render import blender_main as bm
 from sim2rim.render.context import RenderContext
 from sim2rim.render.rig_pose import BONE_MAP, helper_joints
 
+argv = sys.argv[sys.argv.index("--") + 1 :]
+clip, K, F, out = argv[0], int(argv[1]), int(argv[2]), argv[3]
 bpy.ops.wm.read_factory_settings(use_empty=True)
 ctx = RenderContext.from_dir(clip)
-ctx.cuts = []
+if not 1 <= F <= ctx.n_frames:
+    raise ValueError(f"Choose a frame between 1 and {ctx.n_frames}")
 sc = bpy.context.scene
 sc.frame_start, sc.frame_end = 1, ctx.n_frames
 colp = bpy.data.collections.new("people")
 sc.collection.children.link(colp)
 ctx.cfg["people"] = [ctx.cfg["people"][K]]
-ctx.gt = {"joints": ctx.gt["joints"][:, K : K + 1]}
+data = {name: ctx.gt[name] for name in ("ball_pos", "cut", "ball_holder") if name in ctx.gt}
+data["joints"] = ctx.gt["joints"][:, K : K + 1]
+ctx.close()
+ctx.gt = data
 people = bm.build_people(ctx, colp)
 MODE = os.environ.get("DBG_MODE", "")
 arm0 = next(o for o in bpy.data.objects if o.type == "ARMATURE")
@@ -86,10 +91,8 @@ if os.environ.get("DBG_MARK"):
         mk.location = Vector(Jt[F - 1, J[n]])
         mk.show_in_front = not os.environ.get("DBG_LM")
         if os.environ.get("DBG_LM"):
-            import json as _js
-
             bod = next(o for o in bpy.data.objects if o.name.endswith("_body"))
-            lmk = _js.loads(bod["landmarks"])
+            lmk = json.loads(bod["landmarks"])
             if n in lmk:
                 sc.frame_set(F)
                 dg_ = bpy.context.evaluated_depsgraph_get()
@@ -115,28 +118,28 @@ for i, ang in enumerate([int(x) for x in os.environ.get("DBG_ANGS", "0,90,180").
     sc.render.filepath = out.replace(".png", f"_{ang}.png")
     bpy.ops.render.render(write_still=True)
 print("done")
-# --- eye landmark check: evaluated eye-mesh centroids vs engine eye joints
-body = next(o for o in bpy.data.objects if o.name.endswith("_body"))
-me0 = body.data
-eye_v = sorted({v for p_ in me0.polygons if p_.material_index == 1 for v in p_.vertices})
-rest = np.array([me0.vertices[i].co[:] for i in eye_v])
-lv = [eye_v[i] for i in range(len(eye_v)) if rest[i, 0] > 0]
-rv = [eye_v[i] for i in range(len(eye_v)) if rest[i, 0] < 0]
-for fr in (1, 30, 60, 90, 120):
-    if fr > ctx.n_frames:
-        continue
-    sc.frame_set(fr)
-    dg = bpy.context.evaluated_depsgraph_get()
-    oe = body.evaluated_get(dg)
-    m = oe.to_mesh()
-    co = np.array([v.co[:] for v in m.vertices])
-    oe.to_mesh_clear()
-    le, re_ = co[lv].mean(0), co[rv].mean(0)
-    print("frame", fr, "l_eye err", np.round(le - Jt[fr - 1, J["l_eye"]], 3), "r_eye err", np.round(re_ - Jt[fr - 1, J["r_eye"]], 3))
-import json as _js2
+# Textured eyes replace the built-in eye faces on some MPFB bodies.
+eyes = next((obj for obj in bpy.data.objects if obj.get("sim2rim_card") == "eyes"), body)
+if eyes == body:
+    eye_v = sorted({v for face in body.data.polygons if face.material_index == 1 for v in face.vertices})
+else:
+    eye_v = range(len(eyes.data.vertices))
+lv = [i for i in eye_v if eyes.data.vertices[i].co.x >= 0]
+rv = [i for i in eye_v if eyes.data.vertices[i].co.x < 0]
+if not lv or not rv:
+    print("Eye mesh unavailable for", body.name)
+else:
+    for fr in sorted({1, F, 30, 60, 90, 120}):
+        if fr > ctx.n_frames:
+            continue
+        sc.frame_set(fr)
+        oe = eyes.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        co = np.array([(oe.matrix_world @ v.co)[:] for v in oe.data.vertices])
+        le, re_ = co[lv].mean(0), co[rv].mean(0)
+        print("frame", fr, "l_eye err", np.round(le - Jt[fr - 1, J["l_eye"]], 3), "r_eye err", np.round(re_ - Jt[fr - 1, J["r_eye"]], 3))
 
 bod = next(o for o in bpy.data.objects if o.name.endswith("_body"))
-lmk = _js2.loads(bod["landmarks"])
+lmk = json.loads(bod["landmarks"])
 for fr in (1, 30, 60, 90):
     if fr > ctx.n_frames:
         continue
