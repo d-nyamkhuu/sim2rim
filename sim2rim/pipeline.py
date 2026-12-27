@@ -678,6 +678,10 @@ _FINGERPRINT_EXCLUDE = frozenset({"blender_cmd", "save_blend", "keep_frames", "p
                                   "formats", "max_event_attempts", "cache_dir"})
 
 
+def _keep_blend(cfg):
+    return cfg.render and cfg.save_blend and not cfg.prune_intermediates
+
+
 def config_fingerprint(cfg: ClipConfig) -> str:
     """Stable hash of every ClipConfig field that affects a clip's rendered content or labels."""
     import hashlib
@@ -690,6 +694,10 @@ def config_fingerprint(cfg: ClipConfig) -> str:
         d["motion_catalog_sha256"] = catalog_digest(catalog)
     if not d["solve_contacts"]:
         d.pop("solve_contacts")
+    # Blender reads this request from the prepared scene. A new request
+    # cannot be satisfied by a completed RGB pass that never saved the scene.
+    if _keep_blend(cfg):
+        d["keep_blend"] = True
     d["engine"] = "rim"
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=_json_default).encode()).hexdigest()[:16]
 
@@ -764,7 +772,7 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
         if marker_name == DONE_MARKER:
             payload["storage"] = _storage(cfg)
         if marker_name == DONE_MARKER or (cfg.render and marker_name == RENDERED_MARKER):
-            keep_blend = cfg.render and cfg.save_blend and not cfg.prune_intermediates
+            keep_blend = _keep_blend(cfg)
             payload["keep_blend"] = keep_blend
             product = "finished" if marker_name == DONE_MARKER else "render"
             payload["product_key"] = product_key(clip_dir, product, keep_blend=keep_blend)
@@ -1025,7 +1033,7 @@ def _generate_clip(cfg, out_dir, progress, env, phase):
                         ready = is_phase_done(clip_dir, "render", cfg)
                     else:
                         ready = _complete_passes(views, cfg.video_only, cfg.id_pass)
-                    if not ready:
+                    if not ready or (_keep_blend(cfg) and not Path(clip_dir, "scene.blend").is_file()):
                         raise ValueError("Missing or changed render passes. Run --phase render again.")
                     from .export.post import postprocess_frames
                     for view in views:

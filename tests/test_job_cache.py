@@ -198,9 +198,22 @@ class JobTests(unittest.TestCase):
             Path(folder, "video.mp4").write_bytes(b"movie")
 
         with patch("sim2rim.pipeline.run_blender", rgb), patch("sim2rim.pipeline.encode_video", encode):
+            scene = self.root / "scene.blend"
+            unsaved = replace(cfg, save_blend=False)
+            for phase in ("prepare", "render"):
+                self.run_phase(phase, unsaved)
+            scene.unlink()
+            self.assertTrue(is_phase_done(self.root, "render", unsaved))
+            self.assertFalse(is_phase_done(self.root, "render", cfg))
+            with self.assertRaisesRegex(ValueError, "matching inputs"):
+                self.run_phase("finish", cfg)
+            # Direct Blender passes do not have orchestrator markers.
+            for name in ("_PREPARED.json", "_RENDERED.json"):
+                (self.root / name).unlink()
+            with self.assertRaisesRegex(ValueError, "render passes"):
+                self.run_phase("finish", cfg)
             for phase in ("prepare", "render", "finish"):
                 self.run_phase(phase, cfg)
-            scene = self.root / "scene.blend"
             self.assertTrue(is_clip_done(self.root, cfg))
             scene.write_bytes(b"damaged")
             self.assertFalse(is_phase_done(self.root, "render", cfg))
