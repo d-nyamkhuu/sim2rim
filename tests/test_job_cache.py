@@ -112,6 +112,30 @@ class JobTests(unittest.TestCase):
                 generate_clip(cfg, self.root, progress=lambda _: None, env=override, phase="render")
             blender.assert_called_once()
 
+    def test_choose_extras_from_the_body_supplied_to_blender(self):
+        import numpy as np
+        from sim2rim.pipeline import pick_extras
+
+        worker = self.root.parent / "worker"
+        worker.mkdir()
+        for where, name in ((self.root.parent, "host"), (worker, "worker")):
+            np.savez(where / "body.npz", extras=json.dumps([dict(kind="eyes", name=name)]))
+
+        def scene(cfg, game, rng, folder, environment):
+            value = small_scene(cfg, game, rng, folder, environment)
+            extras = pick_extras(rng, self.root.parent / "body.npz", False)
+            value["people"] = [dict(human_npz="@assets/body.npz", **extras)]
+            return value
+
+        cfg = replace(self.cfg, render=True, video_only=True)
+        override = {"SIM2RIM_ASSETS_DIR": str(worker)}
+        with (patch.dict(os.environ, SIM2RIM_ASSETS_DIR=str(self.root.parent)),
+              patch("sim2rim.pipeline.randomize_scene", scene)):
+            generate_clip(cfg, self.root, progress=lambda _: None, env=override, phase="prepare")
+            data = json.loads(Path(view_dirs(self.root)[0], "scene.json").read_text())
+            self.assertEqual(data["people"][0]["eyes"], "worker")
+            self.assertTrue(is_phase_done(self.root, "prepare", cfg, env=override))
+
     def test_simulation_only_skips_spectator_library(self):
         with patch("sim2rim.clip_cache.spectator_files", side_effect=AssertionError("unexpected spectator lookup")):
             self.run_phase("all")

@@ -23,7 +23,7 @@ from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
 from .clip_cache import clip_keys, product_key, products_match, render_assets_dir, stage_matches
 from .core.geom import kelvin_rgb, srgb_to_linear as srgb2lin
-from .core.paths import ASSETS_DIR, PKG_DIR, portabilize_scene
+from .core.paths import ASSETS_DIR, PKG_DIR, current_assets_dir, portabilize_scene
 from .core.rng import C, I, SeedStreams, U, sample_spec
 from .bridge import simulate
 from .sim.events import preferred_start
@@ -171,10 +171,17 @@ def pick_extras(rng, human_npz, hair):
     out = dict(hair_style=None, eyebrows=None, eyelashes=None, eyes=None)
     if not human_npz:
         return out
-    d = np.load(human_npz)
-    if "extras" not in d.files:
-        return out
-    ex = json.loads(str(d["extras"]))
+    # A worker can mount a different body library under the same @assets/ paths.
+    # Only choose parts actually present in the archive that Blender will load.
+    if (worker := render_assets_dir.get()) is not None:
+        host = current_assets_dir()
+        path = Path(human_npz).absolute()
+        if path.is_relative_to(host):
+            human_npz = Path(current_assets_dir(worker)) / path.relative_to(host)
+    with np.load(human_npz) as d:
+        if "extras" not in d.files:
+            return out
+        ex = json.loads(str(d["extras"]))
     for kind, key in (("hair", "hair_style"), ("eyebrows", "eyebrows"), ("eyelashes", "eyelashes"), ("eyes", "eyes")):
         names = [e["name"] for e in ex if e["kind"] == kind]
         if names and (kind != "hair" or hair):
