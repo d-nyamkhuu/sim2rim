@@ -136,6 +136,21 @@ class JobTests(unittest.TestCase):
             self.assertEqual(data["people"][0]["eyes"], "worker")
             self.assertTrue(is_phase_done(self.root, "prepare", cfg, env=override))
 
+            # Simulation reads the host body even when a render-only override
+            # was supplied. Preparation can precede transfer to a new worker.
+            for render in (False, True):
+                if render:
+                    (worker / "body.npz").unlink()
+                current = replace(cfg, render=render, video_only=False)
+                generate_clip(current, self.root, progress=lambda _: None, env=override, phase="prepare")
+                data = json.loads(Path(view_dirs(self.root)[0], "scene.json").read_text())
+                self.assertEqual(data["people"][0]["eyes"], "host")
+                self.assertTrue(is_phase_done(self.root, "prepare", current))
+                if render:
+                    self.assertFalse(is_phase_done(self.root, "prepare", current, env=override))
+                    (worker / "body.npz").write_bytes((self.root.parent / "body.npz").read_bytes())
+                self.assertTrue(is_phase_done(self.root, "prepare", current, env=override))
+
     def test_simulation_only_skips_spectator_library(self):
         with patch("sim2rim.clip_cache.spectator_files", side_effect=AssertionError("unexpected spectator lookup")):
             self.run_phase("all")

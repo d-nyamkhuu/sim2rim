@@ -177,7 +177,10 @@ def pick_extras(rng, human_npz, hair):
         host = current_assets_dir()
         path = Path(human_npz).absolute()
         if path.is_relative_to(host):
-            human_npz = Path(current_assets_dir(worker)) / path.relative_to(host)
+            candidate = Path(current_assets_dir(worker)) / path.relative_to(host)
+            # The worker may not have received a freshly baked body yet.
+            if candidate.is_file():
+                human_npz = candidate
     with np.load(human_npz) as d:
         if "extras" not in d.files:
             return out
@@ -754,7 +757,8 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
                     # A fresh Blender render discovers its own spectator set.
                     shared.pop("@assets/crowd", None)
                 break
-    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats, shared_assets=shared, render=cfg.render):
+    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats, shared_assets=shared, render=cfg.render,
+                         preparing=marker_name == PREPARED_MARKER):
         payload["stage_keys"] = keys
         payload["shared_assets"] = shared
         if marker_name == DONE_MARKER:
@@ -940,7 +944,7 @@ def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | Non
     `env` overrides environment variables for the Blender processes of this clip only (e.g. the GPU a worker
     thread is bound to), so concurrent callers never race on `os.environ`."""
     env = dict(env or {})
-    token = render_assets_dir.set(env.get("SIM2RIM_ASSETS_DIR"))
+    token = render_assets_dir.set(env.get("SIM2RIM_ASSETS_DIR") if cfg.render else None)
     try:
         return _generate_clip(cfg, out_dir, progress, env, phase)
     finally:

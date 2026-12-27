@@ -41,7 +41,7 @@ def _assets(value):
         yield value
 
 
-def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True, env=None):
+def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True, env=None, preparing=False):
     """Keys are portable across clip moves. Missing legacy archives use the historical marker."""
     root = clip_root_dir(clip_dir)
     if not (root / WORLD_FILE).is_file():
@@ -61,6 +61,10 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
     inputs = {}
     for token in set(_assets(scenes)):
         path = Path(resolve_path(token, root, assets))
+        if preparing and token.startswith("@assets/") and not path.is_file():
+            # Fingerprint the host copy until transfer. Later worker checks
+            # still require that exact asset to be present on the worker.
+            path = Path(resolve_path(token, root, current_assets_dir()))
         if path.is_file():
             inputs[token] = _content(path)
             if token.startswith("@assets/") and shared_assets is not None:
@@ -115,6 +119,8 @@ def stage_matches(clip_dir, marker, stage, *, offline=False, env=None):
         return not (clip_root_dir(clip_dir) / WORLD_FILE).exists()
     try:
         shared = dict(marker.get("shared_assets", {})) if offline else None
+        if not marker.get("render", True):
+            env = None  # A simulation-only job never uses Blender's asset root.
         render = marker.get("render", True) and stage in ("render", "master", "export")
         current = clip_keys(clip_dir, marker["fingerprint"], marker["formats"], shared_assets=shared, render=render, env=env)
         return current[stage] == marker["stage_keys"][stage]
