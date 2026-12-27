@@ -111,6 +111,6 @@ rim inspect out/first/native.npz > out/first/native.json
 - [CPU tests](.github/workflows/ci.yml) cover simulation, sampling, replay, exports and training data. Run `python -m unittest tests.test_training_subset tests.test_training_examples tests.test_transfer` to check the training workflows offline. Tests for optional packages skip when those packages are absent.
 - [Visual checks](docs/VISUAL_QA.md) cover the scenario gallery, motion diagnostics, render smoke tests and label overlays. Geometric checks can miss mesh intersections, foot sliding and implausible transitions. Officiating scenarios approximate selected interactions and omit parts of league rulebooks.
 - [Training examples](examples/README.md) cover detection, pose, court registration, segmentation, tracking, actions, events and 3D lifting. Match the target cameras, player scale and motion blur before generating a large corpus.
-- [Real-footage evaluation](docs/detector-validation.md) holds out entire games. Historical detector results describe the prior simulator. Transfer performance for the current engine remains unmeasured.
+- [Real-footage evaluation](docs/detector-validation.md) holds out entire games. The [paired pilot](docs/detector-validation.md#paired-pilot-on-historical-games) used three games that informed simulator development. Transfer to unseen games remains unverified.
 
 The code is [MIT licensed](LICENSE). See [asset sources and licenses](docs/ASSETS.md) before sharing renders, assets or worker images.

@@ -1,6 +1,6 @@
 # Evaluating transfer to real basketball footage
 
-**No real-footage result is established for the current Rim engine.** A detector finding players in renders tests one direction of the domain gap. To measure transfer, train with synthetic examples and score on independently annotated real games. Keep test games out of simulator tuning, play selection, augmentation design, threshold selection and model fitting.
+**Transfer to unseen games remains unverified.** The [paired pilot](#paired-pilot-on-historical-games) used broadcasts that informed simulator development. A detector finding players in renders tests one direction of the domain gap. To measure transfer, train with synthetic examples and score on independently annotated real games. Keep test games out of simulator tuning, play selection, augmentation design, threshold selection and model fitting.
 
 ## Local player detector evaluation
 
@@ -40,6 +40,38 @@ This baseline measures player boxes only. For the [other training examples](../e
 Start from the deployment distribution. For broadcast footage try `broadcast_main` at 720p or higher and match the native frame rate. Include wider views at 1080p when small players and balls matter. Check height bins below 80, 80–149, 150–249 and ≥250 pixels at a common 720p scale. Audit motion blur, zoom, compression and contrast in each bin. Sample missed shots, partial occlusions, bench distractors, referees and tight crops. Preserve held-out courts and venues. Measure ball visibility during dribbles and fast flight separately. Inspect near/far and left/right ordering for court landmarks and differences in knee and ankle conventions for pose.
 
 Keep the default sports shutter and post-processing as a starting point. Select changes on development games only. Match ball appearance, uniforms, venue mix, camera motion and distortion to the intended setting. Report results separately for mismatched conditions such as outdoor courts or handheld phones.
+
+## Paired pilot on historical games
+
+**The three historical broadcasts were held out for detector fitting only.** These games informed simulator development. The [annotations](../tools/evaluation/nba_players.csv) contain 187 approximate visible-player boxes on 24 frames from one reviewer. Each fold held out all eight frames of one recording (`doncic`, `james` or `jokic`), one game per recording. Real training used the other two games. Each detector scored every test frame once across the three folds.
+
+For each engine we rendered one new NBA gym handoff with seed 1, `dho`, man defense, `broadcast_main`, pace 1.0 and the fixed clock. The two-second clips each provided 48 usable frames at 24 FPS. Both used Cycles preview at 320×180, one sample, no motion blur or lens distortion, an ID pass and 13 cached MPFB bodies. The versions select different bodies and trajectories. This comparison covers one training clip per engine.
+
+The [evaluator](../tools/evaluation/transfer.py) at `72956fd` ran with `--budget-positives 256 --seed 17`. Random background windows had IoU below 0.20 with every labeled player in their source frame. Each fit used 256 player and 1,024 background windows for 300 full-batch updates. Mixed fits used 128 players and 512 backgrounds from each domain. The real-only weights were byte-identical across corresponding folds. The complete three-condition evaluations took 32.7 s for the reference input and 35.1 s for Rim on the CPU of an L4 host, excluding rendering.
+
+| Training data | Pooled AP50 | Precision | Recall | False positives |
+| --- | ---: | ---: | ---: | ---: |
+| Real only | 3.03% | 3.25% | 41.71% | 2,322 |
+| Synthetic, `33bf4ce` | 2.68% | 2.33% | 29.95% | 2,344 |
+| Synthetic, `796fa81` | 3.01% | 2.80% | 35.29% | 2,295 |
+| Mixed, `33bf4ce` | 3.72% | 3.08% | 39.57% | 2,326 |
+| Mixed, `796fa81` | 3.95% | 3.53% | 44.92% | 2,297 |
+
+The direction changed by game. Rim minus reference AP50 ranged from −2.19 to +4.43 percentage points for synthetic training and −1.16 to +1.49 points for mixed training. Rim mixed minus real-only ranged from −0.82 to +3.29 points. These are observed ranges across three games. Correlated frames, very low precision and prior exposure to the broadcasts preclude a conclusion about generalization. In a separate reference run with two missing MPFB variants, 11 actors used MPFB and two used NumPy bodies. That run scored 1.72% synthetic and 3.59% mixed AP50.
+
+### Synthetic training checks
+
+All nine [training modes](../examples/README.md) completed one epoch from scratch on the L4. Training used the Rim handoff above. Validation used a different 48-frame FIBA arena finger roll, seed 13. The modes exercised the loaders, optimization, checkpoints and scoring on two short clips.
+
+| Mode | Training and validation samples | Validation result |
+| --- | --- | --- |
+| YOLO11n detection, human pose and court landmarks | 48 and 48 images per mode, zero rejected | All three had zero mAP50 |
+| Mask R-CNN | 4 and 4 frames | The example reports training loss. A separate CPU check of the checkpoint found no detections at confidence 0.50, missing all 52 validation masks. |
+| DeepLabV3 court lines | 8 and 2 frames | IoU 0.0513 |
+| TrackNetLite | 46 and 46 triplets | Mean error 196.0 px at 512×288, zero within 10 px |
+| AVA crops | 26 and 25 crops | Micro F1 0.3871 |
+| Event windows | 3 and 3 windows | Binary cross-entropy 0.6035 |
+| Pose lifting | 559 and 575 poses | Root-relative MPJPE 398.8 mm |
 
 ## Historical evidence from Sim2Rim 33bf4ce
 
