@@ -23,7 +23,7 @@ from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
 from .clip_cache import clip_keys, product_key, products_match, render_assets_dir, stage_matches
 from .core.geom import kelvin_rgb, srgb_to_linear as srgb2lin
-from .core.paths import ASSETS_DIR, PKG_DIR, current_assets_dir, portabilize_scene
+from .core.paths import ASSETS_DIR, PKG_DIR, clip_root_dir, current_assets_dir, portabilize_scene
 from .core.rng import C, I, SeedStreams, U, sample_spec
 from .bridge import simulate
 from .sim.events import preferred_start
@@ -682,6 +682,14 @@ def _keep_blend(cfg):
     return cfg.render and cfg.save_blend and not cfg.prune_intermediates
 
 
+def _scene_available(clip_dir, cfg, marker):
+    if not cfg or not _keep_blend(cfg):
+        return True
+    # A worker can discard a saved scene, but cannot invent one at finish.
+    # Legacy markers did not record this flag, so check the file itself.
+    return marker.get("keep_blend", True) and (clip_root_dir(clip_dir) / "scene.blend").is_file()
+
+
 def config_fingerprint(cfg: ClipConfig) -> str:
     """Stable hash of every ClipConfig field that affects a clip's rendered content or labels."""
     import hashlib
@@ -694,10 +702,6 @@ def config_fingerprint(cfg: ClipConfig) -> str:
         d["motion_catalog_sha256"] = catalog_digest(catalog)
     if not d["solve_contacts"]:
         d.pop("solve_contacts")
-    # Blender reads this request from the prepared scene. A new request
-    # cannot be satisfied by a completed RGB pass that never saved the scene.
-    if _keep_blend(cfg):
-        d["keep_blend"] = True
     d["engine"] = "rim"
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=_json_default).encode()).hexdigest()[:16]
 
@@ -753,9 +757,10 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
     payload = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps, render=cfg.render,
                    video_only=cfg.video_only, id_pass=cfg.id_pass, formats=list(cfg.formats),
                    fingerprint=config_fingerprint(cfg), finished_at=round(time.time(), 3))
+    if marker_name == PREPARED_MARKER:
+        payload["save_blend"] = cfg.save_blend
     shared = {}
     if marker_name in (DONE_MARKER, RENDERED_MARKER):
-        from .core.paths import clip_root_dir
         root = clip_root_dir(clip_dir)
         for name in (DONE_MARKER, RENDERED_MARKER, PREPARED_MARKER):
             upstream = _read_marker(root, name)
@@ -791,7 +796,7 @@ def mark_clip_done(clip_dir: str, cfg: ClipConfig) -> str:
 def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None, *, env: dict | None = None) -> bool:
     """True when `clip_dir` has a valid completion marker and expected output artifacts."""
     meta = _read_marker(clip_dir, DONE_MARKER)
-    if meta is None:
+    if meta is None or not _scene_available(clip_dir, cfg, meta):
         return False
     if cfg and "storage" in meta and meta["storage"] != _storage(cfg):
         return False
@@ -855,7 +860,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None, *, e
             return False
         if not meta.get("render", True):
             return True
-        return products_match(clip_dir, meta, "render") and _complete_passes(
+        return _scene_available(clip_dir, cfg, meta) and products_match(clip_dir, meta, "render") and _complete_passes(
             views, meta.get("video_only", False), meta.get("id_pass", True))
     return False
 
@@ -885,6 +890,9 @@ def _complete_passes(views, video_only, id_pass):
 
 def _prepared_matches(clip_dir, marker, cfg, phase, *, env=None):
     if not marker or not _marker_matches_cfg(marker, cfg):
+        return False
+    if cfg and _keep_blend(cfg) and phase in ("prepare", "render") and marker.get("save_blend") is False:
+        # The renderer reads this flag from scene.json, not from the next command.
         return False
     offline = phase == "finish"
     if offline and cfg.render and not Path(clip_dir, RENDERED_MARKER).exists():
@@ -1033,7 +1041,7 @@ def _generate_clip(cfg, out_dir, progress, env, phase):
                         ready = is_phase_done(clip_dir, "render", cfg)
                     else:
                         ready = _complete_passes(views, cfg.video_only, cfg.id_pass)
-                    if not ready or (_keep_blend(cfg) and not Path(clip_dir, "scene.blend").is_file()):
+                    if not ready or not _scene_available(clip_dir, cfg, {}):
                         raise ValueError("Missing or changed render passes. Run --phase render again.")
                     from .export.post import postprocess_frames
                     for view in views:

@@ -204,8 +204,11 @@ class JobTests(unittest.TestCase):
                 self.run_phase(phase, unsaved)
             scene.unlink()
             self.assertTrue(is_phase_done(self.root, "render", unsaved))
-            self.assertFalse(is_phase_done(self.root, "render", cfg))
+            self.assertFalse(is_phase_done(self.root, "prepare", cfg))
             with self.assertRaisesRegex(ValueError, "matching inputs"):
+                self.run_phase("render", cfg)
+            self.assertFalse(is_phase_done(self.root, "render", cfg))
+            with self.assertRaisesRegex(ValueError, "render passes"):
                 self.run_phase("finish", cfg)
             # Direct Blender passes do not have orchestrator markers.
             for name in ("_PREPARED.json", "_RENDERED.json"):
@@ -222,11 +225,13 @@ class JobTests(unittest.TestCase):
             scene.unlink()
             for folder in (self.root, *view_dirs(self.root)):
                 self.assertFalse(is_clip_done(folder, cfg))
-            self.run_phase("all", cfg)
+            for phase in ("prepare", "render", "finish"):
+                self.run_phase(phase, cfg)
             self.assertEqual(scene.read_bytes(), b"scene")
             self.assertTrue(is_clip_done(self.root, cfg))
             pruned = replace(cfg, prune_intermediates=True)
-            self.run_phase("all", pruned)
+            self.assertTrue(is_phase_done(self.root, "render", pruned))
+            self.run_phase("finish", pruned)
             self.assertFalse(scene.exists())
             self.assertTrue(is_clip_done(self.root, pruned))
 
