@@ -180,6 +180,43 @@ class JobTests(unittest.TestCase):
             sky.write_bytes(b"dawn")
             self.assertFalse(is_clip_done(self.root, cfg))
 
+    def test_saved_blend_is_required_for_retained_rig_and_view_markers(self):
+        from PIL import Image
+        from sim2rim.core.paths import clip_root_dir
+
+        cfg = replace(self.cfg, render=True, video_only=True, save_blend=True)
+
+        def rgb(cfg, folder, stage, views, **kwargs):
+            (clip_root_dir(folder) / "scene.blend").write_bytes(b"scene")
+            for view in views:
+                frames = Path(view, "frames")
+                frames.mkdir()
+                for i in range(3):
+                    Image.new("RGB", (320, 180)).save(frames / f"rgb_{i + 1:04d}.jpg")
+
+        def encode(folder, fps):
+            Path(folder, "video.mp4").write_bytes(b"movie")
+
+        with patch("sim2rim.pipeline.run_blender", rgb), patch("sim2rim.pipeline.encode_video", encode):
+            for phase in ("prepare", "render", "finish"):
+                self.run_phase(phase, cfg)
+            scene = self.root / "scene.blend"
+            self.assertTrue(is_clip_done(self.root, cfg))
+            scene.write_bytes(b"damaged")
+            self.assertFalse(is_phase_done(self.root, "render", cfg))
+            with self.assertRaisesRegex(ValueError, "render passes"):
+                self.run_phase("finish", cfg)
+            scene.unlink()
+            for folder in (self.root, *view_dirs(self.root)):
+                self.assertFalse(is_clip_done(folder, cfg))
+            self.run_phase("all", cfg)
+            self.assertEqual(scene.read_bytes(), b"scene")
+            self.assertTrue(is_clip_done(self.root, cfg))
+            pruned = replace(cfg, prune_intermediates=True)
+            self.run_phase("all", pruned)
+            self.assertFalse(scene.exists())
+            self.assertTrue(is_clip_done(self.root, pruned))
+
     def test_simulation_only_skips_spectator_library(self):
         with patch("sim2rim.clip_cache.spectator_files", side_effect=AssertionError("unexpected spectator lookup")):
             self.run_phase("all")

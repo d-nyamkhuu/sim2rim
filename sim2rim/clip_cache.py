@@ -135,7 +135,7 @@ def stage_matches(clip_dir, marker, stage, *, offline=False, env=None):
         return False
 
 
-def product_key(clip_dir, product):
+def product_key(clip_dir, product, *, keep_blend=False):
     """Hash actual stage outputs, independently of their locations on a worker.
 
     Image links are relative and can deliberately dangle after --drop-frames
@@ -161,8 +161,9 @@ def product_key(clip_dir, product):
                 files[path.relative_to(root).as_posix()] = str(path.readlink())
             elif path.is_file():
                 files[path.relative_to(root).as_posix()] = _content(path)
-    if product == "build":
-        files["scene.blend"] = _content(root / "scene.blend")
+    if product == "build" or keep_blend:
+        # A synchronized rig shares a single scene across all its views.
+        files["scene.blend"] = _content(clip_root_dir(root) / "scene.blend")
     return stage_key(product, files)
 
 
@@ -170,6 +171,6 @@ def products_match(clip_dir, marker, product):
     if "product_key" not in marker:
         return "stage_keys" not in marker
     try:
-        return marker["product_key"] == product_key(clip_dir, product)
+        return marker["product_key"] == product_key(clip_dir, product, keep_blend=marker.get("keep_blend", False))
     except (OSError, KeyError, TypeError, ValueError):
         return False

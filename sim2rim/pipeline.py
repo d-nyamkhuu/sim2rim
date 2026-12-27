@@ -763,9 +763,13 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
         payload["shared_assets"] = shared
         if marker_name == DONE_MARKER:
             payload["storage"] = _storage(cfg)
-            payload["product_key"] = product_key(clip_dir, "finished")
-        elif cfg.render and marker_name in (CPU_READY_MARKER, RENDERED_MARKER):
-            payload["product_key"] = product_key(clip_dir, "build" if marker_name == CPU_READY_MARKER else "render")
+        if marker_name == DONE_MARKER or (cfg.render and marker_name == RENDERED_MARKER):
+            keep_blend = cfg.render and cfg.save_blend and not cfg.prune_intermediates
+            payload["keep_blend"] = keep_blend
+            product = "finished" if marker_name == DONE_MARKER else "render"
+            payload["product_key"] = product_key(clip_dir, product, keep_blend=keep_blend)
+        elif cfg.render and marker_name == CPU_READY_MARKER:
+            payload["product_key"] = product_key(clip_dir, "build")
     if extra:
         payload.update(extra)
     return _write_marker(clip_dir, marker_name, payload)
