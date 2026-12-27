@@ -71,11 +71,12 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
             # Fingerprint the host copy until transfer. Later worker checks
             # still require that exact asset to be present on the worker.
             path = Path(resolve_path(token, root, current_assets_dir()))
+        external = token.startswith("@assets/") or Path(token).is_absolute()
         if path.is_file():
             inputs[token] = _content(path)
-            if token.startswith("@assets/") and shared_assets is not None:
+            if external and shared_assets is not None:
                 shared_assets[token] = inputs[token]
-        elif token.startswith("@assets/") and shared_assets and token in shared_assets:
+        elif external and shared_assets and token in shared_assets:
             # A finish or merge host need not have Blender's shared asset library.
             # If an asset *is* present we still check its current content.
             inputs[token] = shared_assets[token]
