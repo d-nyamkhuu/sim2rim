@@ -10,6 +10,8 @@ from .timeline import HZ, rng
 
 CONTEST_GAP = .86
 MAX_ACCELERATION = 10.8
+# Horizontal room for the chest and a forward lean beside a falling ball.
+DROP_SPACE = .55
 
 
 def lineup(seed, core=(), hand="right"):
@@ -489,12 +491,43 @@ class Floor:
             floor.facing[span, guard] = facing
         return floor
 
+    def _clear_drop(self, targets, path, chase):
+        """Step out from under a dropping or bouncing ball before it arrives.
+
+        Everyone near the basket keeps the ball in front of them, including
+        the player about to collect it, instead of letting it fall through.
+        """
+        ahead = path[:round(.75*HZ)]
+        ticks = np.flatnonzero((ahead[:, 2] > .3) & (ahead[:, 2] < 2.25))
+        if not len(ticks):
+            return
+        ahead = ahead[ticks, :2]
+        now = self.xy[self.t, :10]
+        # Follow the steering law to its goal. Trailing a ball that bounces
+        # away is fine. Arriving at the same spot at the same time is not.
+        settle = np.exp(-3.35*ticks/HZ)[:, None, None]
+        route = targets[:10] + settle*(now-targets[:10])
+        # The collector leans in over the ball. Others only need to let it by.
+        space = np.where(np.arange(10) == chase, DROP_SPACE, .8*DROP_SPACE)
+        meets = (distance(route, ahead[:, None]) < space).any(0)
+        travel = unit(ahead[-1]-ahead[0])
+        across = np.array([-travel[1], travel[0]])
+        for i in np.flatnonzero(meets):
+            point = ahead[distance(targets[i], ahead).argmin()]
+            # Leave toward the side the player already stands on. Directly
+            # beneath the ball, step across its line of travel.
+            away = now[i]-ahead[distance(now[i], ahead).argmin()]
+            if np.linalg.norm(away) < .08:
+                away = np.copysign(1., away @ across)*across if np.any(across) else -self.facing[self.t, i]
+            targets[i] = point + space[i]*unit(away)
+
     def move(self, stop, handler, goal, action, *, target=-1, focus=None, chase=-1,
-             crossing=None, shot_tick=None, flight=None):
+             crossing=None, shot_tick=None, flight=None, loose=None):
         """Commit the next route through stop, leaving earlier ticks untouched.
 
         flight contains XY samples from shot_tick through the first result,
-        inclusive. Only the initial live pursuit follows the shot.
+        inclusive. Only the initial live pursuit follows the shot. loose is
+        the full XYZ path from shot_tick, for stepping out from under it.
         """
         stop = int(stop)
         if action != "shoot":
@@ -545,6 +578,8 @@ class Floor:
                 watching = (watch, brake+read*stride, turn**2)
             targets, defense = self._goals(handler, goal, action, target, focus, chase,
                                             crossing, shot_tick, watching)
+            if loose is not None:
+                self._clear_drop(targets, loose[t-shot_tick:stop-shot_tick+1], chase)
             seal = pair and engage <= t < release
             if seal:
                 # The attacker crashes. The defender pivots to face the rim

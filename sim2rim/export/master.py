@@ -586,6 +586,8 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
     )
     if overscanned:
         clip["lens_overscan"] = True
+    if split := meta.get("clip_config", {}).get("split"):
+        clip["split"] = split
     if "world_version" in meta:
         clip["world_version"] = meta["world_version"]
     if synchronized:

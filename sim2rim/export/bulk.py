@@ -314,7 +314,7 @@ def plan_bulk(spec: BulkSpec) -> list[dict]:
         defenses = _stratified_column(cnt, spec.defense_mix, seed_key=(split, s0, "defense"))
         for i in range(cnt):
             seed = s0 + i
-            over = {"seed": seed}
+            over = {"seed": seed, "split": split}
             if envs[i] is not None:
                 over["environment"] = envs[i]
             if cams[i] is not None:

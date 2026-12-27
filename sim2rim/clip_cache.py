@@ -52,7 +52,7 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
         # The postprocessor and exporters read these settings directly. Ignore
         # machine-local paths and output format selections when moving a clip.
         config = scene.get("clip_config", {})
-        for key in ("blender_cmd", "cache_dir", "motion_catalog", "formats"):
+        for key in ("blender_cmd", "cache_dir", "motion_catalog", "formats", "split"):
             config.pop(key, None)
     scene = scenes[0]
     keys = dict(scene.get("replay_metadata", {}).get("stage_keys", {}))

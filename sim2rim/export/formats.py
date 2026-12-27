@@ -220,6 +220,10 @@ def write_tracknet(clip_dir, clip, frames) -> None:
     Path(d, "ball_extended.csv").write_text("\n".join(ext) + "\n")
 
 
+# ActivityNet names its subsets. A custom bulk split keeps its own name.
+_SUBSETS = {"train": "training", "val": "validation", "valid": "validation", "test": "testing"}
+
+
 def write_events(clip_dir, clip, frames) -> None:
     d = os.path.join(clip_dir, "labels", "events")
     os.makedirs(d, exist_ok=True)
@@ -251,9 +255,10 @@ def write_events(clip_dir, clip, frames) -> None:
                         segs.append(dict(label=cur, segment=[round(start / fps, 3), round(fi / fps, 3)],
                                          track_id=frames[0]["objects"][k]["track_id"], frames=[start, fi - 1]))
                     cur, start = lab, fi
+    split = clip.get("split", "train")
     _dump_json(os.path.join(d, "action_segments_activitynet.json"),
                {"version": "sim2rim-0.1", "database": {clip["clip_id"]: dict(
-                   duration=round(len(frames) / fps, 3), subset="training", annotations=segs, fps=fps)}})
+                   duration=round(len(frames) / fps, 3), subset=_SUBSETS.get(split, split), annotations=segs, fps=fps)}})
 
 
 def write_ava(clip_dir, clip, frames, stride=None) -> None:

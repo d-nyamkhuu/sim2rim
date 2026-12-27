@@ -210,6 +210,39 @@ class Game:
         self.hands[ticks, actor, self.primary] = True
         self.hands[ticks, actor, 1-self.primary] = not one
 
+    def _clear_shoulders(self, ticks):
+        """Keep a ball raised from, or lowered into, a dribble off the shoulder.
+
+        A folded arm cannot hold the ball any closer. Moving it straight
+        past the joint would whip the forearm over in a couple of ticks.
+        """
+        actor, height = self.handler, self.actors[self.handler]["height"]
+        forward = self.floor.facing[ticks, actor]
+        gap = self.ball[ticks, :2] - self.floor.xy[ticks, actor]
+        ahead = (gap*forward).sum(1) - .075*height
+        side = abs((gap*right(forward)).sum(1)) - .1*height
+        rise = self.ball[ticks, 2] - self.floor.jump[ticks, actor] - .815*height
+        room = np.sqrt(np.maximum(0., (.2*height)**2 - side**2 - rise**2))
+        push = np.where(room > 0., np.maximum(0., room-ahead), 0.)
+        if not push.any():
+            return
+        # Swing out early and settle back, reaching the last tick unchanged.
+        reach = 6
+        padded = np.pad(push, reach)
+        push = np.lib.stride_tricks.sliding_window_view(padded, 2*reach+1).max(1)
+        edge = np.minimum(ticks-ticks[0]+1, ticks[-1]-ticks)/8
+        push = (blur(push, 15)*_ease(np.minimum(1., edge)))[:, None]*forward
+        # Do not swing the ball into a defender who is already up close.
+        heads = np.delete(self._heads(ticks), actor, axis=1)
+        path = self.ball[ticks]
+        space = np.linalg.norm(path[:, None]-heads, axis=2).min()
+        for share in (1., .8, .6, .4, .2):
+            trial = path.copy()
+            trial[:, :2] += share*push
+            if np.linalg.norm(trial[:, None]-heads, axis=2).min() >= min(space, .32):
+                self.ball[ticks] = trial
+                break
+
     def hold(self, ticks, goal=None, paused=False):
         start = self.t
         dest = self.xy[self.handler] if goal is None else goal
@@ -316,26 +349,44 @@ class Game:
         pocket[:, 2] += .073*np.sin(np.pi*u)
         pocket += (1.-_ease(u[:, None])) * (self.ball[start]-self.grip(actor, start, ahead, across, .55))
         self.ball[ticks] = pocket
+        if self.ball[start, 2] > .8*self.actors[actor]["height"]:
+            self._clear_shoulders(ticks)
         self.hands[ticks, actor, self.primary] = True
-        self.targets[ticks, actor, self.primary] = pocket + [0., 0., self.court.ball_radius]
+        self.targets[ticks, actor, self.primary] = self.ball[ticks] + [0., 0., self.court.ball_radius]
+
+    def _meet(self, positions, ticks, guards):
+        """Forward room and squared miss distance from an outstretched catch."""
+        gap = positions[:, None, :2] - self.floor.xy[ticks[:, None], guards]
+        facing = self.floor.facing[ticks[:, None], guards]
+        forward = (gap*facing).sum(axis=2)
+        lateral = (gap*right(facing)).sum(axis=2)
+        heights = np.array([self.actors[g]["height"] for g in guards])
+        vertical = positions[:, None, 2] - heights*.74
+        return forward, (forward-.41)**2 + lateral**2 + vertical**2
 
     def _interception(self, send, end, trace):
         """First defender with forward reach after the pass leaves the hand."""
         guards = sides(self.handler)[1]
         elapsed = np.arange(12, end-send-2, 4)
-        ticks = (send + elapsed)[:, None]
-        gap = trace.positions[elapsed, None, :2] - self.floor.xy[ticks, guards]
-        facing = self.floor.facing[ticks, guards]
-        forward = (gap*facing).sum(axis=2)
-        lateral = (gap*right(facing)).sum(axis=2)
-        heights = np.array([self.actors[g]["height"] for g in guards])
-        vertical = trace.positions[elapsed, None, 2] - heights*.74
-        reach = (forward-.41)**2 + lateral**2 + vertical**2
-        valid = (forward > .17) & (reach < .30**2)
+        forward, miss = self._meet(trace.positions[elapsed], send+elapsed, guards)
+        valid = (forward > .17) & (miss < .30**2)
         if valid.any():
             row, col = np.argwhere(valid)[0]
-            return int(guards[col]), int(send + elapsed[row])
+            # The search strides over several ticks of a fast pass. Close the
+            # hands on the first of them within reach, not at the chest.
+            near = np.arange(elapsed[row]-3, elapsed[row]+1)
+            miss = self._meet(trace.positions[near], send+near, guards[col:col+1])[1]
+            return int(guards[col]), int(send + near[(miss[:, 0] < .30**2).argmax()])
         return None
+
+    def _heads(self, ticks):
+        """Approximate head centres before the poses are solved."""
+        floor = self.floor
+        stance = floor.defend[ticks]
+        heights = np.array([person["height"] for person in self.actors])
+        xy = floor.xy[ticks] + (.08+.12*stance)[..., None]*floor.facing[ticks]
+        z = (.91-.05*stance)*heights + floor.jump[ticks]
+        return np.concatenate((xy, z[..., None]), axis=2)
 
     def _pass_path(self, target, send, end, bounce, skip, contested, onehand):
         """Try a higher pass when a player crosses the flight path.
@@ -345,12 +396,7 @@ class Game:
         A legal interception truncates the path before scoring clearance.
         """
         span = slice(send, end+1)
-        floor = self.floor
-        stance = floor.defend[span]
-        heights = np.array([person["height"] for person in self.actors])
-        xy = floor.xy[span] + (.08+.12*stance)[..., None]*floor.facing[span]
-        z = (.91-.05*stance)*heights + floor.jump[span]
-        heads = np.concatenate((xy, z[..., None]), axis=2)
+        heads = self._heads(span)
         options = [((.48, 0., .89) if skip else (.53, 0., .72), (.48, 0., .71))]
         if onehand:
             # A push pass goes from the last dribble pocket past the
@@ -427,6 +473,8 @@ class Game:
             toward = self.floor.xy[ticks, actor] - self.ball[ticks, :2]
             weight = np.sin(np.pi*(ticks-start)/lift)**2
             self.ball[ticks, :2] += .12*weight[:, None]*toward
+        if not onehand and self.hands[start, actor].sum() == 1:
+            self._clear_shoulders(np.arange(start+1, send+1))
         if steal:
             end = steal[1]
         self.advance(end, origin, "pass", paused=inbound, target=target)
@@ -624,7 +672,7 @@ class Game:
         score = next((e for e in trace.events if e["type"] == "score"), None)
         if make is not None and (score is not None) != make:
             raise Infeasible("Shot failed to realize the requested result")
-        points = 1 if kind == "free_throw" else shot_points(self, release, shooter)
+        points = 1 if kind == "free_throw" else shot_points(self, release, shooter, kind, trace.positions)
         if kind in ("three", "jumper"):
             kind = "three" if points == 3 else "jumper"
         outcome = ("three" if points == 3 else "jumper") if kind == "set_shot" else kind
@@ -648,6 +696,10 @@ class Game:
         path = trace.positions
         out = out_bounce(trace.events, self.court) if not score and restart else None
         dead = False
+        # Step clear of the drop and the first bounce. Later bounces only
+        # travel away, and a chaser has to be free to close on the ball.
+        floor = [e["tick"] for e in trace.events if e["type"] == "bounce"]
+        loose = path[:floor[1]] if len(floor) > 1 else path
         samples = np.flatnonzero((np.arange(len(path)) > result) &
                                   (path[:, 2] > .83) & (path[:, 2] < 1.89))
         catch = None
@@ -661,7 +713,8 @@ class Game:
                     dead = True
                     eligible = sides(shooter)[1]
                     focus = path[out, :2]
-                    self.advance(release+out, self.xy[shooter], "rebound", focus=focus)
+                    self.advance(release+out, self.xy[shooter], "rebound", focus=focus,
+                                 shot_tick=release, loose=loose)
                     self.event("out_of_bounds")
                     self.event("whistle", actor=10, kind="out_of_bounds")
                     continue
@@ -691,6 +744,7 @@ class Game:
             self.advance(until, self.xy[shooter], action, focus=focus, chase=who, shot_tick=release,
                          flight=path[:result+1, :2] if restart and self.t == release else None,
                          crossing=crossing[:2] if crossing[2] > 1.5 else None,
+                         loose=loose if action == "retrieve" else None,
                          paused=dead or kind == "free_throw")
             pos = path[horizon]
             offsets = pos[:2]-self.xy[eligible]
@@ -829,8 +883,9 @@ class Game:
             return fallback.replay()
         return offball.apply(record, n)
 
-    def _pose(self, context, events, joints, feet):
-        n, floor = len(joints), self.floor
+    def _tracks(self, context, future=None):
+        """Shared pose inputs through context. Future supplies a planned ball flight."""
+        floor = self.floor
         # Continue the declared approach into tick zero. Stationary starts
         # hold still. The preroll is cropped before publishing replay time.
         indices = np.maximum(np.arange(-self.preroll, context), 0)
@@ -838,49 +893,76 @@ class Game:
         velocity = np.asarray([a.get("velocity", [0., 0.]) for a in self.actors])
         initial = self.owner[0]
         offset = prior*velocity[initial] if initial >= 0 else np.zeros((self.preroll, 2))
-        extended_ball = self.ball[indices]
-        extended_ball[:self.preroll, :2] += offset
-        visible = slice(self.preroll, self.preroll+n)
-        stance = blur(floor.defend[indices], 56)
         ball = self.ball[:context]
-        for i, person in enumerate(self.actors):
-            face = floor.facing[:context, i]
-            palms = self.targets[:context, i]
-            radial = right(face)[:, None]*np.array([-1., 1.])[None, :, None]-.58*face[:, None]
-            support = unit(np.concatenate((radial, np.full((*radial.shape[:2], 1), -.25)), axis=2))
-            targets = np.where(np.isnan(palms), ball[:, None]+self.court.ball_radius*support, palms)
-            targets = _roll_grip(ball, self.hands[:context, i], targets, self.court.ball_radius)
-            look = ball.copy()
-            shots = []
-            reversals = []
-            for e in events:
-                if e["actor"] == i and e["type"] == "stepback":
-                    reversals.append(e["tick"]+self.preroll)
-                if e["actor"] == i and e["type"] == "release":
-                    tick, kind = e["tick"], e["kind"]
-                    if kind == "jumper" and floor.jump[tick, i] == 0:
-                        kind = "set_shot"
-                    shots.append((tick+self.preroll, kind, int(not person["left_handed"])))
-                    hoop = np.array(self.court.rim) * [1-2*(i%2), 1, 1]
-                    look[max(0, e["tick"]-45):e["tick"]+7] = hoop
-            path = floor.xy[indices, i]
-            path[:self.preroll] += prior*velocity[i]
-            targets = targets[indices]
-            targets[:self.preroll, :, :2] += offset[:, None, :]
-            focus = look[indices]
-            focus[:self.preroll, :2] += offset
-            # Use the same approach for markers as for the player.
-            opponents = None
-            if i < 10:
-                team = slice(1-i%2, 10, 2)
-                opponents = floor.xy[indices, team]
-                opponents[:self.preroll] += prior[:, None]*velocity[team]
-            motion = solve(person["height"], path, face[indices], extended_ball,
-                           self.hands[indices, i], jump=floor.jump[indices, i],
-                           phase=self.style[i, 0], cadence=self.style[i, 1],
-                           defender=stance[:, i], side=-1 if person["left_handed"] else 1,
-                           targets=targets, focus=focus, ball_radius=self.court.ball_radius,
-                           shots=shots, reversals=reversals, off_ball=i < 10, opponents=opponents)
+        if future is not None:
+            ball = ball.copy()
+            planned = ball[self.t+1:]
+            planned[:] = future[1:len(planned)+1]
+        extended_ball = ball[indices]
+        extended_ball[:self.preroll, :2] += offset
+        stance = blur(floor.defend[indices], 56)
+        return indices, prior, velocity, offset, ball, extended_ball, stance
+
+    def _solve(self, i, tracks, events):
+        """Fit one player, including the preroll, exactly as the replay does."""
+        indices, prior, velocity, offset, ball, extended_ball, stance = tracks
+        floor, person, context = self.floor, self.actors[i], len(ball)
+        face = floor.facing[:context, i]
+        palms = self.targets[:context, i]
+        radial = right(face)[:, None]*np.array([-1., 1.])[None, :, None]-.58*face[:, None]
+        support = unit(np.concatenate((radial, np.full((*radial.shape[:2], 1), -.25)), axis=2))
+        targets = np.where(np.isnan(palms), ball[:, None]+self.court.ball_radius*support, palms)
+        targets = _roll_grip(ball, self.hands[:context, i], targets, self.court.ball_radius)
+        look = ball.copy()
+        shots = []
+        reversals = []
+        for e in events:
+            if e["actor"] == i and e["type"] == "stepback":
+                reversals.append(e["tick"]+self.preroll)
+            if e["actor"] == i and e["type"] == "release":
+                tick, kind = e["tick"], e["kind"]
+                if kind == "jumper" and floor.jump[tick, i] == 0:
+                    kind = "set_shot"
+                shots.append((tick+self.preroll, kind, int(not person["left_handed"])))
+                hoop = np.array(self.court.rim) * [1-2*(i%2), 1, 1]
+                look[max(0, e["tick"]-45):e["tick"]+7] = hoop
+        path = floor.xy[indices, i]
+        path[:self.preroll] += prior*velocity[i]
+        targets = targets[indices]
+        targets[:self.preroll, :, :2] += offset[:, None, :]
+        focus = look[indices]
+        focus[:self.preroll, :2] += offset
+        # Use the same approach for markers as for the player.
+        opponents = None
+        if i < 10:
+            team = slice(1-i%2, 10, 2)
+            opponents = floor.xy[indices, team]
+            opponents[:self.preroll] += prior[:, None]*velocity[team]
+        return solve(person["height"], path, face[indices], extended_ball,
+                     self.hands[indices, i], jump=floor.jump[indices, i],
+                     phase=self.style[i, 0], cadence=self.style[i, 1],
+                     defender=stance[:, i], side=-1 if person["left_handed"] else 1,
+                     targets=targets, focus=focus, ball_radius=self.court.ball_radius,
+                     shots=shots, reversals=reversals, off_ball=i < 10, opponents=opponents)
+
+    def footwork(self, actor, events=(), flight=None):
+        """One player's joints and plants so far, from the published pose solve.
+
+        A shooter is already committed through landing. Pass the planned
+        flight to include that descent, which also shapes the takeoff stance.
+        """
+        context = self.t+1
+        if flight is not None:
+            context = min(len(self.owner), self.t+len(flight), max(context, self.floor.locked[actor]+1))
+        motion = self._solve(actor, self._tracks(context, flight), [*self.events, *events])
+        visible = slice(self.preroll, self.preroll+self.t+1)
+        return motion.joints[visible], motion.feet[visible]
+
+    def _pose(self, context, events, joints, feet):
+        tracks = self._tracks(context)
+        visible = slice(self.preroll, self.preroll+len(joints))
+        for i in range(len(self.actors)):
+            motion = self._solve(i, tracks, events)
             joints[:, i] = motion.joints[visible]
             feet[:, i] = motion.feet[visible]
 

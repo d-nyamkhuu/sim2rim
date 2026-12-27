@@ -2,8 +2,7 @@
 
 import numpy as np
 
-from .body import solve
-from .gait import blur, runs
+from .gait import runs
 from .timeline import HZ, J
 
 
@@ -100,39 +99,26 @@ def out_bounce(events, court):
                 return event["tick"]
 
 
-def _motion(game, actor):
-    n = game.t + 1
-    motion = solve(
-        game.actors[actor]["height"],
-        game.floor.xy[:n, actor],
-        game.floor.facing[:n, actor],
-        game.ball[:n],
-        game.hands[:n, actor],
-        jump=game.floor.jump[:n, actor],
-        phase=game.style[actor, 0],
-        cadence=game.style[actor, 1],
-        side=game.side,
-        defender=blur(game.floor.defend[:n, actor], 56),
-    )
-    return motion
-
-
 def grounded_soles(game, actor):
     """Each heel and toe retains its last grounded point during swing."""
-    motion = _motion(game, actor)
-    shoes = motion.joints[:, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]]]
-    contact = np.tile(motion.feet, (1, 2)) & (shoes[..., 2] < 0.025)
+    joints, feet = game.footwork(actor)
+    shoes = joints[:, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]]]
+    contact = np.tile(feet, (1, 2)) & (shoes[..., 2] < 0.025)
     previous = np.maximum.accumulate(np.arange(len(shoes))[:, None] * contact, axis=0)
     return shoes[previous, np.arange(4), :2]
 
 
 def steps(game, actor):
-    motion = _motion(game, actor)
-    return motion.feet, motion.joints[:, [J["l_toe"], J["r_toe"]], :2]
+    joints, feet = game.footwork(actor)
+    return feet, joints[:, [J["l_toe"], J["r_toe"]], :2]
 
 
-def shot_points(game, release, actor):
-    """Use last grounded soles for jump shots near the arc or corner stripe."""
+def shot_points(game, release, actor, kind, flight):
+    """Use last grounded soles for jump shots near the arc or corner stripe.
+
+    Fit the same follow-through and landing as the published replay. Leaving
+    them out moves a shoe by several centimetres, enough to change the value.
+    """
     sign = 1 - 2 * (actor % 2)
     jump = game.floor.jump[: release + 1, actor]
     ground = np.flatnonzero(jump <= 0)
@@ -142,15 +128,16 @@ def shot_points(game, release, actor):
     # The shoe cannot reach a stripe farther than a leg plus a shoe away.
     if abs(clearance) > 0.67 * game.actors[actor]["height"]:
         return 3 if clearance > 0 else 2
-    motion = _motion(game, actor)
-    support = np.flatnonzero(motion.feet[: release + 1].any(axis=1))
+    shot = dict(type="release", tick=release, actor=actor, kind=kind)
+    joints, feet = game.footwork(actor, [shot], flight)
+    support = np.flatnonzero(feet[: release + 1].any(axis=1))
     if not len(support):
         from .rules import Infeasible
 
         raise Infeasible("Cannot locate last plant before release")
     tick = support[-1]
-    shoes = motion.joints[tick, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]]]
-    contact = shoes[np.tile(motion.feet[tick], 2) & (shoes[:, 2] < 0.025)]
+    shoes = joints[tick, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]]]
+    contact = shoes[np.tile(feet[tick], 2) & (shoes[:, 2] < 0.025)]
     if not len(contact):
         from .rules import Infeasible
 

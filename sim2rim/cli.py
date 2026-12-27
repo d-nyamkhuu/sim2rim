@@ -66,7 +66,7 @@ _BULK_ARGS = [
     ("--split-seed-stride", dict(type=int, default=1_000_000, help="seed offset between splits")),
     ("--env-mix", dict(help="stratified venue mix, e.g. arena=0.5,gym=0.3,outdoor=0.2")),
     ("--camera-mix", dict(help="stratified camera mix, e.g. broadcast_main=0.45,broadcast_left=0.15,broadcast_right=0.15")),
-    ("--event-mix", dict(help="guaranteed rare-event shares (sum <= 1), e.g. block=0.08,charge=0.05,dunk=0.10")),
+    ("--event-mix", dict(help="guaranteed rare-event shares (sum <= 1), e.g. block=0.08,tov_charge=0.05,dunk=0.10")),
     ("--court-mix", dict(help="stratified court mix, e.g. nba=0.6,fiba=0.25,ncaa=0.15")),
     ("--defense-mix", dict(help="stratified defense mix, e.g. man=0.7,zone=0.2,press=0.1")),
     ("--tasks", dict(help=f"comma-separated ML tasks ({','.join(TASKS)})")),

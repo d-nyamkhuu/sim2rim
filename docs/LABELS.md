@@ -26,7 +26,7 @@ clip_xxx/
     tracknet/Label.csv              TrackNet ball labels (Frame,Visibility,X,Y) + ball_extended.csv
     play_by_play.json         event-grounded narration and tactical questions with evidence frames
     events/Labels-v2.json           SoccerNet-style event spotting labels
-    events/action_segments_activitynet.json   ActivityNet-style per-player action segments
+    events/action_segments_activitynet.json   ActivityNet-style per-player action segments (`subset` follows the bulk split; single clips are `training`)
     ava/actions.csv + action_list.pbtxt       AVA v2.2 person actions (1 Hz keyframes, integer-second timestamps)
     ava/actions_5hz.csv                       the same boxes at 5 Hz keyframes (fractional-second timestamps)
     crops/*.jpg + crops.jsonl       player crops for re-ID / jersey-number recognition

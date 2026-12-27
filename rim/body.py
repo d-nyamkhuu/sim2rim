@@ -13,6 +13,9 @@ from .upper import RECEIVE_TICKS, _arm_intent, _marking, _torso, receptions
 
 
 FOLD_TICKS = RECEIVE_TICKS+16
+# Radians per second about the shoulder-to-palm line. A half turn takes a
+# seventh of a second and adds under 8 m/s at the elbow of a tall player.
+SWIVEL_RATE = 22.
 
 
 @dataclass
@@ -208,6 +211,42 @@ def _articulated_arm(shoulder, palm, pole, lengths, flexion):
     return elbow, wrist, palm, error
 
 
+def _steady_pole(direction, pole):
+    """Bound how fast an elbow can swing around the line from shoulder to palm.
+
+    When an arm sweeps past its own pole the bend plane turns over, throwing
+    the elbow across the shoulder in one or two ticks. Measure the swivel in a
+    frame carried along with the arm, then spread an excessive turn over the
+    ticks on both sides. The palm keeps its exact path, and so does the elbow
+    wherever it already moves slowly enough.
+    """
+    radial = pole - direction*(pole*direction).sum(1)[:, None]
+    fallback = np.cross(direction, np.eye(3)[abs(direction).argmin(1)])
+    radial = unit(radial, unit(fallback))
+    # Carry each bend direction to the next tick by the smallest rotation
+    # between the two arm directions, and read the remaining twist.
+    before, after, bend = direction[:-1], direction[1:], radial[:-1]
+    axis = np.cross(before, after)
+    dot = np.maximum(-1+1.e-6, (before*after).sum(1))[:, None]
+    carried = dot*bend + np.cross(axis, bend) + axis*(axis*bend).sum(1)[:, None]/(1+dot)
+    side = np.cross(after, carried)
+    twist = np.arctan2((radial[1:]*side).sum(1), (radial[1:]*carried).sum(1))
+    limit = SWIVEL_RATE/HZ
+    if not len(twist) or abs(twist).max() <= limit:
+        return pole
+    angle = np.r_[0., np.cumsum(twist)]
+    ramp = limit*np.arange(len(angle))
+    # The closest rate-limited curves below and above the requested swivel.
+    # Their mean keeps the limit and splits a sudden turn evenly.
+    below = np.minimum.accumulate(angle-ramp)+ramp
+    below = np.minimum.accumulate((below+ramp)[::-1])[::-1]-ramp
+    above = np.maximum.accumulate(angle+ramp)-ramp
+    above = np.maximum.accumulate((above-ramp)[::-1])[::-1]+ramp
+    change = (.5*(below+above)-angle)[:, None]
+    turned = np.cos(change)*radial + np.sin(change)*np.cross(direction, radial)
+    return np.where(abs(change) > 1.e-9, turned, pole)
+
+
 def _clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
     """Move a palm target around the ball and report whether to refit the arm."""
     # A palm is a surface point. The wrist is a joint centre inside the skin.
@@ -276,6 +315,7 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
             envelope = np.lib.stride_tricks.sliding_window_view(np.pad(cross, (0, margin)), margin+1)
             cross = blur(envelope.max(1), 18)*(1.-back)
             pole += cross[:, None]*(.8*f + .48*outward - .9*UP - pole)
+        pole = _steady_pole(direction, pole)
         flex = _wrist_flexion(active, ball, desired, shoulder, swing, defender, rig, finish)
         elbow, wrist, palm, error = _articulated_arm(shoulder, desired, pole, rig.arm, flex+wrist_angle)
 

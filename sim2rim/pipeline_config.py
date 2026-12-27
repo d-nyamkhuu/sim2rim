@@ -57,6 +57,8 @@ class ClipConfig:
     solve_contacts: bool = False
     autonomous: bool = False
     cache_dir: str | None = None
+    # Set by bulk plans so per-clip labels can name their dataset split.
+    split: str | None = None
 
     def __post_init__(self):
         if self.motion_catalog is not None:
@@ -68,7 +70,7 @@ class ClipConfig:
 # Fields that change *how* a clip is produced or stored but not its content; excluded from the resume fingerprint.
 # `max_event_attempts` only bounds the candidate search: a clip that matched its required event is identical either way.
 _FINGERPRINT_EXCLUDE = frozenset({"blender_cmd", "save_blend", "keep_frames", "prune_intermediates", "overlay",
-                                  "formats", "max_event_attempts", "cache_dir"})
+                                  "formats", "max_event_attempts", "cache_dir", "split"})
 
 
 def config_fingerprint(cfg: ClipConfig) -> str:
