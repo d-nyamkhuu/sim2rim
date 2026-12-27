@@ -13,7 +13,12 @@ import numpy as np
 def framing(view, scene):
     from sim2rim.camera import project
 
-    shot = next((e for e in scene["events"] if e["type"] == "shot_start" and e.get("observed", True)), None)
+    selected = scene.get("selection") or {}
+    gathers = (e for e in scene["events"] if e["type"] == "shot_start" and e.get("observed", True))
+    if selected.get("type") == "shot_start":
+        shot = next((e for e in gathers if e["frame"] == selected["frame"] and e.get("tick") == selected.get("tick")), None)
+    else:
+        shot = next(gathers, None)
     if shot is None:
         raise ValueError("The clip needs an observed shot gather. Increase QA_DUR or choose a shooting play.")
     pid, gather = shot["player"], shot["frame"]
@@ -80,6 +85,8 @@ def main(argv=None):
     )
     if not args.out.exists() or not any(args.out.iterdir()):
         prepare_clip(config, str(args.out))
+    elif any(not (view / name).is_file() for view in views for name in ("scene.json", "gt.npz")):
+        parser.error("The existing preparation is incomplete or uses different views. Choose a fresh directory.")
     reference = args.reference or rom_check.REF
     env = rom_check.Envelope(reference) if args.reference or rom_check.available() else None
     if env is None:

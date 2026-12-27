@@ -226,7 +226,8 @@ bash tools/realism/qa_render.sh . out/logs 1 12 out/move/views/broadcast_main ou
 Use a fresh directory for each configuration. Preparation uses the preview
 preset with MPFB at 30 fps. It reports projected shooter height and the
 number of frames containing the entire skeleton from 12 frames before the
-first observed shot gather through 47 frames after. A single camera writes
+first observed shot gather through 47 frames after. A directed
+`shot_start` request uses the selected gather instead. A single camera writes
 directly to the given directory. An explicit `--reference` ROM envelope or
 the default envelope adds `rom_flags.json` in each view.
 
@@ -237,7 +238,8 @@ from this solver. The tool rejects that switch. Compare saved baseline
 and refined tracks with the replay viewer.
 
 The Bash helper accepts a repository root, log directory, inclusive
-one-based frame range and prepared clip or view directories. It starts
+one-based frame range and prepared clip or view directories. Relative
+paths start at the calling directory. It starts
 each Blender process after the previous view saves its first frame or
 exits, uses `SIM2RIM_BLENDER` when set and reports failed renders via its
 exit status. It writes raw RGB frames into each view. Use a separate

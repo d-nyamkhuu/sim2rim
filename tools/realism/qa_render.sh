@@ -15,10 +15,12 @@ if [[ ! $first =~ ^[1-9][0-9]*$ || ! $last =~ ^[1-9][0-9]*$ ]] || (( last < firs
   echo "Expected a positive increasing frame range" >&2
   exit 2
 fi
+caller=$PWD
 cd "$repo"
 jobs=()
 declare -A used
 for view in "$@"; do
+  if [[ $view != /* ]]; then view="$caller/$view"; fi
   name=$(basename "$view")
   log="$logs/$name.log"
   if [[ -n ${used[$log]+present} ]]; then log="$logs/$name-${#jobs[@]}.log"; fi
