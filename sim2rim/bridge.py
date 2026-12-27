@@ -1164,7 +1164,7 @@ def sample(replay, fps, board_shape=None, *, required_event=None, _reference=Non
             "team": a["team"],
             "role": a["position"],
             "kind": "player" if a["team"] >= 0 else "referee",
-            "number": a.get("number"),
+            "number": a.get("number") if a["team"] >= 0 else -1,
             "height": a["height"],
             "build": a.get("build", 1.0),
             "hand": a.get("hand", meta["hand"]),

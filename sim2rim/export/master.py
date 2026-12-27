@@ -442,6 +442,11 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
     synchronized = len(meta.get("clip_config", {}).get("cameras") or []) > 1
     court = get_court(meta["court"], meta.get("hoop", {}).get("board_shape", "rect"))
     W, H, T, people = meta["width"], meta["height"], meta["n_frames"], meta["people_meta"]
+    # Earlier Rim scenes saved null for unnumbered officials. Normalize only
+    # the in-memory labels, after validating the original world metadata.
+    for person in people:
+        if person["kind"] == "referee" and person["number"] is None:
+            person["number"] = -1
     ext_kp, rf = court.keypoints(), court.roboflow33()
     ext_names, ext_xyz, rf_xyz = [n for n, _ in ext_kp], np.stack([p for _, p in ext_kp]), np.stack([p for _, p in rf])
 

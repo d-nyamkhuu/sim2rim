@@ -426,6 +426,9 @@ def export_from_master(clip_dir, formats, *, rendered=True, id_pass=True):
         raise ValueError(f"Incomplete master records at {folder}")
     use_masks = rendered and id_pass and bool({"coco", "court"}.intersection(formats))
     for frame in frames:
+        for actor in frame["objects"]:
+            if actor["category"] == "referee" and actor["jersey_number"] is None:
+                actor["jersey_number"] = -1
         if use_masks and not (mask := folder / "labels/masks" / f"inst_{frame['frame'] + 1:04d}.png").is_file():
             raise FileNotFoundError(f"Re-export requires the saved instance mask {mask}")
         if rendered and "crops" in formats and not (folder / frame["image"]).is_file():
