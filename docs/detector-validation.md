@@ -43,7 +43,7 @@ Keep the default sports shutter and post-processing as a starting point. Select 
 
 ## Paired pilot on historical games
 
-**The three historical broadcasts were held out for detector fitting only.** These games informed simulator development. The [annotations](../tools/evaluation/nba_players.csv) contain 187 approximate visible-player boxes on 24 frames from one reviewer. Each fold held out all eight frames of one recording (`doncic`, `james` or `jokic`), one game per recording. Real training used the other two games. Each detector scored every test frame once across the three folds.
+**The three historical broadcasts were held out for detector fitting only.** These games informed simulator development. The [annotations](../tools/evaluation/nba_players.csv) contain 187 approximate visible-player boxes on 24 frames from one reviewer. Each fold held out all eight frames of one recording (`doncic`, `james` or `jokic`), one game per recording. Real training used the other two games. Each training condition scored every frame once using the detector that held out its game.
 
 For each engine we rendered one new NBA gym handoff with seed 1, `dho`, man defense, `broadcast_main`, pace 1.0 and the fixed clock. The two-second clips each provided 48 usable frames at 24 FPS. Both used Cycles preview at 320×180, one sample, no motion blur or lens distortion, an ID pass and 13 cached MPFB bodies. The versions select different bodies and trajectories. This comparison covers one training clip per engine.
 
@@ -56,6 +56,8 @@ The [evaluator](../tools/evaluation/transfer.py) at `72956fd` ran with `--budget
 | Synthetic, `796fa81` | 3.01% | 2.80% | 35.29% | 2,295 |
 | Mixed, `33bf4ce` | 3.72% | 3.08% | 39.57% | 2,326 |
 | Mixed, `796fa81` | 3.95% | 3.53% | 44.92% | 2,297 |
+
+All metrics include a limit of 100 detections per frame. At margin ≥ 0 the real-only and both reference conditions reached that limit in all 24 frames. Rim reached it in 22 frames for synthetic training and 23 for mixed training. The false-positive counts are therefore capped.
 
 The direction changed by game. Rim minus reference AP50 ranged from −2.19 to +4.43 percentage points for synthetic training and −1.16 to +1.49 points for mixed training. Rim mixed minus real-only ranged from −0.82 to +3.29 points. These are observed ranges across three games. Correlated frames, very low precision and prior exposure to the broadcasts preclude a conclusion about generalization. In a separate reference run with two missing MPFB variants, 11 actors used MPFB and two used NumPy bodies. That run scored 1.72% synthetic and 3.59% mixed AP50.
 
