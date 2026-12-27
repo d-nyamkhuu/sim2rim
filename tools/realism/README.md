@@ -116,3 +116,15 @@ Each `palm_ACTION` row describes a holder's palm within 30 cm of the ball
 centre. Columns give latitude, azimuth from behind the ball toward the
 outside, signed surface gap in cm and a right-hand indicator. Angles are
 in degrees.
+
+## Sudden joint movement
+
+```sh
+python tools/realism/pop_probe.py --seeds 2
+```
+
+Each seed runs a halfcourt and transition clip at 30 fps. Half as many
+seeds also run one-handed dunks and finger rolls. For each actor on
+each continuous frame interval, the probe counts the fastest joint if
+its pelvis-relative speed exceeds 14 m/s. Rows show gait, whether the
+actor took off or landed, body part and median horizontal actor speed.
