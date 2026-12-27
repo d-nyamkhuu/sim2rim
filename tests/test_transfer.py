@@ -108,6 +108,11 @@ class TransferTest(unittest.TestCase):
             self.assertEqual(frames[0][1].tolist(), [visible["bbox_visible"]])
             self.assertEqual(ledger[0]["usable_seconds"], 1 / 30)
             self.assertIsNone(ledger[0]["gpu_seconds"])
+            bgr = np.full((360, 640, 3), [10, 30, 80], np.uint8)
+            cv2.imwrite(str(clip / "1.png"), bgr)
+            images = list(t.synthetic_frames(clip, [], color=True))
+            np.testing.assert_array_equal(images[0][0], bgr)
+            np.testing.assert_array_equal(images[0][1], frames[0][1])
 
     def test_domain_membership_by_held_game(self):
         # Tag each source's feature matrix with its own identity, then inspect every call to fit.
@@ -175,6 +180,21 @@ class TransferTest(unittest.TestCase):
                 labels.append(f"{game},0,wide,pass,240 120 280 200")
             (root / "sources.json").write_text(json.dumps(manifest))
             (root / "labels.csv").write_text("\n".join(labels))
+            games, rows = t.read_labels(root / "labels.csv", root / "sources.json")
+            cache = root / "frames"
+            live = list(t.real_frames(root, games, rows, extract=cache))
+            cached = list(t.real_frames(cache, games, rows))
+            for a, b in zip(live, cached, strict=True):
+                self.assertEqual((a.game, a.index, a.speeds), (b.game, b.index, b.speeds))
+                np.testing.assert_array_equal(a.gray, b.gray)
+                self.assertEqual(cv2.imread(str(cache / a.game / "000000.png")).shape, (360, 640, 3))
+            with self.assertRaises(FileExistsError):
+                list(t.real_frames(root, games, rows, extract=cache))
+            with self.assertRaisesRegex(ValueError, "source manifest"):
+                list(t.real_frames(cache, dict(games, angle1=dict(games["angle1"], fps=24)), rows))
+            (cache / "angle1/000000.png").write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError, "Unexpected cached image"):
+                list(t.real_frames(cache, games, rows))
             for split in ("train", "val", "test"):
                 clip = root / "clips" / split / "clip"
                 (clip / "labels").mkdir(parents=True)

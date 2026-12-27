@@ -96,8 +96,49 @@ def apparent_speeds(image, following, boxes, fps):
     return speeds
 
 
-def real_frames(folder, games, rows):
-    """Read zero-based decoded frames sequentially. Never approximate indices using container FPS."""
+def _frame_spec(rows, games):
+    """Bind a local cache to the recordings, frame indices, annotation order and FPS."""
+    entries = [
+        [game, games[game]["sha256"], games[game]["fps"], i, camera, motion, boxes.tolist()]
+        for game in games for i, (camera, motion, boxes) in sorted(rows[game].items())
+    ]
+    return hashlib.sha256(json.dumps(entries, allow_nan=False).encode()).hexdigest()
+
+
+def _cached_frames(folder, games, rows):
+    meta = json.loads((folder / "frames.json").read_text())
+    if meta["spec"] != _frame_spec(rows, games):
+        raise ValueError("Frame cache does not match the source manifest and annotations")
+    seen = set()
+    for game in games:
+        for index, (camera, motion, boxes) in sorted(rows[game].items()):
+            key = f"{game}/{index:06d}"
+            entry = meta["frames"][key]
+            for suffix in (".png", ".gray.png"):
+                if digest(folder / (key + suffix)) != entry[suffix]:
+                    raise ValueError(f"Unexpected cached image for {key}{suffix}")
+            gray = cv2.imread(str(folder / (key + ".gray.png")), cv2.IMREAD_UNCHANGED)
+            if gray is None or gray.shape != SIZE[::-1] or gray.dtype != np.uint8:
+                raise ValueError(f"Invalid grayscale frame at {key}")
+            image_hash = hashlib.sha256(gray).digest()
+            if image_hash in seen:
+                raise ValueError(f"Repeated real image at {key}")
+            seen.add(image_hash)
+            if len(entry["speeds"]) != len(boxes):
+                raise ValueError(f"Missing cached speeds at {key}")
+            yield Frame(game, index, camera, motion, gray, boxes, entry["speeds"])
+
+
+def real_frames(folder, games, rows, *, extract=None):
+    """Decode verified videos in order, or read a trusted local extraction with per-image hashes."""
+    if (folder / "frames.json").is_file() and extract is None:
+        if any((folder / f"{game}.mp4").exists() for game in games):
+            raise ValueError("Use separate directories for cached frames and original videos")
+        yield from _cached_frames(folder, games, rows)
+        return
+    if extract is not None:
+        extract.mkdir(mode=0o700, parents=True, exist_ok=False)
+        entries = {}
     seen = set()
     for game, spec in games.items():
         path = folder / f"{game}.mp4"
@@ -120,9 +161,23 @@ def real_frames(folder, games, rows):
                     raise ValueError(f"Repeated real image at {game}/{index}")
                 seen.add(key)
                 camera, motion, boxes = rows[game][index]
-                yield Frame(game, index, camera, motion, gray, boxes, apparent_speeds(gray, following, boxes, spec["fps"]))
+                speeds = apparent_speeds(gray, following, boxes, spec["fps"])
+                if extract is not None:
+                    key = f"{game}/{index:06d}"
+                    (extract / game).mkdir(exist_ok=True)
+                    entry = entries[key] = {"speeds": speeds}
+                    color = cv2.resize(current, SIZE, interpolation=cv2.INTER_AREA)
+                    for suffix, pixels in ((".png", color), (".gray.png", gray)):
+                        path = extract / (key + suffix)
+                        if not cv2.imwrite(str(path), pixels):
+                            raise OSError(f"Failed to write {path}")
+                        entry[suffix] = digest(path)
+                yield Frame(game, index, camera, motion, gray, boxes, speeds)
         finally:
             cap.release()
+    if extract is not None:
+        meta = {"spec": _frame_spec(rows, games), "frames": entries}
+        (extract / "frames.json").write_text(json.dumps(meta, sort_keys=True, allow_nan=False) + "\n")
 
 
 def render_cost(clip):
@@ -140,8 +195,8 @@ def render_cost(clip):
     return None, None
 
 
-def synthetic_frames(root, ledger):
-    """Use complete rendered clips. For a split dataset, consume its training partition only."""
+def synthetic_frames(root, ledger, *, color=False):
+    """Yield grayscale or BGR training images from complete renders, excluding held-out splits."""
     if (root / "clips").is_dir():
         root = root / "clips"
     if any((root / part).is_dir() for part in ("train", "val", "test")):
@@ -169,14 +224,14 @@ def synthetic_frames(root, ledger):
                 ]
                 data = (clip / row["image"]).read_bytes()
                 images.update(data)
-                gray = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
-                if gray is None or gray.shape != (scene["height"], scene["width"]):
+                image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR if color else cv2.IMREAD_GRAYSCALE)
+                if image is None or image.shape[:2] != (scene["height"], scene["width"]):
                     raise ValueError(f"Invalid RGB frame in {clip} at {row['frame']}")
-                scaled = np.asarray(boxes, float).reshape(-1, 4) * np.tile(np.array(SIZE) / gray.shape[::-1], 2)
+                scaled = np.asarray(boxes, float).reshape(-1, 4) * np.tile(np.array(SIZE) / image.shape[:2][::-1], 2)
                 if not np.any(trainable(scaled)):
                     continue
                 usable += 1
-                yield cv2.resize(gray, SIZE, interpolation=cv2.INTER_AREA), scaled
+                yield cv2.resize(image, SIZE, interpolation=cv2.INTER_AREA), scaled
         if count != scene["n_frames"]:
             raise ValueError(f"Frame count mismatch for {clip}")
         ledger.append(
@@ -410,6 +465,8 @@ def run(args):
         "folds": {},
         "results": {},
     }
+    if args.real is not None and (args.real / "frames.json").is_file():
+        report["frame_cache_sha256"] = digest(args.real / "frames.json")
     args.out.mkdir(parents=True, exist_ok=True)
     pooled = {name: [] for name in ("synthetic", "real", "mixed")}
     budget = getattr(args, "budget_positives", None)
@@ -467,4 +524,12 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--budget-positives", type=int,
                         help="Equalize fits with this even number of positive windows, 4x backgrounds and fixed full-batch steps")
-    run(parser.parse_args())
+    parser.add_argument("--extract-frames", type=Path,
+                        help="Save only annotated frames from verified videos to a fresh private folder, then exit")
+    args = parser.parse_args()
+    if args.extract_frames is None:
+        run(args)
+    else:
+        games, rows = read_labels(args.labels, args.sources)
+        for _ in real_frames(args.real, games, rows, extract=args.extract_frames):
+            pass
