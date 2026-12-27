@@ -690,6 +690,16 @@ def _scene_available(clip_dir, cfg, marker):
     return marker.get("keep_blend", True) and (clip_root_dir(clip_dir) / "scene.blend").is_file()
 
 
+def _can_save_blend(views, cfg):
+    """Blender takes its save flag from the first prepared view, irrespective of marker type."""
+    if not cfg or not _keep_blend(cfg):
+        return True
+    try:
+        return json.loads(Path(views[0], "scene.json").read_text()).get("save_blend") is True
+    except (OSError, ValueError, AttributeError, IndexError):
+        return False
+
+
 def config_fingerprint(cfg: ClipConfig) -> str:
     """Stable hash of every ClipConfig field that affects a clip's rendered content or labels."""
     import hashlib
@@ -757,8 +767,6 @@ def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dic
     payload = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps, render=cfg.render,
                    video_only=cfg.video_only, id_pass=cfg.id_pass, formats=list(cfg.formats),
                    fingerprint=config_fingerprint(cfg), finished_at=round(time.time(), 3))
-    if marker_name == PREPARED_MARKER:
-        payload["save_blend"] = cfg.save_blend
     shared = {}
     if marker_name in (DONE_MARKER, RENDERED_MARKER):
         root = clip_root_dir(clip_dir)
@@ -839,7 +847,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None, *, e
         views = view_dirs(clip_dir)
     except (ValueError, KeyError, TypeError, OSError):
         return False
-    if not views:
+    if not views or not _can_save_blend(views, cfg):
         return False
     if phase == "prepare":
         meta = _read_marker(clip_dir, PREPARED_MARKER)
@@ -891,9 +899,6 @@ def _complete_passes(views, video_only, id_pass):
 def _prepared_matches(clip_dir, marker, cfg, phase, *, env=None):
     if not marker or not _marker_matches_cfg(marker, cfg):
         return False
-    if cfg and _keep_blend(cfg) and phase in ("prepare", "render") and marker.get("save_blend") is False:
-        # The renderer reads this flag from scene.json, not from the next command.
-        return False
     offline = phase == "finish"
     if offline and cfg.render and not Path(clip_dir, RENDERED_MARKER).exists():
         # Direct Blender runs add evaluated poses outside the orchestrator.
@@ -912,6 +917,8 @@ def _require_prepared(clip_dir: str, phase: str, cfg: ClipConfig) -> list[str]:
     views = view_dirs(clip_dir)
     if not views or not all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views):
         raise FileNotFoundError(f"phase={phase!r} requires a prepared clip at {clip_dir} (run --phase prepare first)")
+    if phase in ("cpu-build", "render") and not _can_save_blend(views, cfg):
+        raise ValueError(f"phase={phase!r} requires matching inputs and settings. Run --phase prepare with --save-blend.")
     for name in (PREPARED_MARKER, CPU_READY_MARKER, RENDERED_MARKER, DONE_MARKER):
         if Path(clip_dir, name).exists():
             marker = _read_marker(clip_dir, name)

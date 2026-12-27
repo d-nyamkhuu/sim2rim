@@ -187,7 +187,8 @@ class JobTests(unittest.TestCase):
         cfg = replace(self.cfg, render=True, video_only=True, save_blend=True)
 
         def rgb(cfg, folder, stage, views, **kwargs):
-            (clip_root_dir(folder) / "scene.blend").write_bytes(b"scene")
+            if cfg.save_blend:
+                (clip_root_dir(folder) / "scene.blend").write_bytes(b"scene")
             for view in views:
                 frames = Path(view, "frames")
                 frames.mkdir()
@@ -202,11 +203,12 @@ class JobTests(unittest.TestCase):
             unsaved = replace(cfg, save_blend=False)
             for phase in ("prepare", "render"):
                 self.run_phase(phase, unsaved)
-            scene.unlink()
+            self.assertFalse(scene.exists())
             self.assertTrue(is_phase_done(self.root, "render", unsaved))
             self.assertFalse(is_phase_done(self.root, "prepare", cfg))
-            with self.assertRaisesRegex(ValueError, "matching inputs"):
-                self.run_phase("render", cfg)
+            for phase in ("cpu-build", "render"):
+                with self.assertRaisesRegex(ValueError, "matching inputs"):
+                    self.run_phase(phase, cfg)
             self.assertFalse(is_phase_done(self.root, "render", cfg))
             with self.assertRaisesRegex(ValueError, "render passes"):
                 self.run_phase("finish", cfg)
@@ -215,6 +217,9 @@ class JobTests(unittest.TestCase):
                 (self.root / name).unlink()
             with self.assertRaisesRegex(ValueError, "render passes"):
                 self.run_phase("finish", cfg)
+            self.run_phase("all", unsaved)
+            with self.assertRaisesRegex(ValueError, "matching inputs"):
+                self.run_phase("render", cfg)
             for phase in ("prepare", "render", "finish"):
                 self.run_phase(phase, cfg)
             self.assertTrue(is_clip_done(self.root, cfg))
