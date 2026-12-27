@@ -475,9 +475,9 @@ def _actions(frames, events):
                     if frames[j]["ball_holder"] != p:
                         break
                     frames[j]["action"][p] = action
-        elif name == "action" and kind == "jump_ball_toss":
-            f["action"][p] = "jump_ball"
-        elif name == "pass":
+        elif name == "pass" or (name == "action" and kind == "jump_ball_toss"):
+            # The toss has no receiver. Retain the official's windup through
+            # release without adding a passing target or a tactical pass.
             action = (
                 "inbound_pass"
                 if e["attrs"].get("inbound")
@@ -489,6 +489,7 @@ def _actions(frames, events):
                     "lob": "pass_overhead",
                     "handoff": "pass_handoff",
                     "outlet": "pass_chest",
+                    "jump_ball_toss": "jump_ball",
                 }.get(e["attrs"].get("technique", kind), "pass_chest" if kind == "outlet" else None)
             )
             if action:

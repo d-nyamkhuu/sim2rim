@@ -26,7 +26,11 @@ class DeadBallTransfers(unittest.TestCase):
                 self.assertIn(kind, actions)
                 self.assertTrue(all(f["pass_target"] is None for f in result["frames"]))
                 if kind == "jump_ball_toss":
-                    toss = result["frames"][result["selection"]["frame"]]
+                    release = result["selection"]["frame"]
+                    windup = result["frames"][release - 1]
+                    self.assertEqual(windup["ball_holder"], 10)
+                    self.assertEqual(windup["action"][10], "jump_ball")
+                    toss = result["frames"][release]
                     self.assertEqual(toss["action"][10], "jump_ball")
                     self.assertEqual(toss["ball_state"], "flight")
                 else:
