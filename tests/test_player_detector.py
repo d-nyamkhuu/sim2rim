@@ -97,6 +97,8 @@ class PlayerDetectorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             args = SimpleNamespace(head=path/"head.npy", device="cpu", weights=None, image=None, video="clip", out=path/"out.jsonl", min_score=None)
+            args.video = path / "clip.mp4"
+            args.video.touch()
             np.save(args.head, np.zeros(1798, np.float32))
             regions = example()
             regions.features = np.zeros((2, 1798), np.float32)
@@ -113,12 +115,36 @@ class PlayerDetectorTest(unittest.TestCase):
                 row = json.loads(args.out.read_text())
                 self.assertEqual(row["detections"], [[1.0, [40, 0, 80, 120]], [-1.0, [0, 0, 40, 120]]])
 
+                meta = json.loads((path / "out.jsonl.meta.json").read_text())
+                self.assertEqual(meta["count_status"], "mismatch")
+                self.assertEqual((meta["expected_frames"], meta["decoded_frames"]), (2, 1))
+                self.assertEqual(meta["head_sha256"], d.t.digest(args.head))
+                self.assertEqual((row["width"], row["height"], row["coordinates"]), (1280, 720, "decoded_xyxy_pixels"))
+
+                args.out = path / "odd.jsonl"
+                stream.get.return_value = 0
+                stream.read.side_effect = [(True, np.zeros((360, 320, 3), np.uint8)), (False, None)]
+                with self.assertWarnsRegex(UserWarning, "Non-16:9"):
+                    d.predict(args)
+                meta = json.loads((path / "odd.jsonl.meta.json").read_text())
+                self.assertEqual(meta["count_status"], "unknown")
+
+                args.out = path / "retry.jsonl"
+                stream.read.side_effect = [(False, None)]
+                with self.assertRaisesRegex(ValueError, "No decodable"):
+                    d.predict(args)
+                self.assertFalse(args.out.exists())
+
                 args.image = path / "test.png"
                 args.out = path / "image.jsonl"
                 args.min_score = 0
                 d.cv2.imwrite(str(args.image), np.zeros((360, 640, 3), np.uint8))
                 d.predict(args)
                 self.assertEqual(json.loads(args.out.read_text())["detections"], [[1.0, [20, 0, 40, 60]]])
+                meta = json.loads((path / "image.jsonl.meta.json").read_text())
+                self.assertEqual(meta["count_status"], "matched")
+                self.assertEqual(meta["source_sha256"], d.t.digest(args.image))
+                self.assertEqual(meta["min_score"], 0)
 
     def test_unique_labels_respect_partial_players_and_proposal_order(self):
         # Two halves touching the image boundary each meet the exact 0.50 IoU cutoff.

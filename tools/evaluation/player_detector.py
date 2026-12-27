@@ -6,6 +6,7 @@ import argparse
 import json
 import time
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -293,21 +294,56 @@ def predict(args):
     if weights.shape != (1798,) or not np.isfinite(weights).all():
         raise ValueError("Expected 1798 finite player head coefficients")
 
+    sidecar = args.out.with_name(args.out.name + ".meta.json")
+    if sidecar.exists():
+        raise FileExistsError(sidecar)
+    if args.min_score is not None and not np.isfinite(args.min_score):
+        raise ValueError("Expected finite --min-score")
+    meta = dict(
+        coordinates="decoded_xyxy_pixels", source_sha256=t.digest(args.image or args.video), head_sha256=t.digest(args.head),
+        weights_sha256=WEIGHTS, cap=CAP, min_score=args.min_score, evaluation_size=t.SIZE,
+    )
+
+    def record_count(decoded, expected):
+        if not np.isfinite(expected) or expected <= 0:
+            expected = None
+        status = "unknown" if expected is None else "matched" if decoded == expected else "mismatch"
+        meta.update(decoded_frames=decoded, expected_frames=expected, count_status=status)
+        with sidecar.open("x") as file:
+            print(json.dumps(meta, indent=2, allow_nan=False), file=file)
+        if status == "mismatch":
+            warnings.warn(f"Decoded {decoded} frames, video metadata reports {expected:g}. Check for truncation.", stacklevel=2)
+
+    @contextmanager
+    def output():
+        stream = args.out.open("x")
+        try:
+            with stream:
+                yield stream
+        except BaseException:
+            args.out.unlink(missing_ok=True)
+            raise
+
     def emit(out, index, image):
+        height, width = image.shape[:2]
+        if not index and width * t.SIZE[1] != height * t.SIZE[0]:
+            warnings.warn("Non-16:9 input is stretched for inference. Output uses decoded dimensions.", stacklevel=2)
         regions = extract(cv2.resize(image, t.SIZE, interpolation=cv2.INTER_AREA))
         scale = np.tile(np.asarray(image.shape[1::-1]) / t.SIZE, 2)
         detections = [
             (s, (b * scale).tolist()) for s, b in regions.ranked(weights)[:CAP]
             if args.min_score is None or s >= args.min_score
         ]
-        print(json.dumps(dict(frame=index, detections=detections), allow_nan=False), file=out)
+        row = dict(frame=index, width=width, height=height, coordinates=meta["coordinates"], detections=detections)
+        print(json.dumps(row, allow_nan=False), file=out)
 
     if args.image is not None:
         frame = cv2.imread(str(args.image))
         if frame is None:
             raise ValueError("Cannot decode image")
-        with args.out.open("x") as out:
+        with output() as out:
             emit(out, 0, frame)
+        record_count(1, 1)
         return
 
     video = cv2.VideoCapture(str(args.video))
@@ -315,7 +351,7 @@ def predict(args):
         if not video.isOpened():
             raise ValueError("Cannot open video")
         expected = video.get(cv2.CAP_PROP_FRAME_COUNT)
-        with args.out.open("x") as out:
+        with output() as out:
             index = 0
             while True:
                 ok, image = video.read()
@@ -325,8 +361,7 @@ def predict(args):
                 index += 1
             if not index:
                 raise ValueError("No decodable frames")
-            if expected > 0 and index != expected:
-                warnings.warn(f"Decoded {index} frames, video metadata reports {expected:g}. Check for truncation.", stacklevel=2)
+        record_count(index, expected)
     finally:
         video.release()
 
@@ -351,7 +386,7 @@ if __name__ == "__main__":
     media.add_argument("--video", type=Path)
     media.add_argument("--image", type=Path)
     infer.add_argument("--head", type=Path, required=True)
-    infer.add_argument("--min-score", type=float, help="Optional minimum player logit. Use 0 for the study operating point.")
+    infer.add_argument("--min-score", type=float, help="Use 0 for the study operating point. Omit to keep the ranked top 100 for AP.")
     infer.set_defaults(command=predict)
     args = parser.parse_args()
     args.command(args)
