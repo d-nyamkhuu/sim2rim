@@ -21,6 +21,12 @@ OPENBLAS_NUM_THREADS=1 python tools/evaluation/transfer.py \
 
 Use a fresh output directory. The evaluator checks file hashes, duplicate recordings and exact repeated grayscale images at the evaluation resolution. Those checks cannot recognize all re-encodes, edited footage or mislabeled game IDs. Manually verify the grouping.
 
+### Equal training budgets
+
+Add `--budget-positives 256` to match the number of training windows and optimization steps across the three conditions. Pick an even count before evaluation. Each fold needs at least that many player windows and four times as many background windows from each training domain. The evaluator samples without replacement from each domain's augmented pool. The mixed detector takes half of each single-domain sample, keeping the same class balance. All fits start at zero and use 300 full-batch accelerated gradient updates on the same squared-hinge objective. The default run uses all available windows and L-BFGS to convergence for historical comparisons.
+
+The report distinguishes the available window counts from `budget_per_fit`. This budget controls optimizer work. It does not equalize rendering cost, feature extraction time, unique player identities or the number of independent games. Compare paired AP50 differences by held-out game and report their range for a small pilot.
+
 ### Reading the results
 
 Review `report.json` for the recording groups, training membership, held frame indices, input hashes and metrics. Each condition writes per-fold weights and a prediction per evaluated frame in `detections.jsonl`. `results.<condition>.group` aggregates all recordings of the same game. Inspect individual games as well as pooled AP50 because margins may differ by fold. The evaluator also reports precision and recall, false positives, missed players, camera and motion breakdowns, and recall by visible height at 720p and apparent speed. The latter uses optical flow and includes camera movement. Missing GPU timing logs produce an unknown cost.

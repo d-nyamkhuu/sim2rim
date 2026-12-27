@@ -70,6 +70,15 @@ class TransferTest(unittest.TestCase):
         self.assertLessEqual(len(detections), 100)
         self.assertEqual(t.apparent_speeds(image, image, boxes, 30), [0.0])
 
+    def test_budget_rejects_short_pools_and_odd_sizes(self):
+        pool = (np.arange(8), np.arange(24))
+        for size in (0, 1, 8):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "budget-positives"):
+                t.sample_windows(pool, size, 17)
+        pos, neg = t.sample_windows(pool, 4, 17)
+        self.assertEqual((len(set(pos)), len(set(neg))), (4, 16))
+        np.testing.assert_array_equal(pos, t.sample_windows(pool, 4, 17)[0])
+
     def test_timing_requires_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
             clip = Path(folder)
@@ -187,6 +196,24 @@ class TransferTest(unittest.TestCase):
             self.assertEqual(report["results"]["mixed"]["group"]["first"]["frames"], 2)
             detections = (args.out / "detections.jsonl").read_text().splitlines()
             self.assertEqual(len(detections), 9)
+
+            args.budget_positives = 2
+            args.out = root / "budget"
+            # Supply two distinct training windows for the one synthetic player.
+            row["objects"].append(dict(category="player", in_view=True, bbox=[200, 50, 240, 140]))
+            (clip / "labels/master.jsonl").write_text(json.dumps(row))
+            with patch.object(t, "fit", wraps=t.fit) as fit, contextlib.redirect_stdout(io.StringIO()):
+                t.run(args)
+            self.assertEqual(fit.call_count, 6)
+            for index, call in enumerate(fit.call_args_list):
+                domains = call.args[0]
+                self.assertEqual(call.kwargs["steps"], t.BUDGET_STEPS)
+                sizes = [(len(pos), len(neg)) for pos, neg in domains]
+                self.assertEqual(sizes, [(1, 4), (1, 4)] if index % 3 == 2 else [(2, 8)])
+            report = json.loads((args.out / "report.json").read_text())
+            self.assertEqual(report["budget_per_fit"]["full_batch_steps"], t.BUDGET_STEPS)
+            self.assertEqual(report["folds"]["first"]["real_train"], ["unrelated"])
+            self.assertTrue(np.isfinite(np.load(args.out / "first-mixed.npy")).all())
 
     def test_nested_and_direct_held_out_synthetic_paths_are_excluded(self):
         with tempfile.TemporaryDirectory() as folder:

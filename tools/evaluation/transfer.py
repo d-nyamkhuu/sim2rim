@@ -19,6 +19,7 @@ SIZE = (640, 360)
 WINDOW = (32, 64)
 HEIGHTS = (40, 50, 64, 80, 100, 126, 158, 200)
 SIZE_BINS = ("<80", "80-149", "150-249", ">=250")
+BUDGET_STEPS = 300
 SPEED_BINS = ("<1", "1-2", ">=2", "unknown")
 
 
@@ -260,7 +261,19 @@ def features(frames, repeats, seed):
     return np.stack(positives), np.stack(negatives)
 
 
-def fit(domains):
+def sample_windows(pool, positives, seed):
+    """Draw distinct candidates without replacement. Mixed fits take half of each draw."""
+    if positives <= 0 or positives % 2:
+        raise ValueError("--budget-positives must be a positive even number")
+    pos, neg = pool
+    if len(pos) < positives or len(neg) < 4 * positives:
+        raise ValueError(f"Need {positives} player and {4 * positives} background windows, "
+                         f"found {len(pos)} and {len(neg)}. Reduce --budget-positives.")
+    rng = np.random.default_rng(seed)
+    return pos[rng.permutation(len(pos))[:positives]], neg[rng.permutation(len(neg))[:4 * positives]]
+
+
+def fit(domains, *, steps=None):
     """Linear squared-hinge SVM, averaging equally by domain then per candidate."""
     samples, signs, weights = [], [], []
     for pos, neg in domains:
@@ -276,6 +289,18 @@ def fit(domains):
         grad = np.append(np.einsum("ij,i->j", x, delta), delta.sum())
         grad[:-1] += 0.002 * theta[:-1]
         return np.sum(w * error**2) + 0.001 * np.sum(theta[:-1] ** 2), grad
+
+    if steps is not None:
+        # Accelerated gradient descent with one full gradient per update. Each HOG window
+        # contains 21 blocks of norm <= 1. Including the intercept, the squared hinge
+        # gradient has Lipschitz constant <= 2*(21+1) + .002, so 1/45 is a safe step.
+        theta = point = np.zeros(x.shape[1] + 1)
+        for step in range(steps):
+            _, gradient = loss(point)
+            updated = point - gradient / 45
+            point = updated + step / (step + 3) * (updated - theta)
+            theta = updated
+        return theta.astype(np.float32)
 
     result = minimize(loss, np.zeros(x.shape[1] + 1), method="L-BFGS-B", jac=True)
     if not result.success:
@@ -387,7 +412,16 @@ def run(args):
     }
     args.out.mkdir(parents=True, exist_ok=True)
     pooled = {name: [] for name in ("synthetic", "real", "mixed")}
-    synthetic_model = fit([synthetic])
+    budget = getattr(args, "budget_positives", None)
+    if budget is None:
+        synthetic_model = fit([synthetic])
+    else:
+        report["budget_per_fit"] = {
+            "positive": budget, "negative": 4 * budget,
+            "optimizer": "accelerated gradient descent", "full_batch_steps": BUDGET_STEPS,
+            "mixed_fraction_real": 0.5, "sampling": "without replacement",
+        }
+        synthetic = sample_windows(synthetic, budget, [args.seed, 0])
     with (args.out / "detections.jsonl").open("w") as out:
         for held, test in groups.items():
             train = [g for g in games if g not in test]
@@ -398,8 +432,15 @@ def run(args):
                 "test_frames": sorted(rows[test[0]]) if len(test) == 1 else {g: sorted(rows[g]) for g in test},
                 "real_training_windows": {"positive": len(train_real[0]), "negative": len(train_real[1])},
             }
+            if budget is not None:
+                train_real = sample_windows(train_real, budget, [args.seed, 1])
             for name, domains in (("synthetic", [synthetic]), ("real", [train_real]), ("mixed", [train_real, synthetic])):
-                model = synthetic_model if name == "synthetic" else fit(domains)
+                if budget is None:
+                    model = synthetic_model if name == "synthetic" else fit(domains)
+                else:
+                    if name == "mixed":
+                        domains = [(p[:budget // 2], n[:2 * budget]) for p, n in domains]
+                    model = fit(domains, steps=BUDGET_STEPS)
                 np.save(args.out / f"{held}-{name}.npy", model)
                 for frame in frames:
                     if frame.game not in test:
@@ -424,4 +465,6 @@ if __name__ == "__main__":
     parser.add_argument("--synthetic", type=Path, default=Path("out/samples"))
     parser.add_argument("--out", type=Path, default=Path("out/transfer"))
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--budget-positives", type=int,
+                        help="Equalize fits with this even number of positive windows, 4x backgrounds and fixed full-batch steps")
     run(parser.parse_args())
