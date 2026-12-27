@@ -131,3 +131,63 @@ For another render host, supply the same shared assets under `SIM2RIM_ASSETS_DIR
 The render stage writes RGB, instance IDs, ray-cast visibility and evaluated world poses.
 Finish performs broadcast post-processing, exports and video encoding. `--cache-dir` shares
 seeded simulation recordings across frame rates and cameras.
+
+## Production code map
+
+The [public Python API](../sim2rim/__init__.py) loads modules on demand so Blender
+can read world and camera data without importing the host's image tools.
+
+### From ticks to frames
+
+In [`sim2rim/bridge.py`](../sim2rim/bridge.py), `simulate` selects a 120 Hz recording
+and `sample` adapts an existing recording without modifying it. Optional
+[pose passes](../sim2rim/sim/motion.py) run at 120 Hz before conversion to video FPS.
+Four modules in `sim2rim/sim/` handle the conversion.
+
+- `replay_events.py` translates and links events in tick order. An event after the
+  last sample can remain in the log with `observed=False`. It cannot satisfy a
+  required event.
+- `replay_frames.py` advances the clock, score, possession, guarding assignments
+  and footwork through intervening ticks. Jumping straight to output frames can
+  miss a switch or a planted foot.
+- `replay_kinematics.py` measures velocity, gait and dribble phase.
+  `replay_actions.py` refines action labels using events and tactical context.
+  Preserve [sample timing](FIXED_REPLAY.md#sample-a-recorded-timeline-in-python)
+  at cuts and fractional frame rates.
+
+### From a play to a clip
+
+[`sim2rim/pipeline.py`](../sim2rim/pipeline.py) coordinates `generate_clip` and the
+worker phases. `pipeline_config.py` defines `ClipConfig` and its content fingerprint.
+`pipeline_scene.py` builds the court and venue. `pipeline_people.py` selects bodies
+and clothing. Preserve the seeded draw order and separate camera streams so
+reordering views leaves the scene and individual camera settings unchanged.
+
+`prepare_clip` writes one [world timeline](../sim2rim/world.py) with all camera tracks.
+`pipeline_blender.py` manages Blender processes. A complete Blender
+[label pass](../sim2rim/render/passes.py) adds evaluated landmarks and bone
+transforms to the world. Keep the original `joints` for subsequent builds and
+preserve actor order across views.
+
+### From joints to animation
+
+[`sim2rim/render/rig_pose.py`](../sim2rim/render/rig_pose.py) orders the pose
+passes and writes animation. Each actor has a bone solution and finger curves
+that later passes update in place. Keep the numerical helpers importable without
+`bpy` so [pose audits](FIXED_REPLAY.md#pose-audits) can reuse them.
+
+- `rig_retarget` fits the skeleton and adjusts the feet. `rig_hands` aims the
+  palms using possession and event cues.
+- `rig_kinematics` limits joint angles and `rig_motion` smooths turns between cuts.
+- `rig_fingers` computes finger curves and skin deformation. `rig_grip` fits
+  the hand to the ball. `rig_reach`, `rig_contact` and `rig_clearance` adjust
+  both arms and resolve collisions.
+
+### Cache checks
+
+`pipeline_markers.py` checks whether a phase can resume. [`clip_cache.py`](../sim2rim/clip_cache.py)
+hashes stage inputs and output files. When moving code, check the recording sources
+in `bridge._record` and the file patterns in `clip_cache.clip_keys`. A source change
+can invalidate cached work even with identical clip settings. Run the affected
+[CPU tests](../.github/workflows/ci.yml) and use the [visual checks](VISUAL_QA.md)
+for pose or rendering changes.

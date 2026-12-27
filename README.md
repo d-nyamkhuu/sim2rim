@@ -97,6 +97,8 @@ print(clip.verify(redraw=False).ok)
 
 The first call returns sampled frames, people, events and timing metadata. The second writes a clip with six frames, 13 people and 29 joints per person. For a rig, iterate `clip.views` and load the shared recording with `clip.load_world()`. The [public API](sim2rim/__init__.py) also includes `generate_dataset`, `BulkSpec`, `plan_bulk`, `run_bulk` and shard exporters.
 
+See the [production code map](docs/PRODUCTION.md#production-code-map) for how a recording becomes sampled frames, rig animation and labels.
+
 ### Native recordings
 
 For direct access to the smaller NumPy simulation interface, use `rim.game` and `rim inspect`. These commands use the native replay schema. The [native label exporter](docs/native-labels.md) and [native Blender renderer](docs/render.md) have their own file layouts and presets. Use the production commands above for the training examples.
