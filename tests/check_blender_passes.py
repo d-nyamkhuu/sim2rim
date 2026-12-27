@@ -152,6 +152,11 @@ software = Mock()
 software.platform.device_type_get.return_value = "SOFTWARE"
 software.platform.renderer_get.return_value = "llvmpipe"
 with patch.dict(sys.modules, gpu=software), patch.dict(os.environ):
+    os.environ["SIM2RIM_DEVICE"] = "gpu"
+    setup_ctx.stage = "labels"
+    bm.setup_render(setup_ctx)
+    software.init.assert_not_called()
+    setup_ctx.stage = "rgb"
     for mode in ("gpu", "GPU", " gpu "):
         os.environ["SIM2RIM_DEVICE"] = mode
         try:
@@ -162,6 +167,9 @@ with patch.dict(sys.modules, gpu=software), patch.dict(os.environ):
             raise AssertionError(f"EEVEE used software for {mode!r}")
     os.environ["SIM2RIM_DEVICE"] = "auto"
     bm.setup_render(setup_ctx)
+    os.environ["SIM2RIM_DEVICE"] = "gpu"
+    software.platform.device_type_get.return_value = "NVIDIA"
+    bm.setup_render(setup_ctx)
     os.environ["SIM2RIM_DEVICE"] = "gup"
     for engine in ("eevee", "cycles"):
         setup_ctx.cfg["render"]["engine"] = engine
@@ -171,6 +179,24 @@ with patch.dict(sys.modules, gpu=software), patch.dict(os.environ):
             assert "SIM2RIM_DEVICE" in str(exc), exc
         else:
             raise AssertionError(f"{engine} accepted an unknown device")
+
+# Exercise CPU fallback independently of the actual devices on the worker.
+prefs = Mock(devices=[])
+addons = {"cycles": SimpleNamespace(preferences=prefs)}
+scene = SimpleNamespace(cycles=SimpleNamespace(device="GPU"))
+with patch.object(bm, "bpy", Mock(context=Mock(preferences=Mock(addons=addons)))), patch.dict(os.environ):
+    for mode in ("auto", "", "   "):
+        os.environ["SIM2RIM_DEVICE"] = mode
+        prefs.get_devices.reset_mock()
+        bm.setup_device(setup_ctx, scene)
+        assert prefs.get_devices.called and scene.cycles.device == "CPU"
+    os.environ["SIM2RIM_DEVICE"] = " GPU "
+    try:
+        bm.setup_device(setup_ctx, scene)
+    except RuntimeError as exc:
+        assert "no GPU device" in str(exc), exc
+    else:
+        raise AssertionError("Cycles silently selected CPU for an explicit GPU request")
 
 ctx.close()
 print("Verified blend assets, render settings, exposure reuse, occlusion identities and trajectory reads.")

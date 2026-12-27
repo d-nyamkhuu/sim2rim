@@ -64,7 +64,8 @@ def _apply_view_scene_settings(ctx: RenderContext) -> None:
 def _requested_device() -> str:
     """Apply the same hardware requirement to Cycles and EEVEE."""
     raw = os.environ.get("SIM2RIM_DEVICE", "cpu")
-    device = raw.strip().lower()
+    # An explicitly empty setting historically enabled automatic selection.
+    device = raw.strip().lower() or "auto"
     if device not in ("cpu", "gpu", "auto"):
         raise ValueError(f"Invalid SIM2RIM_DEVICE={raw!r}. Expected cpu, gpu or auto.")
     return device
