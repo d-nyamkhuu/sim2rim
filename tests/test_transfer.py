@@ -79,6 +79,42 @@ class TransferTest(unittest.TestCase):
         self.assertEqual((len(set(pos)), len(set(neg))), (4, 16))
         np.testing.assert_array_equal(pos, t.sample_windows(pool, 4, 17)[0])
 
+    def test_pyramid_training_matches_dense_inference(self):
+        image = np.random.default_rng(1).integers(0, 256, (360, 640), dtype=np.uint8)
+        # Height 64 is the unscaled layer. Seed 17 keeps this frame unflipped.
+        boxes = np.array([[40, 80, 72, 144]])
+        positive, negative = t.pyramid_features([(image, boxes)], 1, 17)
+        expected = t.hog(image)[20:33:2, 10:15:2].ravel()
+        np.testing.assert_array_equal(positive[0], expected)
+        self.assertEqual(negative.shape, (4 * t.NEGATIVE_POOL_FACTOR, 756))
+        model = np.r_[expected, 0].astype(np.float32)
+        stats = {}
+        ranked = t.detect(image, model, diagnostics=stats)
+        self.assertEqual(ranked, stats["post_nms"][:100])
+        self.assertEqual(ranked[0][1], boxes[0].tolist())
+        self.assertAlmostEqual(ranked[0][0], expected @ expected, places=4)
+        self.assertEqual(stats["nms_input"], 1500)
+        self.assertEqual(stats["above_prefilter"], stats["scanned"])
+        self.assertGreater(len(stats["post_nms"]), len(ranked))
+        for height, _, shape in t.pyramid(image):
+            y, x = np.indices(shape).reshape(2, -1)
+            xy = (np.column_stack([x, y]) * 4 / (64 / height)).astype(int)
+            np.testing.assert_array_equal(t.scan_boxes(height, shape)[:, :2], xy)
+
+    def test_mining_preserves_domains_budget_and_warm_start(self):
+        domains = [(np.array([[offset]]), (offset + np.arange(32))[:, None]) for offset in (0, 100)]
+        model = np.array([1., 0.])
+        with patch.object(t, "fit", return_value=model) as fit:
+            t.fit_mined(domains)
+        first, second = fit.call_args_list
+        self.assertEqual(first.kwargs["steps"] + second.kwargs["steps"], t.BUDGET_STEPS)
+        self.assertIs(second.kwargs["initial"], model)
+        for i, (positive, pool) in enumerate(domains):
+            self.assertIs(first.args[0][i][0], positive)
+            self.assertIs(second.args[0][i][0], positive)
+            np.testing.assert_array_equal(first.args[0][i][1], pool[:4])
+            np.testing.assert_array_equal(second.args[0][i][1], pool[[3, 2, 31, 30]])
+
     def test_timing_requires_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
             clip = Path(folder)
@@ -154,6 +190,35 @@ class TransferTest(unittest.TestCase):
             for result in report["results"].values():
                 self.assertEqual(result["all"]["frames"], 2)
                 self.assertEqual(set(result["game"]), set(games))
+
+    def test_mining_never_sees_held_game(self):
+        games = {"one": {"fps": 30}, "two": {"fps": 30}}
+        rows = {name: {0: None} for name in games}
+        records = [t.Frame(g, 0, "wide", "shot", None, np.empty((0, 4)), []) for g in games]
+        pools = [(np.full((2, 1), i), np.full((64, 1), -i)) for i in (1, 2, 3)]
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(t, "read_labels", return_value=(games, rows)),
+            patch.object(t, "real_frames", return_value=records),
+            patch.object(t, "pyramid_features", side_effect=pools),
+            patch.object(t, "fit_mined", return_value=np.zeros(2)) as fit,
+            patch.object(t, "detect", return_value=[]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            def synthetic(root, ledger):
+                ledger.append({"usable_seconds": 4, "gpu_seconds": 30})
+                return []
+
+            args = SimpleNamespace(labels=t.HERE / "nba_players.csv", sources=None, real=None, synthetic=None,
+                                   seed=1, out=Path(folder), training="mined", budget_positives=2)
+            with patch.object(t, "synthetic_frames", side_effect=synthetic):
+                t.run(args)
+            for call, tags in zip(fit.call_args_list, [[3], [2], [2, 3], [3], [1], [1, 3]], strict=True):
+                self.assertEqual(sum(len(p) for p, n in call.args[0]), 2)
+                self.assertEqual(sum(len(n) for p, n in call.args[0]), 64)
+                for (pos, neg), tag in zip(call.args[0], tags, strict=True):
+                    self.assertTrue(np.all(pos == tag))
+                    self.assertTrue(np.all(neg == -tag))
 
     def test_groups_require_independent_games(self):
         sources = {"angle1": {"game_id": "game"}, "angle2": {"game_id": "game"}}

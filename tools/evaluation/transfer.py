@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from contextlib import nullcontext
 import hashlib
 import json
 import re
@@ -20,6 +21,7 @@ WINDOW = (32, 64)
 HEIGHTS = (40, 50, 64, 80, 100, 126, 158, 200)
 SIZE_BINS = ("<80", "80-149", "150-249", ">=250")
 BUDGET_STEPS = 300
+NEGATIVE_POOL_FACTOR = 8
 SPEED_BINS = ("<1", "1-2", ">=2", "unknown")
 
 
@@ -316,19 +318,92 @@ def features(frames, repeats, seed):
     return np.stack(positives), np.stack(negatives)
 
 
-def sample_windows(pool, positives, seed):
+def pyramid(image):
+    """Produce the detector's full-frame descriptors, in scan order."""
+    for height in HEIGHTS:
+        scale = WINDOW[1] / height
+        blocks = hog(cv2.resize(image, None, fx=scale, fy=scale))
+        yield height, blocks, (blocks.shape[0] - 12, blocks.shape[1] - 4)
+
+
+def scan_boxes(height, shape):
+    """Match the detector's rounded integer top-left corners and widths, including odd widths."""
+    y, x = np.indices(shape).reshape(2, -1)
+    x, y = (x * height // 16), (y * height // 16)
+    return np.column_stack([x, y, x + height // 2, y + height])
+
+
+def pyramid_features(frames, repeats, seed):
+    """Train on windows from the exact image pyramid used by detect, with full surrounding context."""
+    rng = np.random.default_rng(seed)
+    positives, negatives = [], []
+    for image, boxes in frames:
+        if rng.random() < 0.5:
+            image = cv2.flip(image, 1)
+            boxes = boxes.copy()
+            boxes[:, [0, 2]] = image.shape[1] - boxes[:, [2, 0]]
+        levels = list(pyramid(image))
+        candidates = np.vstack([scan_boxes(h, shape) for h, _, shape in levels])
+        overlaps = iou(candidates, boxes)
+        positive = np.zeros(len(candidates), dtype=bool)
+        for column in overlaps[:, trainable(boxes)].T:
+            good = np.flatnonzero(column >= 0.5)
+            best = good[np.argsort(-column[good], kind="stable")[:repeats]]
+            positive[best] = True
+        background = np.flatnonzero((overlaps < 0.2).all(axis=1))
+        count = max(repeats, int(positive.sum())) * 4 * NEGATIVE_POOL_FACTOR
+        negative = np.zeros(len(candidates), dtype=bool)
+        negative[rng.choice(background, min(count, len(background)), replace=False)] = True
+        start = 0
+        for _, blocks, shape in levels:
+            stop = start + shape[0] * shape[1]
+            for selected, dest in ((positive, positives), (negative, negatives)):
+                idx = np.flatnonzero(selected[start:stop])
+                if len(idx):
+                    y, x = np.unravel_index(idx, shape)
+                    patches = blocks[y[:, None, None] + 2 * np.arange(7)[:, None], x[:, None, None] + 2 * np.arange(3)]
+                    dest.append(patches.reshape(len(idx), -1))
+            start = stop
+    if not positives or not negatives:
+        raise ValueError("Each training source requires matchable player boxes and background windows")
+    return np.vstack(positives), np.vstack(negatives)
+
+
+def sample_windows(pool, positives, seed, *, negative_factor=1):
     """Draw distinct candidates without replacement. Mixed fits take half of each draw."""
     if positives <= 0 or positives % 2:
         raise ValueError("--budget-positives must be a positive even number")
     pos, neg = pool
-    if len(pos) < positives or len(neg) < 4 * positives:
-        raise ValueError(f"Need {positives} player and {4 * positives} background windows, "
+    backgrounds = 4 * positives * negative_factor
+    if len(pos) < positives or len(neg) < backgrounds:
+        raise ValueError(f"Need {positives} player and {backgrounds} background windows, "
                          f"found {len(pos)} and {len(neg)}. Reduce --budget-positives.")
     rng = np.random.default_rng(seed)
-    return pos[rng.permutation(len(pos))[:positives]], neg[rng.permutation(len(neg))[:4 * positives]]
+    return pos[rng.permutation(len(pos))[:positives]], neg[rng.permutation(len(neg))[:backgrounds]]
 
 
-def fit(domains, *, steps=None):
+def mine_backgrounds(domains, model):
+    """Per domain, retain the hardest half of the first batch and refill from unused training windows."""
+    updated = []
+    for pos, pool in domains:
+        n = 4 * len(pos)
+        if len(pool) < n + n // 2:
+            raise ValueError("Insufficient unused training negatives for mining")
+        scores = pool @ model[:-1] + model[-1]
+        keep = np.argsort(-scores[:n], kind="stable")[:n // 2]
+        add = np.argsort(-scores[n:], kind="stable")[:n // 2] + n
+        updated.append((pos, pool[np.concatenate([keep, add])]))
+    return updated
+
+
+def fit_mined(domains):
+    """Two equal stages of full-batch fitting. Only the training fold is available for mining."""
+    initial = [(p, pool[:4 * len(p)]) for p, pool in domains]
+    model = fit(initial, steps=BUDGET_STEPS // 2)
+    return fit(mine_backgrounds(domains, model), steps=BUDGET_STEPS // 2, initial=model)
+
+
+def fit(domains, *, steps=None, initial=None):
     """Linear squared-hinge SVM, averaging equally by domain then per candidate."""
     samples, signs, weights = [], [], []
     for pos, neg in domains:
@@ -349,7 +424,7 @@ def fit(domains, *, steps=None):
         # Accelerated gradient descent with one full gradient per update. Each HOG window
         # contains 21 blocks of norm <= 1. Including the intercept, the squared hinge
         # gradient has Lipschitz constant <= 2*(21+1) + .002, so 1/45 is a safe step.
-        theta = point = np.zeros(x.shape[1] + 1)
+        theta = point = np.zeros(x.shape[1] + 1) if initial is None else initial.astype(float)
         for step in range(steps):
             _, gradient = loss(point)
             updated = point - gradient / 45
@@ -363,14 +438,14 @@ def fit(domains, *, steps=None):
     return result.x.astype(np.float32)
 
 
-def detect(image, model):
+def detect(image, model, *, diagnostics=None):
     """Score the complete frame at a fixed pyramid of sizes, then apply score-ordered suppression."""
     kernels = model[:-1].reshape(7, 3, 36)
     boxes, scores = [], []
-    for height in HEIGHTS:
+    n_scan = 0
+    for height, blocks, (rows, cols) in pyramid(image):
         scale = 64 / height
-        blocks = hog(cv2.resize(image, None, fx=scale, fy=scale))
-        rows, cols = blocks.shape[0] - 12, blocks.shape[1] - 4
+        n_scan += rows * cols
         margins = np.full((rows, cols), model[-1], np.float32)
         for r, c in np.ndindex(7, 3):
             margins += blocks[2 * r : 2 * r + rows, 2 * c : 2 * c + cols] @ kernels[r, c]
@@ -379,7 +454,10 @@ def detect(image, model):
         scores.extend(margins[y, x])
     # OpenCV NMS requires nonnegative scores.
     keep = cv2.dnn.NMSBoxes(boxes, (np.asarray(scores) + 1).tolist(), 0, 0.35, top_k=1500)
-    return [(float(scores[i]), [x, y, x + w, y + h]) for i in keep[:100] for x, y, w, h in (boxes[i],)]
+    ranked = [(float(scores[i]), [x, y, x + w, y + h]) for i in keep for x, y, w, h in (boxes[i],)]
+    if diagnostics is not None:
+        diagnostics.update(scanned=n_scan, above_prefilter=len(scores), nms_input=min(len(scores), 1500), post_nms=ranked)
+    return ranked[:100]
 
 
 def match(boxes, detections):
@@ -444,9 +522,15 @@ def run(args):
     games, rows = read_labels(args.labels, args.sources)
     groups = game_groups(games)
     frames = list(real_frames(args.real, games, rows))
-    real = {game: features(((f.gray, f.boxes) for f in frames if f.game == game), 8, args.seed) for game in games}
+    budget = getattr(args, "budget_positives", None)
+    training = getattr(args, "training", "crop")
+    if training != "crop" and budget is None:
+        raise ValueError("Pyramid training requires --budget-positives")
+    feature_fn = features if training == "crop" else pyramid_features
+    factor = NEGATIVE_POOL_FACTOR if training == "mined" else 1
+    real = {game: feature_fn(((f.gray, f.boxes) for f in frames if f.game == game), 8, args.seed) for game in games}
     ledger = []
-    synthetic = features(synthetic_frames(args.synthetic, ledger), 1, args.seed)
+    synthetic = feature_fn(synthetic_frames(args.synthetic, ledger), 1, args.seed)
     seconds = sum(c["usable_seconds"] for c in ledger)
     gpu = None if any(c["gpu_seconds"] is None for c in ledger) else sum(c["gpu_seconds"] for c in ledger)
     report = {
@@ -471,7 +555,8 @@ def run(args):
         report["frame_cache_opencv"] = json.loads(cache.read_text()).get("opencv")
     args.out.mkdir(parents=True, exist_ok=True)
     pooled = {name: [] for name in ("synthetic", "real", "mixed")}
-    budget = getattr(args, "budget_positives", None)
+    if training != "crop":
+        report["training"] = training
     if budget is None:
         synthetic_model = fit([synthetic])
     else:
@@ -480,8 +565,15 @@ def run(args):
             "optimizer": "accelerated gradient descent", "full_batch_steps": BUDGET_STEPS,
             "mixed_fraction_real": 0.5, "sampling": "without replacement",
         }
-        synthetic = sample_windows(synthetic, budget, [args.seed, 0])
-    with (args.out / "detections.jsonl").open("w") as out:
+        if training == "mined":
+            report["budget_per_fit"].update(
+                negative_candidates=4 * budget * factor, replaced_negatives=2 * budget,
+                refresh_after_step=BUDGET_STEPS // 2, sampling="without replacement from training fold, one hard negative refresh",
+            )
+        synthetic = sample_windows(synthetic, budget, [args.seed, 0], negative_factor=factor)
+    log_scans = getattr(args, "log_scans", False)
+    scan_file = (args.out / "scan.jsonl").open("w") if log_scans else nullcontext()
+    with scan_file as scans, (args.out / "detections.jsonl").open("w") as out:
         for held, test in groups.items():
             train = [g for g in games if g not in test]
             train_real = tuple(np.vstack([real[g][i] for g in train]) for i in (0, 1))
@@ -492,19 +584,24 @@ def run(args):
                 "real_training_windows": {"positive": len(train_real[0]), "negative": len(train_real[1])},
             }
             if budget is not None:
-                train_real = sample_windows(train_real, budget, [args.seed, 1])
+                train_real = sample_windows(train_real, budget, [args.seed, 1], negative_factor=factor)
             for name, domains in (("synthetic", [synthetic]), ("real", [train_real]), ("mixed", [train_real, synthetic])):
                 if budget is None:
                     model = synthetic_model if name == "synthetic" else fit(domains)
                 else:
                     if name == "mixed":
-                        domains = [(p[:budget // 2], n[:2 * budget]) for p, n in domains]
-                    model = fit(domains, steps=BUDGET_STEPS)
+                        domains = [(p[:budget // 2], n[:2 * budget * factor]) for p, n in domains]
+                    model = fit_mined(domains) if training == "mined" else fit(domains, steps=BUDGET_STEPS)
                 np.save(args.out / f"{held}-{name}.npy", model)
                 for frame in frames:
                     if frame.game not in test:
                         continue
-                    detections = detect(frame.gray, model)
+                    if log_scans:
+                        stats = dict(game=frame.game, game_id=held, frame=frame.index, condition=name)
+                        detections = detect(frame.gray, model, diagnostics=stats)
+                        print(json.dumps(stats, allow_nan=False), file=scans)
+                    else:
+                        detections = detect(frame.gray, model)
                     pooled[name].append((frame, detections))
                     print(json.dumps({"game": frame.game, "game_id": held, "frame": frame.index, "condition": name, "detections": detections}), file=out)
     for name, records in pooled.items():
@@ -526,6 +623,9 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--budget-positives", type=int,
                         help="Equalize fits with this even number of positive windows, 4x backgrounds and fixed full-batch steps")
+    parser.add_argument("--training", choices=["crop", "pyramid", "mined"], default="crop",
+                        help="Legacy crops, full-frame pyramid features, or pyramid with a training-only hard negative refresh")
+    parser.add_argument("--log-scans", action="store_true", help="Write scan counts and post-NMS detections before the 100-box cap")
     parser.add_argument("--extract-frames", type=Path,
                         help="Save only annotated frames from verified videos to a fresh private folder, then exit")
     args = parser.parse_args()
