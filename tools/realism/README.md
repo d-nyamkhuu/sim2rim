@@ -98,3 +98,21 @@ exit status. Use `--workers` to run multiple simulations in parallel.
 The skate and high-frame limits are absolute. Even identical runs can fail
 those limits. Skate uses the slower grounded toe or heel based on a height
 threshold over the approach, so check flagged steps against the clip.
+
+## Elbows and palm placement
+
+```sh
+python -I tools/realism/arm_probe.py . out/arms.npz shot_start:layup:0 euro_step:2
+```
+
+Pass the repository root, an NPZ output path and one or more
+`event:seed` requests. Use `none:0` to review an unconstrained halfcourt run.
+Each job runs once for seven seconds at 30 fps. The console shows the first
+25 elbow turns over 30 degrees per job using the scorecard's cut, movement
+and elbow flexion checks. Each `arm_ACTION` row gives elbow flexion, signed
+swivel from down toward the outside and a raised-arm indicator. Swivel is
+undefined for nearly straight elbows and vertical shoulder-to-wrist axes.
+Each `palm_ACTION` row describes a holder's palm within 30 cm of the ball
+centre. Columns give latitude, azimuth from behind the ball toward the
+outside, signed surface gap in cm and a right-hand indicator. Angles are
+in degrees.
