@@ -74,7 +74,7 @@ def measure(result, kind):
         release=distance(release),
         pre=n / fps,
         plants=int((~feet[:-1] & feet[1:]).sum()),
-        skate=float(np.percentile(skate, 90)) if skate.size else 0.0,
+        skate=float(np.percentile(skate, 90)) if skate.size else None,
         planted_intervals=len(skate),
         legacy_skate=float(np.percentile(legacy, 90)) if legacy.size else 0.0,
         both_high=int((ankles[:n, :, 2].min(axis=1) > 0.16).sum()),
@@ -103,8 +103,11 @@ def summary(rows):
         if good:
             for key in ("made", "travel", "both_high"):
                 entry[key] = sum(r[key] for r in good)
-            for key in ("gather", "takeoff", "release", "pre", "plants", "skate"):
+            for key in ("gather", "takeoff", "release", "pre", "plants"):
                 entry[key] = median(r[key] for r in good)
+            speeds = [r["skate"] for r in good if r["skate"] is not None]
+            entry["skate_samples"] = len(speeds)
+            entry["skate"] = median(speeds) if speeds else None
             entry["tilt_air"] = max(r["tilt_air"] for r in good)
     return report
 
@@ -118,7 +121,7 @@ def gate(current, baseline):
     if baseline.get("release") is None or abs(current["release"] - baseline["release"]) > 0.30:
         failures.append("release")
     for key, limit in (("skate", 1.0), ("both_high", 2), ("tilt_air", max(18, baseline["tilt_air"] + 3))):
-        if current[key] > limit:
+        if current[key] is None or current[key] > limit:
             failures.append(key)
     return failures
 

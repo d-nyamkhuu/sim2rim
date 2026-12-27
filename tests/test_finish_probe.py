@@ -17,6 +17,13 @@ class FinishProbeTests(unittest.TestCase):
         row = dict(kind="euro_step", ok=True, **result)
         stats = probe.summary([row, row, dict(kind="euro_step", ok=False)])["euro_step"]
         self.assertEqual(stats["n"], 2)
+        absent = dict(row, skate=None, planted_intervals=0)
+        empty = probe.summary([absent, absent])["euro_step"]
+        self.assertEqual(empty["skate_samples"], 0)
+        self.assertIsNone(empty["skate"])
+        self.assertIn("skate", probe.gate(empty, stats))
+        partial = probe.summary([absent, dict(row, skate=3)])["euro_step"]
+        self.assertEqual(partial["skate"], 3)
         self.assertEqual(probe.gate(stats, {}), ["missing or different sample count"])
         current = dict(stats, made=0, release=stats["release"] + 0.4, skate=2, both_high=3, tilt_air=stats["tilt_air"] + 20)
         self.assertEqual(probe.gate(current, stats), ["made", "release", "skate", "both_high", "tilt_air"])

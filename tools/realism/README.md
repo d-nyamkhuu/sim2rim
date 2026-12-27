@@ -98,8 +98,9 @@ exit status. Use `--workers` to run multiple simulations in parallel.
 The skate and high-frame limits are absolute. Even identical runs can fail
 those limits. Skate uses the slower toe or heel of each foot with contact
 labels at both samples, taking the faster planted foot in double support.
-The JSON reports the number of planted intervals. Zero intervals produce
-a zero skate value. Use `--legacy-skate` to reproduce the previous estimate
+The JSON reports the number of planted intervals. Shots without any
+planted interval have a null speed and are excluded from the median.
+The gate fails if all shots for a move lack measured speeds. Use `--legacy-skate` to reproduce the previous estimate
 from foot height, which can count an unplanted foot during short approaches.
 
 ## Elbows and palm placement
