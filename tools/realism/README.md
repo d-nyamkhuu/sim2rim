@@ -182,3 +182,15 @@ per landmark, with and without mirroring. The CSV uses the broadest
 grouping, connecting tracks that share at least half the shorter clip.
 Repeated poses, especially near-stationary tracks, can cause false matches.
 Inspect the groups before relying on the split.
+
+## Inspect foot contacts in a local track
+
+```sh
+python -I tools/realism/footsteps.py . out/tracks/*.npz
+```
+
+Include `fps` alongside each `joints` array. The report estimates contacts
+when the lower of heel and toe stays within 3.5 cm of the clip floor and
+the foot midpoint moves below 0.9 m/s for at least two samples. Times
+are inclusive seconds. Distances in metres use the initial pelvis as
+origin and the initial hip line as the left axis.
