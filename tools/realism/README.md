@@ -74,3 +74,27 @@ python tools/realism/mesh_collisions.py out/game out/game/bodies.npz --min-cm 1 
 The ball check groups arm vertices by dominant bone and uses the court's rendered ball radius in metres. Override it with `--radius` to inspect a different size. In Python, `tools.realism.ball_mesh_check.hand_steps(path, pid, "r")` returns ending frame numbers and hand rotation changes in degrees relative to the forearm. Changes span consecutive exported samples, which may be more than one video frame apart.
 
 The broader collision check tests sampled vertices against the ball and the convex hulls of trunk, head, upper arm, forearm, thigh and calf regions. It skips adjacent parts of the same body and hulls with fewer than 21 vertices or insufficient volume. It subtracts 4 mm from hull depths to allow for surface approximation. Confirm flags visually. Add `--frames-only` for a list of affected sample numbers. Each JSON row contains frame, player ID, source bone, target bone or ball, target player ID (-1 for ball) and depth in metres. Use a new JSON path. The ROM command reports twist only at exported samples and breaks flagged runs across unsampled intervals.
+
+## Finishing moves
+
+```sh
+python tools/realism/finish_probe.py --seeds 2 --json out/finishes.json
+python tools/realism/finish_probe.py --kinds layup,euro_step --seeds 2 --gate out/finishes.json
+```
+
+Each requested seed runs a 30 fps shot search with up to three attempts.
+The report gives median distances from the shooter to the hoop at gather,
+takeoff and release in metres, median time to takeoff in seconds, foot
+plants and the median of each approach's 90th percentile foot speed in m/s.
+It counts made shots, travel violations across each clip and approach frames
+with both ankles above 16 cm. Flight tilt is the largest angle from vertical
+between the ankle midpoint and the top of the head.
+
+Compare equal sample counts. A drop of more than one make, a release shift
+over 30 cm, skate above 1 m/s, more than two high frames or tilt above
+both 18 degrees and the baseline plus 3 degrees fails the comparison.
+Missing shots, incomplete flights and failed comparisons return a nonzero
+exit status. Use `--workers` to run multiple simulations in parallel.
+The skate and high-frame limits are absolute. Even identical runs can fail
+those limits. Skate uses the slower grounded toe or heel based on a height
+threshold over the approach, so check flagged steps against the clip.
