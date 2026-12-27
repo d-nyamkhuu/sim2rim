@@ -251,4 +251,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[sys.argv.index("--") + 1 :])
+    # In the pip build, importing bpy first registers Blender's mathutils modules.
+    import bpy  # noqa: F401
+
+    main(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:])

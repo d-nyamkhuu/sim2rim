@@ -92,14 +92,14 @@ def prepare(path):
 
     torso = shell(
         jersey,
-        gg._jersey_offset(v[:, 2], normals, hip, chest, 1.0, 1.0),
+        gg._jersey_offset(v, hip, chest, 1.0, 1.0),
         uniform_ease=ease,
-        jersey_torso=(hip, chest),
+        jersey_torso=(hip, chest, 1.0),
         strip_ids=strip,
     )
     legs = shell(
         shorts,
-        0.005 + 0.010 * np.clip((hip - v[:, 2]) / 0.12, 0, 1),
+        0.013 + 0.014 * np.clip((hip - v[:, 2]) / 0.10, 0, 1),
         uniform_ease=ease,
         shorts_hem=(hip, knee, 1.0, 1.0),
     )

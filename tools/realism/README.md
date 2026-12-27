@@ -132,3 +132,33 @@ seeds also run one-handed dunks and finger rolls. For each actor on
 each continuous frame interval, the probe counts the fastest joint if
 its pelvis-relative speed exceeds 14 m/s. Rows show gait, whether the
 actor took off or landed, body part and median horizontal actor speed.
+
+## Posed player audit
+
+Use a short production clip and a baked body. The audit reconstructs a
+rig for one player and checks 38 screens including hand contact, fitted
+uniform overlap, balance and planted feet. It uses standard garment fits
+and shell shoes. Review candidate intersections on the actual rendered
+geometry before treating a flag as a collision.
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P tools/realism/audit_clip.py -- \
+  out/game/gt.npz assets/humans/MODEL.npz --player 0 --output out/audit --cache out/pose-cache
+python -m tools.realism.audit_report out/audit
+```
+
+Use a new output directory. Check `results/extended_summary.csv` for limits
+and eligible samples and `results/extended_frames.csv` for affected frames.
+Intervals use the ending frame, indexed from zero. The optional cache
+reuses posed geometry and recomputes neighbour contact. Use a native
+`replay.npz` to audit at tick resolution. For prepared production samples
+keep `scene.json` beside `gt.npz`. The report command regenerates the tables
+from the saved measurements. Add `--cuda` with PyTorch to compare counts.
+
+With the production dependencies and `bpy` installed, run the audit from
+Python or check fresh and cached results together.
+
+```sh
+python tools/realism/audit_clip.py out/game/gt.npz assets/humans/MODEL.npz --player 0 --output out/audit2
+python tests/check_posed_audit.py out/game assets/humans/MODEL.npz
+```
