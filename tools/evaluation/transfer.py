@@ -176,7 +176,7 @@ def real_frames(folder, games, rows, *, extract=None):
         finally:
             cap.release()
     if extract is not None:
-        meta = {"spec": _frame_spec(rows, games), "frames": entries}
+        meta = {"spec": _frame_spec(rows, games), "opencv": cv2.__version__, "frames": entries}
         (extract / "frames.json").write_text(json.dumps(meta, sort_keys=True, allow_nan=False) + "\n")
 
 
@@ -466,7 +466,9 @@ def run(args):
         "results": {},
     }
     if args.real is not None and (args.real / "frames.json").is_file():
-        report["frame_cache_sha256"] = digest(args.real / "frames.json")
+        cache = args.real / "frames.json"
+        report["frame_cache_sha256"] = digest(cache)
+        report["frame_cache_opencv"] = json.loads(cache.read_text()).get("opencv")
     args.out.mkdir(parents=True, exist_ok=True)
     pooled = {name: [] for name in ("synthetic", "real", "mixed")}
     budget = getattr(args, "budget_positives", None)

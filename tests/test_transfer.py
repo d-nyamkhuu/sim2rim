@@ -175,6 +175,7 @@ class TransferTest(unittest.TestCase):
                     self.skipTest("no MP4 encoder")
                 image = np.random.default_rng(seed).integers(0, 256, (360, 640, 3), np.uint8)
                 writer.write(image)
+                writer.write(image)
                 writer.release()
                 manifest[game] = dict(fps=12, sha256=t.digest(path), game_id="first" if seed < 2 else "second")
                 labels.append(f"{game},0,wide,pass,240 120 280 200")
@@ -187,7 +188,13 @@ class TransferTest(unittest.TestCase):
             for a, b in zip(live, cached, strict=True):
                 self.assertEqual((a.game, a.index, a.speeds), (b.game, b.index, b.speeds))
                 np.testing.assert_array_equal(a.gray, b.gray)
-                self.assertEqual(cv2.imread(str(cache / a.game / "000000.png")).shape, (360, 640, 3))
+                self.assertIsNotNone(a.speeds[0])
+                capture = cv2.VideoCapture(str(root / f"{a.game}.mp4"))
+                ok, expected = capture.read()
+                capture.release()
+                self.assertTrue(ok)
+                np.testing.assert_array_equal(cv2.imread(str(cache / a.game / "000000.png")), expected)
+            self.assertEqual(json.loads((cache / "frames.json").read_text())["opencv"], cv2.__version__)
             with self.assertRaises(FileExistsError):
                 list(t.real_frames(root, games, rows, extract=cache))
             with self.assertRaisesRegex(ValueError, "source manifest"):
