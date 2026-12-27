@@ -215,3 +215,30 @@ endpoint distance of nine landmarks after removing pelvis translation
 and heading change. Inspect each file's `ok` value for import and rig errors.
 With `bpy` installed, `python tests/check_fbx_review.py` creates a temporary
 synthetic rig and checks both workflows.
+
+## Prepare and render a shot comparison
+
+```sh
+QA_START=euro_step QA_DUR=3.6 python tools/realism/qa_prepare.py . out/move 1 broadcast_main,baseline_low 640 360
+bash tools/realism/qa_render.sh . out/logs 1 12 out/move/views/broadcast_main out/move/views/baseline_low
+```
+
+Use a fresh directory for each configuration. Preparation uses the preview
+preset with MPFB at 30 fps. It reports projected shooter height and the
+number of frames containing the entire skeleton from 12 frames before the
+first observed shot gather through 47 frames after. A single camera writes
+directly to the given directory. An explicit `--reference` ROM envelope or
+the default envelope adds `rom_flags.json` in each view.
+
+The default opening is `euro_step`. For directed selection use, for example,
+`QA_START= QA_EVENT=shot_start:hook_shot QA_OUTCOMES=make_hook`. The old
+`QA_NOPASS=1` switch disabled two internal elbow and wrist passes absent
+from this solver. The tool rejects that switch. Compare saved baseline
+and refined tracks with the replay viewer.
+
+The Bash helper accepts a repository root, log directory, inclusive
+one-based frame range and prepared clip or view directories. It starts
+each Blender process after the previous view saves its first frame or
+exits, uses `SIM2RIM_BLENDER` when set and reports failed renders via its
+exit status. It writes raw RGB frames into each view. Use a separate
+preparation for review so those frames stay separate from training data.
