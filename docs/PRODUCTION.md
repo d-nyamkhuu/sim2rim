@@ -134,6 +134,14 @@ The render stage writes RGB, instance IDs, ray-cast visibility and evaluated wor
 Finish performs broadcast post-processing, exports and video encoding. `--cache-dir` shares
 seeded simulation recordings across frame rates and cameras.
 
+These environment variables tune long runs.
+
+| Variable | Effect |
+| --- | --- |
+| `SIM2RIM_CACHE_DIR` | Recording cache used when `--cache-dir` is omitted. |
+| `SIM2RIM_BLENDER_TIMEOUT` | Seconds before a Blender job counts as hung and is stopped. The default is 600 plus 120 per frame and view. Use 0 for no limit. |
+| `SIM2RIM_BLENDER_DAEMON` | Keeps one Blender process open across jobs. Multi-clip jobs enable it. Set 0 to start Blender afresh for each stage, or 1 to enable it for single clips. |
+
 ## Production code map
 
 The [public Python API](../sim2rim/__init__.py) loads modules on demand so Blender

@@ -47,6 +47,18 @@ error returns a nonzero exit code. The tactical
 wall metric uses the minimum gym wall distances before the renderer places
 the camera. The [synthetic catalog](MOTION_CATALOG.md) has its own preview.
 
+Two reports cover the whole repertoire.
+
+```sh
+python -m tools.action_coverage --out out/action-coverage.json
+python -m tools.motion_inventory out/native.json
+```
+
+The coverage report gives a clip request, frame and player for each action and
+movement label. The inventory measures 120 Hz poses by start, outcome and
+action. Add `--motion-catalog PATH --solve-contacts` to measure the optional
+pose stages.
+
 The [motion review tools](../tools/realism/README.md) score actions across
 openings, compare off-ball spacing and check poses against local joint tracks.
 The [footage guide](FOOTAGE.md) explains how to align two rendered clips with
@@ -97,7 +109,9 @@ blender -b --factory-startup -P tools/arm_stretch.py -- out/smoke
 Omit `GALLERY_ONLY` from both commands to see all 89 base motions in
 front and side views. Change the portrait mode to `face` for face and
 whole-body images. The body inspector reports bone alignment and eye
-positions. The stretch check compares animated bones with rest lengths.
+positions and writes one image per view angle, here `out/person_0.png`,
+`out/person_90.png` and `out/person_180.png`. The stretch check compares
+animated bones with rest lengths.
 
 Use the [Blender geometry exporters](../tools/realism/README.md#sample-rendered-geometry)
 to inspect individual frames for arm and ball contact, body overlap, forearm

@@ -97,6 +97,8 @@ print(clip.verify(redraw=False).ok)
 
 The first call returns sampled frames, people, events and timing metadata. The second writes a clip with six frames, 13 people and 29 joints per person. For a rig, iterate `clip.views` and load the shared recording with `clip.load_world()`. The [public API](sim2rim/__init__.py) also includes `generate_dataset`, `BulkSpec`, `plan_bulk`, `run_bulk` and shard exporters.
 
+Moving from an earlier Sim2Rim release? The [compatibility guide](docs/PARITY.md) lists what changed in commands, seeds, player IDs and labels.
+
 See the [production code map](docs/PRODUCTION.md#production-code-map) for how a recording becomes sampled frames, rig animation and labels.
 
 ### Native recordings

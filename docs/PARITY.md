@@ -8,7 +8,7 @@ The audit compared Sim2Rim `33bf4ce` with the rewrite at `796fa81`. Targeted rer
 
 | Area | What to expect |
 | --- | --- |
-| Commands and configuration | The rewrite retains 11 subcommands, their options and choices, and 17 [public Python exports](../sim2rim/__init__.py). `ClipConfig` and `BulkSpec` retain 38 and 22 fields in order. See `sim2rim list`. |
+| Commands and configuration | The rewrite retains 11 subcommands, their options and choices, and 17 [public Python exports](../sim2rim/__init__.py). `ClipConfig` and `BulkSpec` retain the original 38 and 22 fields in order. `ClipConfig` adds `split` at the end, which bulk jobs set for ActivityNet subsets. See `sim2rim list`. |
 | Timing | Simulation runs at 120 Hz even with `fixed_clock=False`. The CLI still accepts `--fixed-clock`. Output FPS controls sampling. CLI and `ClipConfig` pace now default to 1.0. Pass `--pace 1.5` for the old setting. |
 | Opening selection | `sim2rim.simulate()` opens in halfcourt. An explicit `start=None` or omitted CLI start requests seeded selection. Ordered or weighted outcomes restrict random openings to five core starts. Autonomous play or a required event can select the opening. |
 | Python inspection | `result["game"]` is a [snapshot](../sim2rim/sim/game.py) at the last visible sample. Code that stepped the old simulator needs adaptation. Analyze `frames`, `people`, `events` and `replay_metadata` directly. |
