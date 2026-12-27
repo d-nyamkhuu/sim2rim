@@ -41,7 +41,9 @@ tools/mpfb/setup.sh
 The [asset manifest](ASSETS.md) describes the downloads and licenses. Setup requires
 Bash, curl, unzip and either sha256sum or shasum. Bodies bake on first use.
 To build the full reusable body library ahead of time, run
-`python -m sim2rim prebake-humans`. On a worker with
+`python -m sim2rim prebake-humans`. A worker that cannot bake substitutes the nearest
+cached weight for a missing body and prints a warning, so complete the library first if
+every machine must give a seed the same players. On a worker with
 cached bodies, keep the matching skin, shoe, hair and facial target data under the
 same asset root. For reduced detail, use `tools/mpfb/setup.sh --data-only` and render
 with `--no-mpfb`.

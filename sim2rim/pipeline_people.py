@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -75,7 +76,11 @@ def eye_texture(rng, skin_srgb):
 
 def human_variant(rng, female=False, race="mixed", kind="player", role="SF", blender_cmd=None, *,
                   allow_missing: bool = False, prefer_mpfb: bool = False):
-    """Pick (and build on first use) a quantized MakeHuman body variant."""
+    """Pick (and build on first use) a quantized MakeHuman body variant.
+
+    With baking available the seed alone decides the body. Without it, a
+    missing MPFB body falls back to the nearest cached weight with a warning.
+    """
     from .assets import humans
     if kind == "referee":
         muscle, height, weights, age = float(rng.choice([0.5, 0.6])), 0.6, [0.5, 0.55], 0.62
@@ -86,10 +91,12 @@ def human_variant(rng, female=False, race="mixed", kind="player", role="SF", ble
         weight = float(rng.choice(weights))
         height, age = (1.0 if role in ("C", "PF") else float(rng.choice([0.75, 1.0]))), 0.5
     vname_for = lambda t, w: f"v{humans.VERSION}{t}_{'f' if female else 'm'}_{race}_mu{int(muscle * 100)}_w{int(w * 100)}_h{int(height * 100)}_a{int(age * 100)}"
-    if blender_cmd or prefer_mpfb:
+    if prefer_mpfb and not blender_cmd:
         for w_cand in (weight, *[w for w in weights if w != weight]):
             cached = os.path.join(humans.LIB_DIR, vname_for("x", w_cand) + ".npz")
             if os.path.isfile(cached):
+                if w_cand != weight and not allow_missing:
+                    _warn_substitute(vname_for("x", weight), vname_for("x", w_cand))
                 return cached
     tag = "x" if blender_cmd else "n"
     name = vname_for(tag, weight)
@@ -102,8 +109,18 @@ def human_variant(rng, female=False, race="mixed", kind="player", role="SF", ble
     return path
 
 
+@lru_cache(maxsize=None)
+def _warn_substitute(wanted, used):
+    """Tell the user once per body. The seed gives another player on a worker that has it."""
+    print(f"sim2rim: body {wanted} is not in the library and cannot be baked here, using {used}. "
+          "Run `python -m sim2rim prebake-humans` with MPFB so each seed keeps its own body.")
+
+
 def pick_extras(rng, human_npz, hair):
-    """Choose one MPFB-fitted hair style / eyebrows / eyelashes baked into the variant."""
+    """Choose one MPFB-fitted hair style / eyebrows / eyelashes baked into the variant.
+
+    Each part has its own draw, so a missing part cannot change the others."""
+    draws = rng.random(4)
     out = dict(hair_style=None, eyebrows=None, eyelashes=None, eyes=None)
     if not human_npz:
         return out
@@ -121,10 +138,11 @@ def pick_extras(rng, human_npz, hair):
         if "extras" not in d.files:
             return out
         ex = json.loads(str(d["extras"]))
-    for kind, key in (("hair", "hair_style"), ("eyebrows", "eyebrows"), ("eyelashes", "eyelashes"), ("eyes", "eyes")):
+    parts = (("hair", "hair_style"), ("eyebrows", "eyebrows"), ("eyelashes", "eyelashes"), ("eyes", "eyes"))
+    for (kind, key), u in zip(parts, draws):
         names = [e["name"] for e in ex if e["kind"] == kind]
         if names and (kind != "hair" or hair):
-            out[key] = names[int(rng.integers(len(names)))]
+            out[key] = names[int(u * len(names))]
     return out
 
 
@@ -177,8 +195,11 @@ def sample_people(cfg, game, rng, kits, *, bake_cmd, variant):
         human = variant(rng, female=fem, race=race, kind=p.kind, role=p.role,
                         blender_cmd=bake_cmd, allow_missing=not cfg.render, prefer_mpfb=cfg.mpfb)
         tex_skin, tint = skin_texture(rng, race, fem, p.kind, skin) if cfg.mpfb else (None, (1.0, 1.0, 1.0))
+        # The library decides which parts exist. Keep that out of the shared
+        # stream, which goes on to draw hair colour, venue and lighting.
+        extras = np.random.default_rng([int(cfg.seed), 993, int(p.pid)])
         look = dict(skin_texture=tex_skin, skin_tint=tint, eye_texture=eye_texture(rng, skin), buzz=buzz,
-                    **pick_extras(rng, human, has_hair))
+                    **pick_extras(extras, human, has_hair))
         common = dict(pid=p.pid, height=p.body.height, build=p.build, hand=p.hand, left_handed=p.left_handed,
                       human_npz=human, skin=srgb2lin(skin), hair=has_hair or buzz, **look)
         if p.kind == "referee":
