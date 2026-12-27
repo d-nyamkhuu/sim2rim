@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -278,23 +279,43 @@ def run(args):
 def predict(args):
     extract = Extractor(args.weights, args.device)
     weights = np.load(args.head, allow_pickle=False)
+    if weights.shape != (1798,) or not np.isfinite(weights).all():
+        raise ValueError("Expected 1798 finite player head coefficients")
+
+    def emit(out, index, image):
+        regions = extract(cv2.resize(image, t.SIZE, interpolation=cv2.INTER_AREA))
+        scale = np.tile(np.asarray(image.shape[1::-1]) / t.SIZE, 2)
+        detections = [
+            (s, (b * scale).tolist()) for s, b in regions.ranked(weights)[:CAP]
+            if args.min_score is None or s >= args.min_score
+        ]
+        print(json.dumps(dict(frame=index, detections=detections), allow_nan=False), file=out)
+
+    if args.image is not None:
+        frame = cv2.imread(str(args.image))
+        if frame is None:
+            raise ValueError("Cannot decode image")
+        with args.out.open("x") as out:
+            emit(out, 0, frame)
+        return
+
     video = cv2.VideoCapture(str(args.video))
     try:
         if not video.isOpened():
             raise ValueError("Cannot open video")
+        expected = video.get(cv2.CAP_PROP_FRAME_COUNT)
         with args.out.open("x") as out:
             index = 0
             while True:
                 ok, image = video.read()
                 if not ok:
                     break
-                regions = extract(cv2.resize(image, t.SIZE, interpolation=cv2.INTER_AREA))
-                scale = np.tile(np.asarray(image.shape[1::-1]) / t.SIZE, 2)
-                detections = [(s, (b * scale).tolist()) for s, b in regions.ranked(weights)[:CAP] if s >= 0]
-                print(json.dumps(dict(frame=index, detections=detections), allow_nan=False), file=out)
+                emit(out, index, image)
                 index += 1
             if not index:
                 raise ValueError("No decodable frames")
+            if expected > 0 and index != expected:
+                warnings.warn(f"Decoded {index} frames, video metadata reports {expected:g}. Check for truncation.", stacklevel=2)
     finally:
         video.release()
 
@@ -314,8 +335,11 @@ if __name__ == "__main__":
     train.add_argument("--staged", action="store_true", help="Also compare pure-domain heads after a second real-only stage")
     train.set_defaults(command=run)
     infer = tasks.add_parser("predict")
-    infer.add_argument("--video", type=Path, required=True)
+    media = infer.add_mutually_exclusive_group(required=True)
+    media.add_argument("--video", type=Path)
+    media.add_argument("--image", type=Path)
     infer.add_argument("--head", type=Path, required=True)
+    infer.add_argument("--min-score", type=float, help="Optional minimum player logit. Use 0 for the study operating point.")
     infer.set_defaults(command=predict)
     args = parser.parse_args()
     args.command(args)

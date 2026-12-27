@@ -89,3 +89,33 @@ class PlayerDetectorTest(unittest.TestCase):
         np.testing.assert_array_equal(common["synthetic-varied"], first)
         np.testing.assert_array_equal(heads["real-then-real"], heads["synthetic-varied-then-real"])
         self.assertFalse(np.array_equal(heads["real-then-real"], first))
+
+    def test_prediction_uses_native_coordinates_and_warns_on_partial_reads(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            args = SimpleNamespace(head=path/"head.npy", device="cpu", weights=None, image=None, video="clip", out=path/"out.jsonl", min_score=None)
+            np.save(args.head, np.zeros(1798, np.float32))
+            regions = example()
+            regions.features = np.zeros((2, 1798), np.float32)
+            with patch.object(d, "Extractor") as extractor, patch.object(d.cv2, "VideoCapture") as video:
+                extractor.return_value.return_value = regions
+                stream = video.return_value
+                stream.isOpened.return_value = True
+                stream.get.return_value = 2
+                stream.read.side_effect = [(True, np.zeros((720, 1280, 3), np.uint8)), (False, None)]
+                with self.assertWarnsRegex(UserWarning, "truncation"):
+                    d.predict(args)
+                stream.release.assert_called_once()
+                self.assertEqual(extractor.return_value.call_args.args[0].shape, (360, 640, 3))
+                row = json.loads(args.out.read_text())
+                self.assertEqual(row["detections"], [[1.0, [40, 0, 80, 120]], [-1.0, [0, 0, 40, 120]]])
+
+                args.image = path / "test.png"
+                args.out = path / "image.jsonl"
+                args.min_score = 0
+                d.cv2.imwrite(str(args.image), np.zeros((360, 640, 3), np.uint8))
+                d.predict(args)
+                self.assertEqual(json.loads(args.out.read_text())["detections"], [[1.0, [20, 0, 40, 60]]])
