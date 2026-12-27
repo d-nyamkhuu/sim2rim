@@ -9,7 +9,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +18,9 @@ import numpy as np
 from .assets import textures as tx
 from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
-from .clip_cache import clip_keys, product_key, products_match, render_assets_dir, stage_matches
+from .clip_cache import render_assets_dir
 from .core.geom import kelvin_rgb, srgb_to_linear as srgb2lin
-from .core.paths import ASSETS_DIR, clip_root_dir, current_assets_dir, portabilize_scene
+from .core.paths import ASSETS_DIR, current_assets_dir, portabilize_scene
 from .core.rng import C, I, SeedStreams, U, sample_spec
 from .bridge import simulate
 from .sim.events import preferred_start
@@ -33,15 +33,14 @@ from .pipeline_blender import (
     close_blender_daemons as close_blender_daemons,
     run_blender,
 )
+from .pipeline_config import PHASES, QUALITY, ENVIRONMENTS, ClipConfig, _json_default, config_fingerprint as config_fingerprint
+from .pipeline_markers import (
+    CPU_READY_MARKER, DONE_MARKER, PREPARED_MARKER, RENDERED_MARKER,
+    _complete_passes, _extend_exports, _require_prepared, _scene_available,
+    is_clip_done, is_phase_done, mark_clip_done, mark_phase_done,
+)
 from .world import WORLD_FILE, WORLD_VERSION, WorldTimeline
 
-QUALITY = {
-    "preview": dict(width=640, height=360, samples=8, motion_blur=False, max_bounces=3),
-    "draft": dict(width=960, height=540, samples=12, motion_blur=True, max_bounces=4),
-    "default": dict(width=1280, height=720, samples=20, motion_blur=True, max_bounces=4),
-    "high": dict(width=1920, height=1080, samples=48, motion_blur=True, max_bounces=6),
-}
-ENVIRONMENTS = ["arena", "arena", "arena", "gym", "gym", "practice", "outdoor"]
 TEAM_COLORS = [
     ((0.80, 0.08, 0.12), (1.0, 1.0, 1.0)), ((0.05, 0.20, 0.55), (0.95, 0.75, 0.10)),
     ((0.00, 0.45, 0.25), (1.0, 1.0, 1.0)), ((0.35, 0.10, 0.50), (0.95, 0.65, 0.05)),
@@ -201,54 +200,6 @@ def pick_extras(rng, human_npz, hair):
 def sample_board_shape(seed: int, env_type: str) -> str:
     """Deterministically pick rectangular vs fan backboard for `(seed, env_type)`."""
     return "fan" if SeedStreams(seed)["board_shape"].random() < {"gym": 0.175, "practice": 0.175, "outdoor": 1 / 3}.get(env_type, 0.0) else "rect"
-
-
-@dataclass
-class ClipConfig:
-    seed: int = 0
-    duration: float = 8.0
-    fps: float = 30.0
-    court: str | None = None
-    start: str | None = None
-    outcomes: list | None = None
-    outcome_weights: dict | None = None
-    defense: str | None = None
-    camera: str | None = None
-    environment: str | None = None
-    quality: str = "draft"
-    width: int | None = None
-    height: int | None = None
-    samples: int | None = None
-    motion_blur: bool | None = None
-    render: bool = True
-    save_blend: bool = False
-    keep_frames: bool = True
-    prune_intermediates: bool = False
-    overlay: bool = True
-    hdri_dir: str | None = None
-    blender_cmd: str | None = None
-    formats: list = field(default_factory=lambda: ["coco", "yolo", "mot", "tracknet", "events", "ava", "court", "crops", "play_by_play"])
-    mpfb: bool = True
-    pace: float = 1.0
-    scenario_share: float = 0.2
-    renderer: str = "cycles"
-    required_event: str | None = None
-    max_event_attempts: int = 8
-    video_only: bool = False
-    id_pass: bool = True
-    lens_distortion: bool = False
-    cameras: list[str] | None = None
-    fixed_clock: bool = True
-    motion_catalog: str | None = None
-    solve_contacts: bool = False
-    autonomous: bool = False
-    cache_dir: str | None = None
-
-    def __post_init__(self):
-        if self.motion_catalog is not None:
-            self.motion_catalog = os.fspath(self.motion_catalog)
-        if self.cache_dir is not None:
-            self.cache_dir = os.fspath(self.cache_dir)
 
 
 def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
@@ -473,304 +424,6 @@ def _report_body_selection(people):
         print(report)
 
 
-PHASES = ("all", "prepare", "cpu-build", "render", "finish")
-PREPARED_MARKER = "_PREPARED.json"
-CPU_READY_MARKER = "_CPU_READY.json"
-RENDERED_MARKER = "_RENDERED.json"
-DONE_MARKER = "_DONE.json"
-# Fields that change *how* a clip is produced or stored but not its content; excluded from the resume fingerprint.
-# `max_event_attempts` only bounds the candidate search: a clip that matched its required event is identical either way.
-_FINGERPRINT_EXCLUDE = frozenset({"blender_cmd", "save_blend", "keep_frames", "prune_intermediates", "overlay",
-                                  "formats", "max_event_attempts", "cache_dir"})
-
-
-def _keep_blend(cfg):
-    return cfg.render and cfg.save_blend and not cfg.prune_intermediates
-
-
-def _scene_available(clip_dir, cfg, marker):
-    if not cfg or not _keep_blend(cfg):
-        return True
-    # A worker can discard a saved scene, but cannot invent one at finish.
-    # Legacy markers did not record this flag, so check the file itself.
-    return marker.get("keep_blend", True) and (clip_root_dir(clip_dir) / "scene.blend").is_file()
-
-
-def _can_save_blend(views, cfg):
-    """Blender takes its save flag from the first prepared view, irrespective of marker type."""
-    if not cfg or not _keep_blend(cfg):
-        return True
-    try:
-        return json.loads(Path(views[0], "scene.json").read_text()).get("save_blend") is True
-    except (OSError, ValueError, AttributeError, IndexError):
-        return False
-
-
-def config_fingerprint(cfg: ClipConfig) -> str:
-    """Stable hash of every ClipConfig field that affects a clip's rendered content or labels."""
-    import hashlib
-    d = {k: v for k, v in asdict(cfg).items() if k not in _FINGERPRINT_EXCLUDE}
-    # Every recording uses the same 120 Hz clock, including older configurations.
-    d.pop("fixed_clock")
-    catalog = d.pop("motion_catalog")
-    if catalog is not None:
-        from .sim.matching import catalog_digest
-        d["motion_catalog_sha256"] = catalog_digest(catalog)
-    if not d["solve_contacts"]:
-        d.pop("solve_contacts")
-    d["engine"] = "rim"
-    return hashlib.sha256(json.dumps(d, sort_keys=True, default=_json_default).encode()).hexdigest()[:16]
-
-
-def prune_clip(clip_dir: str, *, keep_frames: bool = True) -> None:
-    """Remove bulky intermediate artifacts once final video and labels have been written."""
-    dirs = ("frames_id", "assets") if keep_frames else ("frames_id", "assets", "frames")
-    for sub in dirs:
-        if os.path.isdir(dd := os.path.join(clip_dir, sub)):
-            shutil.rmtree(dd)
-    for fn in ("blender.log", "blender_rgb.log", "blender_cpu.log", "blender_build.log",
-               "render_labels.json", "scene.blend", "scene.blend1"):
-        if os.path.exists(p := os.path.join(clip_dir, fn)):
-            os.remove(p)
-
-
-def _write_marker(clip_dir: str, marker_name: str, payload: dict) -> str:
-    target = os.path.join(clip_dir, marker_name)
-    tmp = f"{target}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(payload, f)
-    os.replace(tmp, target)
-    return target
-
-
-def _read_marker(clip_dir: str, marker_name: str) -> dict | None:
-    marker = os.path.join(clip_dir, marker_name)
-    if not os.path.isfile(marker):
-        return None
-    try:
-        meta = json.loads(Path(marker).read_text())
-        if not isinstance(meta, dict) or not all(isinstance(meta.get(k, {}), dict) for k in ("stage_keys", "shared_assets")):
-            return None
-        if not isinstance(meta.get("formats", []), list) or not all(isinstance(f, str) for f in meta.get("formats", [])):
-            return None
-        return meta
-    except (OSError, ValueError):
-        return None
-
-
-def _marker_matches_cfg(meta: dict, cfg: ClipConfig | None) -> bool:
-    if cfg is None:
-        return True
-    return meta.get("fingerprint") == config_fingerprint(cfg)
-
-
-def _storage(cfg):
-    return {key: getattr(cfg, key) for key in ("save_blend", "keep_frames", "overlay", "prune_intermediates")}
-
-
-def mark_phase_done(clip_dir: str, marker_name: str, cfg: ClipConfig, extra: dict | None = None) -> str:
-    """Atomically record phase completion metadata for resumable decoupled bulk runs."""
-    payload = dict(seed=cfg.seed, duration=cfg.duration, fps=cfg.fps, render=cfg.render,
-                   video_only=cfg.video_only, id_pass=cfg.id_pass, formats=list(cfg.formats),
-                   fingerprint=config_fingerprint(cfg), finished_at=round(time.time(), 3))
-    shared = {}
-    if marker_name in (DONE_MARKER, RENDERED_MARKER):
-        root = clip_root_dir(clip_dir)
-        for name in (DONE_MARKER, RENDERED_MARKER, PREPARED_MARKER):
-            upstream = _read_marker(root, name)
-            if upstream and upstream.get("fingerprint") == payload["fingerprint"]:
-                shared.update(upstream.get("shared_assets", {}))
-                if name == PREPARED_MARKER:
-                    # A fresh Blender render discovers its own spectator set.
-                    shared.pop("@assets/crowd", None)
-                break
-    if keys := clip_keys(clip_dir, payload["fingerprint"], cfg.formats, shared_assets=shared, render=cfg.render,
-                         preparing=marker_name == PREPARED_MARKER):
-        payload["stage_keys"] = keys
-        payload["shared_assets"] = shared
-        if marker_name == DONE_MARKER:
-            payload["storage"] = _storage(cfg)
-        if marker_name == DONE_MARKER or (cfg.render and marker_name == RENDERED_MARKER):
-            keep_blend = _keep_blend(cfg)
-            payload["keep_blend"] = keep_blend
-            product = "finished" if marker_name == DONE_MARKER else "render"
-            payload["product_key"] = product_key(clip_dir, product, keep_blend=keep_blend)
-        elif cfg.render and marker_name == CPU_READY_MARKER:
-            payload["product_key"] = product_key(clip_dir, "build")
-    if extra:
-        payload.update(extra)
-    return _write_marker(clip_dir, marker_name, payload)
-
-
-def mark_clip_done(clip_dir: str, cfg: ClipConfig) -> str:
-    """Atomically record completion metadata for resumable bulk runs."""
-    return mark_phase_done(clip_dir, DONE_MARKER, cfg)
-
-
-def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None, *, env: dict | None = None) -> bool:
-    """True when `clip_dir` has a valid completion marker and expected output artifacts."""
-    meta = _read_marker(clip_dir, DONE_MARKER)
-    if meta is None or not _scene_available(clip_dir, cfg, meta):
-        return False
-    if cfg and "storage" in meta and meta["storage"] != _storage(cfg):
-        return False
-    if not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "export", offline=True, env=env):
-        return False
-    if not products_match(clip_dir, meta, "finished"):
-        return False
-    if cfg and not cfg.video_only and not set(cfg.formats) <= set(meta.get("formats") or ()):
-        return False
-    video_only = cfg.video_only if cfg is not None else bool(meta.get("video_only"))
-    render = cfg.render if cfg is not None else bool(meta.get("render", True))
-    try:
-        views = view_dirs(clip_dir)
-    except (ValueError, KeyError, TypeError, OSError):
-        return False
-    if not views:
-        return False
-    for v in views:
-        if video_only:
-            if not os.path.isfile(os.path.join(v, "video.mp4")):
-                return False
-        elif not os.path.isfile(os.path.join(v, "labels", "clip.json")):
-            return False
-        if render and not video_only and not os.path.isfile(os.path.join(v, "video.mp4")):
-            return False
-    return True
-
-
-def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None, *, env: dict | None = None) -> bool:
-    """True when `clip_dir` has already completed `phase` for `cfg`."""
-    if phase not in PHASES:
-        raise ValueError(f"Unknown phase {phase!r}; expected one of {', '.join(PHASES)}")
-    if phase in ("all", "finish"):
-        return is_clip_done(clip_dir, cfg, env=env)
-    # A finished clip has already passed the upstream phases even when
-    # additional output formats were requested after the raw passes were pruned.
-    if is_clip_done(clip_dir, replace(cfg, formats=[]) if cfg else None, env=env):
-        return not cfg or not _needs_rgb(clip_dir, cfg)
-    try:
-        views = view_dirs(clip_dir)
-    except (ValueError, KeyError, TypeError, OSError):
-        return False
-    if not views or not _can_save_blend(views, cfg):
-        return False
-    if phase == "prepare":
-        meta = _read_marker(clip_dir, PREPARED_MARKER)
-        if not _prepared_matches(clip_dir, meta, cfg, phase, env=env):
-            return False
-        return all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views)
-    if phase == "cpu-build":
-        meta = _read_marker(clip_dir, CPU_READY_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render", env=env):
-            return False
-        if not meta.get("render", True):
-            return True
-        return products_match(clip_dir, meta, "build") and Path(clip_dir, "scene.blend").is_file() and (
-            meta.get("video_only") or all(Path(v, "render_labels.json").is_file() for v in views))
-    if phase == "render":
-        meta = _read_marker(clip_dir, RENDERED_MARKER)
-        if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render", offline=True, env=env):
-            return False
-        if not meta.get("render", True):
-            return True
-        return _scene_available(clip_dir, cfg, meta) and products_match(clip_dir, meta, "render") and _complete_passes(
-            views, meta.get("video_only", False), meta.get("id_pass", True))
-    return False
-
-
-def _complete_passes(views, video_only, id_pass):
-    """Require every expected frame and ray record before accepting a render."""
-    try:
-        for view in views:
-            folder = Path(view)
-            count = json.loads((folder / "scene.json").read_text())["n_frames"]
-            if count <= 0:
-                return False
-            for sub, stem, ext in (("frames", "rgb", "jpg"), ("frames_id", "id", "png")):
-                if sub == "frames_id" and (video_only or not id_pass):
-                    continue
-                images = {p.name for p in (folder / sub).glob(f"{stem}_*.{ext}") if p.is_file() and p.stat().st_size}
-                if images != {f"{stem}_{i + 1:04d}.{ext}" for i in range(count)}:
-                    return False
-            if not video_only:
-                rows = json.loads((folder / "render_labels.json").read_text())["frames"]
-                if [row.get("frame", i) for i, row in enumerate(rows)] != list(range(count)):
-                    return False
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return False
-    return True
-
-
-def _prepared_matches(clip_dir, marker, cfg, phase, *, env=None):
-    if not marker or not _marker_matches_cfg(marker, cfg):
-        return False
-    offline = phase == "finish"
-    if offline and cfg.render and not Path(clip_dir, RENDERED_MARKER).exists():
-        # Direct Blender runs add evaluated poses outside the orchestrator.
-        return stage_matches(clip_dir, marker, "cameras", offline=True, env=env)
-    # A label pass legitimately replaces world.npz with the evaluated pose.
-    # Validate against the most recent snapshot of this same camera rig.
-    for name in (RENDERED_MARKER, CPU_READY_MARKER):
-        latest = _read_marker(clip_dir, name)
-        if latest and latest.get("stage_keys", {}).get("cameras") == marker.get("stage_keys", {}).get("cameras"):
-            marker = latest
-            break
-    return stage_matches(clip_dir, marker, "prepared", offline=offline, env=env)
-
-
-def _require_prepared(clip_dir: str, phase: str, cfg: ClipConfig) -> list[str]:
-    views = view_dirs(clip_dir)
-    if not views or not all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views):
-        raise FileNotFoundError(f"phase={phase!r} requires a prepared clip at {clip_dir} (run --phase prepare first)")
-    if phase in ("cpu-build", "render") and not _can_save_blend(views, cfg):
-        raise ValueError(f"phase={phase!r} requires matching inputs and settings. Run --phase prepare with --save-blend.")
-    for name in (PREPARED_MARKER, CPU_READY_MARKER, RENDERED_MARKER, DONE_MARKER):
-        if Path(clip_dir, name).exists():
-            marker = _read_marker(clip_dir, name)
-            if not _prepared_matches(clip_dir, marker, cfg, phase):
-                raise ValueError(f"phase={phase!r} requires matching inputs and settings. Run --phase prepare again.")
-            break
-    return views
-
-
-def _needs_rgb(clip_dir, cfg):
-    """Adding crops requires the retained RGB pass, even with a valid master."""
-    if not cfg.render or cfg.video_only or "crops" not in cfg.formats:
-        return False
-    marker = _read_marker(clip_dir, DONE_MARKER) or {}
-    return "crops" not in marker.get("formats", ()) and any(
-        not Path(v, "frames/rgb_0001.jpg").is_file() for v in view_dirs(clip_dir))
-
-
-def _extend_exports(cfg: ClipConfig, out_dir, *, phase: str) -> bool:
-    """A format-only request reuses the finished master and keeps existing formats."""
-    old = _read_marker(out_dir, DONE_MARKER)
-    if cfg.video_only or not old or not old.get("stage_keys") or not _marker_matches_cfg(old, cfg):
-        return False
-    if not is_clip_done(out_dir) or set(cfg.formats) == set(old["formats"]):
-        return False
-    added = sorted(set(cfg.formats) - set(old["formats"]))
-    views = view_dirs(out_dir)
-    if old.get("storage") != _storage(cfg):
-        return False
-    if _needs_rgb(out_dir, cfg):
-        if phase == "finish":
-            raise FileNotFoundError("Crop export needs the RGB frames. Re-render with --phase all.")
-        return False
-    if phase not in ("all", "finish") or not added:
-        return True
-    from .export.formats import export_from_master
-    combined = replace(cfg, formats=[*old["formats"], *added])
-    with staged_clip(out_dir, reuse=True) as stage:
-        for folder in view_dirs(stage):
-            export_from_master(folder, added, rendered=cfg.render, id_pass=cfg.id_pass)
-            mark_clip_done(folder, combined)
-        if len(views) > 1:
-            mark_clip_done(stage, combined)
-    return True
-
-
 def generate_clip(cfg: ClipConfig, out_dir: str, progress=print, env: dict | None = None, *, phase: str = "all"):
     """Generate one clip (or one decoupled phase: `prepare`, `cpu-build`, `render`, `finish`, or `all`).
 
@@ -797,107 +450,147 @@ def _generate_clip(cfg, out_dir, progress, env, phase):
         progress(f"[sim2rim] reused saved master records → {out_dir}")
         return os.path.realpath(out_dir)
 
-    if phase == "prepare":
+    if phase in ("all", "prepare"):
         with staged_clip(out_dir) as clip_dir:
             prepare_clip(cfg, clip_dir, progress)
-            mark_phase_done(clip_dir, PREPARED_MARKER, cfg)
+            if phase == "prepare":
+                mark_phase_done(clip_dir, PREPARED_MARKER, cfg)
+            else:
+                views = view_dirs(clip_dir)
+                if cfg.render:
+                    _render_fresh(cfg, views, progress, env, eff_env)
+                finish_clip(cfg, clip_dir)
         clip_dir = os.path.realpath(out_dir)
-        progress(f"[sim2rim] prepare done in {time.time() - t_start:.1f}s → {clip_dir}")
+        label = "prepare" if phase == "prepare" else "clip"
+        progress(f"[sim2rim] {label} done in {time.time() - t_start:.1f}s → {clip_dir}")
         return clip_dir
 
-    if phase in ("cpu-build", "render", "finish"):
-        _require_prepared(out_dir, phase, cfg)
-        discard = {"video.mp4", "overlay.mp4", "labels", "master.jsonl", "cameras.json", DONE_MARKER}
-        if phase != "finish":
-            discard.update(("frames", "frames_id", RENDERED_MARKER))
-        if phase == "cpu-build":
-            discard.update(("scene.blend", "render_labels.json", CPU_READY_MARKER))
-        with staged_clip(out_dir, reuse=True, discard=discard) as clip_dir:
-            views = view_dirs(clip_dir)
-            view_kw = {"views": views} if len(views) > 1 else {}
-            if phase == "cpu-build":
-                if cfg.render:
-                    stage = "build" if cfg.video_only else "build_labels"
-                    run_blender(cfg, views[0], stage=stage, log_path=os.path.join(clip_dir, "blender_build.log"),
-                                env={**env, "SIM2RIM_DEVICE": "cpu"}, **view_kw)
-                    if not cfg.video_only and not all(Path(v, "render_labels.json").is_file() for v in views):
-                        raise RuntimeError("CPU build did not produce all requested ray labels")
-                mark_phase_done(clip_dir, CPU_READY_MARKER, cfg, extra=dict(
-                    has_blend=cfg.render, has_labels=cfg.render and not cfg.video_only))
-            elif phase == "render":
-                if cfg.render:
-                    # An interrupted or stale build must never supply the labels
-                    # or geometry for a fresh render.
-                    built = is_phase_done(clip_dir, "cpu-build", cfg)
-                    if not built:
-                        Path(clip_dir, "scene.blend").unlink(missing_ok=True)
-                        Path(clip_dir, CPU_READY_MARKER).unlink(missing_ok=True)
-                        for view in views:
-                            Path(view, "render_labels.json").unlink(missing_ok=True)
-                    if cfg.video_only:
-                        stage = "rgb"
-                    elif built:
-                        stage = "rgb_id" if cfg.id_pass else "rgb"
-                    else:
-                        stage = "all" if cfg.id_pass else "rgb_labels"
-                    run_blender(cfg, views[0], stage=stage, log_path=os.path.join(views[0], "blender_rgb.log"),
-                                env=env or None, load_blend=os.path.abspath(Path(out_dir, "scene.blend")) if built else None,
-                                **view_kw)
-                    if not _complete_passes(views, cfg.video_only, cfg.id_pass):
-                        raise RuntimeError("Render did not produce all requested frames and labels")
-                mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra=dict(renderer=cfg.renderer, id_pass=cfg.id_pass))
-            else:
-                if cfg.render:
-                    # Direct Blender runs outside the orchestrator have no
-                    # render marker. Both paths still require complete passes.
-                    if Path(clip_dir, RENDERED_MARKER).exists():
-                        ready = is_phase_done(clip_dir, "render", cfg)
-                    else:
-                        ready = _complete_passes(views, cfg.video_only, cfg.id_pass)
-                    if not ready or not _scene_available(clip_dir, cfg, {}):
-                        raise ValueError("Missing or changed render passes. Run --phase render again.")
-                    from .export.post import postprocess_frames
-                    for view in views:
-                        postprocess_frames(view)
-                    if not cfg.prune_intermediates and cfg.keep_frames:
-                        # Postprocessing changes RGB bytes and writes .post.json.
-                        # Keep the retained pass resumable if an export is damaged.
-                        mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra=dict(renderer=cfg.renderer))
-                finish_clip(cfg, clip_dir)
-        progress(f"[sim2rim] {phase} done in {time.time() - t_start:.1f}s → {out_dir}")
-        return os.path.realpath(out_dir)
-
-    with staged_clip(out_dir) as clip_dir:
-        prepare_clip(cfg, clip_dir, progress)
+    _require_prepared(out_dir, phase, cfg)
+    with staged_clip(out_dir, reuse=True, discard=_discard_for(phase)) as clip_dir:
         views = view_dirs(clip_dir)
-        if cfg.render:
-            t0 = time.time()
-            stage = "rgb" if cfg.video_only else ("all" if cfg.id_pass else "rgb_labels")
-            view_kw = {"views": views} if len(views) > 1 else {}
-            split_gpu = (stage in ("all", "rgb_labels") and eff_env.get("SIM2RIM_DEVICE", "cpu").lower() == "gpu"
-                         and eff_env.get("SIM2RIM_SPLIT_LABELS", "1") != "0")
-            if split_gpu:
-                gpu_stage = "rgb_id" if cfg.id_pass else "rgb"
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    rgb_f = pool.submit(run_blender, cfg, views[0], stage=gpu_stage,
-                                        log_path=os.path.join(views[0], "blender_rgb.log"), env=env or None, **view_kw)
-                    lbl_f = pool.submit(run_blender, cfg, views[0], stage="labels",
-                                        log_path=os.path.join(views[0], "blender_cpu.log"),
-                                        env={**env, "SIM2RIM_DEVICE": "cpu"}, **view_kw)
-                    rgb_f.result()
-                    lbl_f.result()
-            else:
-                run_blender(cfg, views[0], stage=stage, env=env or None, **view_kw)
-            if not _complete_passes(views, cfg.video_only, cfg.id_pass):
-                raise RuntimeError("Render did not produce all requested frames and labels")
-            progress(f"[sim2rim] blender done in {time.time() - t0:.1f}s")
-            from .export.post import postprocess_frames
+        if phase == "cpu-build":
+            _build_phase(cfg, clip_dir, views, env)
+        elif phase == "render":
+            _render_phase(cfg, clip_dir, views, env, out_dir)
+        else:
+            _finish_phase(cfg, clip_dir, views)
+    progress(f"[sim2rim] {phase} done in {time.time() - t_start:.1f}s → {out_dir}")
+    return os.path.realpath(out_dir)
+
+
+def _discard_for(phase):
+    """Keep only upstream artifacts when staging a single downstream phase."""
+    discard = {"video.mp4", "overlay.mp4", "labels", "master.jsonl", "cameras.json", DONE_MARKER}
+    if phase != "finish":
+        discard.update(("frames", "frames_id", RENDERED_MARKER))
+    if phase == "cpu-build":
+        discard.update(("scene.blend", "render_labels.json", CPU_READY_MARKER))
+    return discard
+
+
+def _build_phase(cfg, clip_dir, views, env):
+    if cfg.render:
+        view_kw = {"views": views} if len(views) > 1 else {}
+        stage = "build" if cfg.video_only else "build_labels"
+        run_blender(cfg, views[0], stage=stage, log_path=os.path.join(clip_dir, "blender_build.log"),
+                    env={**env, "SIM2RIM_DEVICE": "cpu"}, **view_kw)
+        if not cfg.video_only and not all(Path(v, "render_labels.json").is_file() for v in views):
+            raise RuntimeError("CPU build did not produce all requested ray labels")
+    mark_phase_done(clip_dir, CPU_READY_MARKER, cfg, extra={
+        "has_blend": cfg.render, "has_labels": cfg.render and not cfg.video_only,
+    })
+
+
+def _render_stage(cfg, *, separate_labels):
+    if cfg.video_only:
+        return "rgb"
+    if separate_labels:
+        return "rgb_id" if cfg.id_pass else "rgb"
+    return "all" if cfg.id_pass else "rgb_labels"
+
+
+def _render_phase(cfg, clip_dir, views, env, out_dir):
+    if cfg.render:
+        view_kw = {"views": views} if len(views) > 1 else {}
+        # An interrupted or stale build must never supply the labels
+        # or geometry for a fresh render.
+        built = is_phase_done(clip_dir, "cpu-build", cfg)
+        if not built:
+            Path(clip_dir, "scene.blend").unlink(missing_ok=True)
+            Path(clip_dir, CPU_READY_MARKER).unlink(missing_ok=True)
             for view in views:
-                postprocess_frames(view)
-        finish_clip(cfg, clip_dir)
-    clip_dir = os.path.realpath(out_dir)
-    progress(f"[sim2rim] clip done in {time.time() - t_start:.1f}s → {clip_dir}")
-    return clip_dir
+                Path(view, "render_labels.json").unlink(missing_ok=True)
+        stage = _render_stage(cfg, separate_labels=built)
+        run_blender(cfg, views[0], stage=stage, log_path=os.path.join(views[0], "blender_rgb.log"),
+                    env=env or None, load_blend=os.path.abspath(Path(out_dir, "scene.blend")) if built else None,
+                    **view_kw)
+        _check_render(cfg, views)
+    mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra={"renderer": cfg.renderer, "id_pass": cfg.id_pass})
+
+
+def _finish_phase(cfg, clip_dir, views):
+    if cfg.render:
+        # Direct Blender runs outside the orchestrator have no
+        # render marker. Both paths still require complete passes.
+        if Path(clip_dir, RENDERED_MARKER).exists():
+            ready = is_phase_done(clip_dir, "render", cfg)
+        else:
+            ready = _complete_passes(views, cfg.video_only, cfg.id_pass)
+        if not ready or not _scene_available(clip_dir, cfg, {}):
+            raise ValueError("Missing or changed render passes. Run --phase render again.")
+        _postprocess(views)
+        if not cfg.prune_intermediates and cfg.keep_frames:
+            # Postprocessing changes RGB bytes and writes .post.json.
+            # Keep the retained pass resumable if an export is damaged.
+            mark_phase_done(clip_dir, RENDERED_MARKER, cfg, extra=dict(renderer=cfg.renderer))
+    finish_clip(cfg, clip_dir)
+
+
+def _render_fresh(cfg, views, progress, env, eff_env):
+    """Render an entire new clip, optionally computing CPU ray labels alongside GPU frames."""
+    t0 = time.time()
+    stage = _render_stage(cfg, separate_labels=False)
+    view_kw = {"views": views} if len(views) > 1 else {}
+    split_gpu = (stage in ("all", "rgb_labels") and eff_env.get("SIM2RIM_DEVICE", "cpu").lower() == "gpu"
+                 and eff_env.get("SIM2RIM_SPLIT_LABELS", "1") != "0")
+    if split_gpu:
+        gpu_stage = _render_stage(cfg, separate_labels=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rgb_f = pool.submit(run_blender, cfg, views[0], stage=gpu_stage,
+                                log_path=os.path.join(views[0], "blender_rgb.log"), env=env or None, **view_kw)
+            lbl_f = pool.submit(run_blender, cfg, views[0], stage="labels",
+                                log_path=os.path.join(views[0], "blender_cpu.log"),
+                                env={**env, "SIM2RIM_DEVICE": "cpu"}, **view_kw)
+            rgb_f.result()
+            lbl_f.result()
+    else:
+        run_blender(cfg, views[0], stage=stage, env=env or None, **view_kw)
+    _check_render(cfg, views)
+    progress(f"[sim2rim] blender done in {time.time() - t0:.1f}s")
+    _postprocess(views)
+
+
+def _check_render(cfg, views):
+    if not _complete_passes(views, cfg.video_only, cfg.id_pass):
+        raise RuntimeError("Render did not produce all requested frames and labels")
+
+
+def _postprocess(views):
+    from .export.post import postprocess_frames
+    for view in views:
+        postprocess_frames(view)
+
+
+def prune_clip(clip_dir: str, *, keep_frames: bool = True) -> None:
+    """Remove bulky intermediate artifacts once final video and labels have been written."""
+    dirs = ("frames_id", "assets") if keep_frames else ("frames_id", "assets", "frames")
+    for sub in dirs:
+        if os.path.isdir(dd := os.path.join(clip_dir, sub)):
+            shutil.rmtree(dd)
+    for fn in ("blender.log", "blender_rgb.log", "blender_cpu.log", "blender_build.log",
+               "render_labels.json", "scene.blend", "scene.blend1"):
+        if os.path.exists(p := os.path.join(clip_dir, fn)):
+            os.remove(p)
 
 
 def clean_render_outputs(clip_dir):
@@ -1085,15 +778,3 @@ def encode_video(clip_dir, fps):
                     "-i", os.path.join(clip_dir, "frames", "rgb_%04d.jpg"), "-c:v", "libx264", "-preset", "fast",
                     "-crf", "18", "-pix_fmt", "yuv420p", out], check=True)
     return out
-
-
-def _json_default(o):
-    if isinstance(o, np.integer):
-        return int(o)
-    if isinstance(o, np.floating):
-        return float(o)
-    if isinstance(o, np.ndarray):
-        return o.tolist()
-    if isinstance(o, np.bool_):
-        return bool(o)
-    raise TypeError(type(o))

@@ -67,3 +67,27 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["env"]["SIM2RIM_DEVICE"], "cpu")
             self.assertIsNone(run.call_args.kwargs["timeout"])
             self.assertEqual(os.environ["SIM2RIM_DEVICE"], "gpu")
+
+    def test_failed_split_render_resets_assets_and_discards_preparation(self):
+        cfg = pipeline.ClipConfig()
+        override = {"SIM2RIM_DEVICE": "gpu", "SIM2RIM_SPLIT_LABELS": "1", "SIM2RIM_ASSETS_DIR": "worker"}
+        dest = self.root / "clip"
+
+        def prepare(cfg, folder, progress):
+            self.assertEqual(clip_cache.render_assets_dir.get(), "worker")
+            Path(folder, "scene.json").write_text("{}")
+
+        def render(cfg, view, stage, **kwargs):
+            if stage == "labels":
+                raise RuntimeError("failed ray pass")
+
+        token = clip_cache.render_assets_dir.set("outer")
+        self.addCleanup(clip_cache.render_assets_dir.reset, token)
+        with (patch.object(pipeline, "prepare_clip", prepare),
+              patch.object(pipeline, "run_blender", render),
+              patch.object(pipeline, "finish_clip") as finish):
+            with self.assertRaisesRegex(RuntimeError, "failed ray pass"):
+                pipeline.generate_clip(cfg, dest, env=override)
+            finish.assert_not_called()
+        self.assertFalse(dest.exists())
+        self.assertEqual(clip_cache.render_assets_dir.get(), "outer")
