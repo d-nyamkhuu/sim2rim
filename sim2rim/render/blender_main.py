@@ -57,6 +57,7 @@ def _apply_view_scene_settings(ctx: RenderContext) -> None:
         s.view_settings.look = rc.get("look", "None")
     except TypeError as exc:
         ctx.log(f"look {rc.get('look', 'None')!r} not available ({exc}); keeping {s.view_settings.look!r}")
+    s.render.motion_blur_shutter = rc.get("shutter", 0.10)
     s.view_settings.exposure = rc.get("exposure", 0.0)
     s.render.image_settings.quality = rc.get("jpeg_quality", 92)
 
@@ -194,7 +195,7 @@ def setup_render(ctx: RenderContext) -> None:
         if hasattr(cy, "use_camera_cull"):
             cy.use_camera_cull = True
             cy.camera_cull_margin = 0.15
-    r.use_motion_blur, r.motion_blur_shutter = rc.get("motion_blur", True), rc.get("shutter", 0.10)
+    r.use_motion_blur = rc.get("motion_blur", True)
     try:
         r.motion_blur_position = "CENTER"
     except (AttributeError, TypeError, ValueError) as exc:

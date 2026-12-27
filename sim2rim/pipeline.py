@@ -1149,11 +1149,18 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
     g = SimpleNamespace(c=res["court"], people=people, defense_scheme=res["replay_metadata"]["defense_scheme"])
     cam_kind = views[0] if views else cfg.camera or str(rng.choice(CAMERA_TYPES + ["broadcast_main"] * 4 + ["director"]))
     cut_frames = [i for i, f in enumerate(frames) if f["cut"]]
-    track = lambda kind, cr: camera_arrays(CameraOperator(g.c, cr, kind=kind, width=W, height=H, fps=cfg.fps)
-                                           .track(frames, cut_frames=cut_frames, events=res["events"]), W, H)
-    # A named camera gets the same draws alone, first or last in a rig.
-    camera_rng = deepcopy(rng)
-    cam = track(cam_kind, rng)
+    # Each named view continues its standalone camera stream for shutter and
+    # color settings. A different first camera must not change ball blur labels.
+    def track(kind):
+        cr = deepcopy(rng)
+        camera = CameraOperator(g.c, cr, kind=kind, width=W, height=H, fps=cfg.fps)
+        data = camera_arrays(camera.track(frames, cut_frames=cut_frames, events=res["events"]), W, H)
+        settings = dict(shutter=float(cr.uniform(0.06, 0.14)),
+                        exposure=float(np.clip(cr.normal(0, 0.12), -0.25, 0.25)),
+                        look=str(cr.choice(["None", "AgX - Base Contrast", "AgX - Base Contrast", "AgX - Medium High Contrast"])),
+                        jpeg_quality=int(cr.integers(88, 96)))
+        return data, settings
+
     # Own stream: player looks, kits and venue must not change when a motion edit shifts the camera's draws.
     scene = randomize_scene(cfg, g, np.random.default_rng([int(cfg.seed), 994]), clip_dir, env_type)
 
@@ -1174,14 +1181,11 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
         defense_scheme=g.defense_scheme, width=W, height=H, duration=cfg.duration,
         render=dict(engine=cfg.renderer, samples=cfg.samples or q["samples"],
                     motion_blur=q["motion_blur"] if cfg.motion_blur is None else cfg.motion_blur,
-                    max_bounces=q["max_bounces"], shutter=float(rng.uniform(0.06, 0.14)),
-                    exposure=float(np.clip(rng.normal(0, 0.12), -0.25, 0.25)), view_transform="AgX",
-                    look=str(rng.choice(["None", "AgX - Base Contrast", "AgX - Base Contrast", "AgX - Medium High Contrast"])),
-                    jpeg_quality=int(rng.integers(88, 96))),
+                    max_bounces=q["max_bounces"], view_transform="AgX"),
         people_meta=[dict(pid=p.pid, kind=p.kind, team=p.team, number=p.number, role=p.role, height=p.body.height,
                           build=p.build, hand=p.hand, left_handed=p.left_handed) for p in g.people],
         action_labels=[f["action"] for f in frames], loco_labels=[f["loco"] for f in frames],
-        ball_state=[f["ball_state"] for f in frames], events=res["events"], camera_kind_per_frame=cam["kind"],
+        ball_state=[f["ball_state"] for f in frames], events=res["events"],
         save_blend=cfg.save_blend, score=[list(f["score"]) for f in frames], clip_config=asdict(cfg),
     )
     if "selection" in res:
@@ -1205,9 +1209,9 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
         meta["buzzer_remaining"], gt["buzzer_remaining"] = remaining, np.array(remaining, dtype=float)
 
     multiview, entries = bool(views and len(views) > 1), []
-    cameras = {}
+    cameras, settings = {}, {}
     for kind in [cam_kind, *views[1:]]:
-        cdata = cam if kind == cam_kind else track(kind, deepcopy(camera_rng))
+        cdata, settings[kind] = track(kind)
         cameras[kind] = dict(kind=cdata["kind"], cam_K=cdata["K"].astype(np.float64), cam_R=cdata["R"],
                              cam_t=cdata["t"], cam_pos=cdata["pos"], cam_R_blender=cdata["R_blender"],
                              cam_f=cdata["f_mm"].astype(np.float32), cam_sensor=cdata["sensor_w"], cam_shot=cdata["shot_id"])
@@ -1232,7 +1236,8 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
                 entry["video"] = f"{rel}/video.mp4"
             entries.append(entry)
         np.savez_compressed(folder / "gt.npz", **world.view(kind))
-        scene_out = dict(portable, camera=kind, camera_kind_per_frame=cdata["kind"])
+        scene_out = dict(portable, camera=kind, camera_kind_per_frame=cdata["kind"],
+                         render=dict(portable["render"], **settings[kind]))
         with (folder / "scene.json").open("w") as f:
             json.dump(scene_out, f, default=_json_default)
     if multiview:

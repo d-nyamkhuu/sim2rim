@@ -147,6 +147,11 @@ for config, scale in (({"quality": "preview"}, 0.35), ({"quality": "draft"}, 0.3
     )
     bm.setup_render(setup_ctx)
     assert np.isclose(bpy.context.scene.eevee.shadow_resolution_scale, scale)
+# A camera swap must also switch the shutter used to compute blur labels.
+for shutter in (.062, .137):
+    setup_ctx.cfg["render"]["shutter"] = shutter
+    bm._apply_view_scene_settings(setup_ctx)
+    assert np.isclose(bpy.context.scene.render.motion_blur_shutter, shutter)
 # Exercise the render-stage hardware gate even on workstations with a real GPU.
 setup_ctx.stage = "rgb"
 software = Mock()

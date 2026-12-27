@@ -10,6 +10,32 @@ import numpy as np
 
 @unittest.skipUnless(all(find_spec(name) for name in ("cv2", "PIL", "scipy")), "requires the production extra")
 class ProductionTest(unittest.TestCase):
+    def test_camera_order_preserves_standalone_settings_and_blur(self):
+        from sim2rim import ClipConfig, generate_clip
+
+        names = ["broadcast_main", "tactical_wide"]
+        for quality in ("default", "preview"):
+            with self.subTest(quality=quality), TemporaryDirectory() as tmp:
+                standalone = {}
+                for i, order in enumerate(([names[0]], [names[1]], names, names[::-1])):
+                    root = Path(tmp) / str(i)
+                    rig = len(order) > 1
+                    cfg = ClipConfig(seed=1, duration=.1, fps=30, court="nba", start="halfcourt",
+                                     environment="gym", width=320, height=180, quality=quality,
+                                     camera=None if rig else order[0], cameras=order if rig else None,
+                                     render=False, mpfb=False, formats=[])
+                    generate_clip(cfg, str(root), progress=lambda _: None)
+                    for camera in order:
+                        folder = root / "views" / camera if rig else root
+                        render = json.loads((folder / "scene.json").read_text())["render"]
+                        rows = list(map(json.loads, (folder / "labels/master.jsonl").read_text().splitlines()))
+                        if rig:
+                            self.assertEqual((render, rows), standalone[camera])
+                        else:
+                            standalone[camera] = render, rows
+                            self.assertEqual(any(r["ball"]["blur_px"] for r in rows), quality == "default")
+                self.assertNotEqual(*(standalone[name][0]["shutter"] for name in names))
+
     def test_environments_and_labels(self):
         from rim.timeline import JOINTS
         from sim2rim import ClipConfig, generate_clip
