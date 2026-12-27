@@ -130,10 +130,10 @@ class Pool:
         ])
 
 
-def fit(domains, seed):
-    """Zero initial residual. Uniform weight per domain, fixed batch size and update count."""
+def fit(domains, seed, *, initial=None):
+    """One stage, resetting momentum. Uniform weight per domain with a fixed batch size and step count."""
     draws = [(pool, pool.draw(np.random.default_rng([seed, stream]), len(domains))) for stream, pool in domains.items()]
-    weights = np.zeros(draws[0][0].x.shape[1], dtype=np.float32)
+    weights = np.zeros(draws[0][0].x.shape[1], dtype=np.float32) if initial is None else initial.copy()
     velocity = np.zeros_like(weights)
     for step in range(STEPS):
         grad = np.zeros_like(weights)
@@ -149,26 +149,48 @@ def fit(domains, seed):
     return weights
 
 
-def training_sets(frames, groups):
+def eligible_frames(frames, first_only):
+    """Sort by decoded frame number within each recording when determining eligibility."""
+    if not first_only:
+        return list(range(len(frames)))
+    earliest = {}
+    for i, frame in enumerate(frames):
+        if frame.game not in earliest or frame.index < frames[earliest[frame.game]].index:
+            earliest[frame.game] = i
+    return sorted(earliest.values())
+
+
+def training_sets(frames, groups, eligible):
     for held, recordings in groups.items():
-        train = [i for i, f in enumerate(frames) if f.game not in recordings]
+        train = [i for i in eligible if frames[i].game not in recordings]
         test = [i for i, f in enumerate(frames) if f.game in recordings]
         yield held, train, test
 
 
-def experiment(out, frames, regions, groups, synthetic, seed):
+def real_heads(real, synthetic, common, seed, staged):
+    heads = {"real": fit({0: real}, seed)}
+    for name, pool in synthetic.items():
+        heads[f"mixed-{name}"] = fit({0: real, 1: pool}, seed)
+    if staged:
+        # Identical final real draws across all initializations. Real→real controls total updates.
+        starts = {"real": heads["real"], **{name: head for name, head in common.items() if head is not None}}
+        for name, initial in starts.items():
+            heads[f"{name}-then-real"] = fit({2: real}, seed, initial=initial)
+    return heads
+
+
+def experiment(out, frames, regions, groups, synthetic, seed, *, first_only=False, staged=False):
     out.mkdir()
     folds, pooled = {}, {}
+    eligible = eligible_frames(frames, first_only)
     common = {"pretrained": None}
     for name, pool in synthetic.items():
         common[f"synthetic-{name}"] = fit({1: pool}, seed)
         np.save(out / f"all-synthetic-{name}.npy", common[f"synthetic-{name}"])
     with (out / "detections.jsonl").open("w") as capped, (out / "uncapped.jsonl").open("w") as raw:
-        for fold, (held, train, test) in enumerate(training_sets(frames, groups)):
+        for fold, (held, train, test) in enumerate(training_sets(frames, groups, eligible)):
             real = Pool.from_examples((regions[i], frames[i].boxes) for i in train)
-            heads = {"real": fit({0: real}, seed)}
-            for name, pool in synthetic.items():
-                heads[f"mixed-{name}"] = fit({0: real, 1: pool}, seed)
+            heads = real_heads(real, synthetic, common, seed, staged)
             saved = {name: f"all-{name}.npy" for name in common if name != "pretrained"}
             for name, weights in heads.items():
                 saved[name] = f"fold{fold}-{name}.npy"
@@ -196,11 +218,11 @@ def experiment(out, frames, regions, groups, synthetic, seed):
         }
         print(seed, name, results[name]["all"], flush=True)
     # Separate deployment fits use every real game. Synthetic-only heads already use all their data.
-    all_real = Pool.from_examples((r, f.boxes) for r, f in zip(regions, frames, strict=True))
-    np.save(out / "all-real.npy", fit({0: all_real}, seed))
-    for name, pool in synthetic.items():
-        np.save(out / f"all-mixed-{name}.npy", fit({0: all_real, 1: pool}, seed))
+    all_real = Pool.from_examples((regions[i], frames[i].boxes) for i in eligible)
+    for name, head in real_heads(all_real, synthetic, common, seed, staged).items():
+        np.save(out / f"all-{name}.npy", head)
     return dict(seed=seed, folds=folds, results=results,
+                eligible_real_frames=[[frames[i].game, frames[i].index] for i in eligible],
                 deployment={name: f"all-{name}.npy" for name in pooled if name != "pretrained"},
                 heads_sha256={p.name: t.digest(p) for p in sorted(out.glob("*.npy"))})
 
@@ -239,11 +261,12 @@ def run(args):
         detector_sha256=t.digest(Path(__file__)), evaluator_sha256=t.digest(Path(t.__file__)),
         budget_per_fit=dict(steps=STEPS, positives_per_step=POSITIVES, negatives_per_step=NEGATIVES,
                             mixed_fraction_real=0.5, replacement=True, lr=LR, momentum=MOMENTUM, decay=DECAY),
+        first_only=args.first_only, extra_real_steps_for_then_real=STEPS if args.staged else 0,
         seeds=SEEDS, extraction_seconds=time.monotonic()-start,
     )
     for seed in SEEDS:
         out = args.out / str(seed)
-        report = experiment(out, frames, regions, groups, synthetic, seed)
+        report = experiment(out, frames, regions, groups, synthetic, seed, first_only=args.first_only, staged=args.staged)
         (out / "report.json").write_text(json.dumps(protocol | report, indent=2, allow_nan=False) + "\n")
     protocol.update(seconds=time.monotonic()-start, deployment=f"{SEEDS[0]}/all-mixed-varied.npy")
     if extract.device.type == "cuda":
@@ -287,6 +310,8 @@ if __name__ == "__main__":
     train.add_argument("--sources", type=Path, default=t.HERE / "nba_sources.json")
     for flag in ("real", "single", "varied"):
         train.add_argument(f"--{flag}", type=Path, required=True)
+    train.add_argument("--first-only", action="store_true", help="Fit on only the earliest annotated frame per training recording")
+    train.add_argument("--staged", action="store_true", help="Also compare pure-domain heads after a second real-only stage")
     train.set_defaults(command=run)
     infer = tasks.add_parser("predict")
     infer.add_argument("--video", type=Path, required=True)

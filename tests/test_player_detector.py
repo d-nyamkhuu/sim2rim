@@ -71,3 +71,21 @@ class PlayerDetectorTest(unittest.TestCase):
                     if name == "uncapped" and row["condition"] != "pretrained":
                         weights = np.load(out / fold["checkpoints"][row["condition"]])
                         self.assertEqual(row["detections"], json.loads(json.dumps(regions.ranked(weights))))
+
+    def test_first_annotation_limits_training_only(self):
+        frames = [d.t.Frame(g, i, "wide", "reset", None, None, []) for g in "abc" for i in (50, 12)]
+        eligible = d.eligible_frames(frames, first_only=True)
+        self.assertEqual(eligible, [1, 3, 5])
+        splits = list(d.training_sets(frames, {"one": ["a", "b"], "two": ["c"]}, eligible))
+        self.assertEqual(splits, [("one", [5], [0, 1, 2, 3]), ("two", [1, 3], [4, 5])])
+
+    def test_stages_reset_momentum_and_share_draws(self):
+        regions = example(8)
+        pool = d.Pool.from_examples([(regions, regions.boxes[:3])])
+        first = d.fit({0: pool}, 17)
+        common = {"pretrained": None, "synthetic-varied": first.copy()}
+        heads = d.real_heads(pool, {"varied": pool}, common, 17, staged=True)
+        np.testing.assert_array_equal(heads["real"], first)
+        np.testing.assert_array_equal(common["synthetic-varied"], first)
+        np.testing.assert_array_equal(heads["real-then-real"], heads["synthetic-varied-then-real"])
+        self.assertFalse(np.array_equal(heads["real-then-real"], first))
