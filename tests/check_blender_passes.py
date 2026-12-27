@@ -188,6 +188,10 @@ with patch.dict(sys.modules, gpu=software), patch.dict(os.environ):
 
 # Exercise CPU fallback independently of the actual devices on the worker.
 prefs = Mock(devices=[])
+driver_ok = True
+# Entries 1, 2 and 8 of a Cycles device tuple are its type, id and whether the driver is supported.
+prefs.get_device_list.side_effect = lambda typ: [
+    (getattr(d, "name", "CPU"), d.type, d.id, *[False] * 5, driver_ok) for d in prefs.devices if d.type in (typ, "CPU")]
 addons = {"cycles": SimpleNamespace(preferences=prefs)}
 scene = SimpleNamespace(cycles=SimpleNamespace(device="GPU"))
 with patch.object(bm, "bpy", Mock(context=Mock(preferences=Mock(addons=addons)))), patch.dict(os.environ):
@@ -205,14 +209,25 @@ with patch.object(bm, "bpy", Mock(context=Mock(preferences=Mock(addons=addons)))
     else:
         raise AssertionError("Cycles silently selected CPU for an explicit GPU request")
 
-    cuda = SimpleNamespace(type="CUDA", use=False, name="Test GPU")
-    cpu = SimpleNamespace(type="CPU", use=True)
+    cuda = SimpleNamespace(type="CUDA", id="gpu0", use=False, name="Test GPU")
+    cpu = SimpleNamespace(type="CPU", id="CPU", use=True)
     prefs.devices = [cpu, cuda]
     for mode in ("gpu", "auto"):
         os.environ["SIM2RIM_DEVICE"] = mode
         scene.cycles.device, cuda.use, cpu.use = "CPU", False, True
         bm.setup_device(setup_ctx, scene)
         assert scene.cycles.device == "GPU" and cuda.use and not cpu.use
+    driver_ok = False
+    os.environ["SIM2RIM_DEVICE"] = "gpu"
+    try:
+        bm.setup_device(setup_ctx, scene)
+    except RuntimeError as exc:
+        assert "Test GPU is too old" in str(exc), exc
+    else:
+        raise AssertionError("Cycles would render on the CPU with an unsupported driver")
+    os.environ["SIM2RIM_DEVICE"] = "auto"
+    bm.setup_device(setup_ctx, scene)
+    assert scene.cycles.device == "CPU"
     for mode in ("cpu", None):
         if mode is None:
             del os.environ["SIM2RIM_DEVICE"]

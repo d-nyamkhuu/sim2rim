@@ -109,8 +109,9 @@ python -m sim2rim verify out/arena
 
 Use `arena`, `gym`, `practice` or `outdoor` for the environment and `nba`, `wnba`, `ncaa` or
 `fiba` for the court. Omitting them enables seeded sampling. The default renderer is Cycles.
-Set `SIM2RIM_DEVICE=gpu` on a GPU worker. EEVEE and the Workbench instance-ID pass need a
-working graphics context. Keep the ID pass enabled for segmentation. A three-frame test checks
+Set `SIM2RIM_DEVICE=gpu` on a GPU worker. Blender 5.3 needs NVIDIA driver 580 or newer for
+Cycles, and an older driver stops the job instead of rendering on the CPU. EEVEE and the
+Workbench instance-ID pass need a working graphics context. Keep the ID pass enabled for segmentation. A three-frame test checks
 integration only. Evaluate detector transfer on reserved real footage separately.
 
 For a broadcast clip, a director clip and a three-clip dataset with a contact

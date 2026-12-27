@@ -57,6 +57,57 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in close.call_args_list], [first, other])
             self.assertFalse(_DAEMON_WORKERS)
 
+    def test_interrupted_job_cannot_answer_the_next_one(self):
+        import sys
+        from unittest.mock import MagicMock
+
+        # Each reply names its job, after the noise that Blender prints while it works.
+        script = self.root / "daemon.py"
+        script.write_text(
+            "import json, sys, time\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if req.get('cmd') == 'quit': break\n"
+            "    print('working', flush=True); time.sleep(.2)\n"
+            "    print('__SIM2RIM_DONE__ ' + json.dumps(dict(ok=False, error=req['job'])), flush=True)\n")
+        daemon = pipeline.BlenderDaemon([sys.executable])
+        daemon.cmd = [sys.executable, str(script)]
+        self.addCleanup(daemon.close)
+        full = MagicMock()
+        full.__enter__.return_value.write.side_effect = [None, OSError(28, "No space left on device")]
+        with patch("sim2rim.pipeline_blender.open", return_value=full, create=True), self.assertRaises(OSError):
+            daemon.run_job(dict(job="first"), "log")
+        for job in ("second", "third"):
+            with self.assertRaisesRegex(RuntimeError, f"blender failed: {job}"):
+                daemon.run_job(dict(job=job), str(self.root / "log"), timeout=20)
+        # A reported failure is a clean end, so the warm process stays.
+        self.assertIsNone(daemon.proc.poll())
+
+    def test_mpfb_check_only_remembers_a_clear_answer(self):
+        import subprocess
+        from types import SimpleNamespace
+        from sim2rim.pipeline_blender import _MPFB_OK, _mpfb_cmd
+
+        cfg = pipeline.ClipConfig(blender_cmd="blender")
+        reply = lambda text, code=0: SimpleNamespace(stdout=text, stderr="", returncode=code)
+        slow = subprocess.TimeoutExpired("blender", 120)
+        with patch.dict(_MPFB_OK, clear=True), patch.object(pipeline.subprocess, "run") as run:
+            run.side_effect = [slow, reply("Segmentation fault", -11)]
+            with self.assertRaisesRegex(RuntimeError, "could not check Blender for MPFB.*-11"):
+                _mpfb_cmd(cfg)
+            self.assertFalse(_MPFB_OK)
+            run.side_effect = [slow, reply("MPFB_PRESENT")]
+            self.assertEqual(_mpfb_cmd(cfg), ["blender"])
+            run.side_effect = AssertionError("asked twice")
+            self.assertEqual(_mpfb_cmd(cfg), ["blender"])
+            _MPFB_OK.clear()
+            run.side_effect = [reply("MPFB_MISSING")]
+            self.assertIsNone(_mpfb_cmd(cfg))
+            self.assertIsNone(_mpfb_cmd(cfg))
+            _MPFB_OK.clear()
+            run.side_effect = FileNotFoundError("blender")
+            self.assertIsNone(_mpfb_cmd(cfg))
+
     def test_one_shot_worker_forwards_range_and_environment(self):
         cfg = pipeline.ClipConfig(blender_cmd="blender")
         env = dict(SIM2RIM_BLENDER_DAEMON="0", SIM2RIM_DEVICE="cpu", SIM2RIM_BLENDER_TIMEOUT="0")

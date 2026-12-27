@@ -74,6 +74,7 @@ def _requested_device() -> str:
 
 def setup_device(ctx: RenderContext, s) -> None:
     want = _requested_device()
+    outdated = {}
     if want != "cpu":
         prefs = bpy.context.preferences.addons["cycles"].preferences
         for typ in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
@@ -82,14 +83,23 @@ def setup_device(ctx: RenderContext, s) -> None:
             except TypeError:
                 continue
             prefs.get_devices()
-            if (devs := [d for d in prefs.devices if d.type == typ]):
+            # Cycles still lists a GPU whose driver is too old, then renders on the CPU without an error.
+            # Entry 8 of each device tuple says whether the driver is supported.
+            listed = [d for d in prefs.get_device_list(typ) if d[1] == typ]
+            usable = {d[2] for d in listed if len(d) < 9 or d[8]}
+            outdated.update({d[0]: None for d in listed if d[2] not in usable})
+            if (devs := [d for d in prefs.devices if d.type == typ and d.id in usable]):
                 for d in prefs.devices:
-                    d.use = d.type == typ
+                    d.use = d.type == typ and d.id in usable
                 s.cycles.device = "GPU"
                 ctx.log("cycles device", typ, [d.name for d in devs])
                 return
+        reason = (f"the driver for {', '.join(outdated)} is too old for Blender {bpy.app.version_string}. "
+                  "For NVIDIA cards, Blender 5.3 needs driver 580 or newer" if outdated else "Cycles found no GPU device")
         if want == "gpu":
-            raise RuntimeError("SIM2RIM_DEVICE=gpu but Cycles found no GPU device")
+            raise RuntimeError(f"SIM2RIM_DEVICE=gpu but {reason}")
+        if outdated:
+            ctx.log(f"cycles cannot use the GPU: {reason}")
     s.cycles.device = "CPU"
     ctx.log("cycles device CPU")
 

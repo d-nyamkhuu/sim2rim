@@ -28,10 +28,26 @@ def _mpfb_cmd(cfg):
         probe = list(cmd) + ["-b", "--factory-startup", "-noaudio", "--python-expr",
                              "import addon_utils; m=[x.__name__ for x in addon_utils.modules()]; "
                              "print('MPFB_PRESENT' if 'bl_ext.user_default.mpfb' in m else 'MPFB_MISSING')"]
-        try:
-            _MPFB_OK[cmd] = "MPFB_PRESENT" in subprocess.run(probe, capture_output=True, text=True, timeout=120).stdout
-        except Exception:
-            _MPFB_OK[cmd] = False
+        # Only a clear answer is remembered. Treating a slow or crashed probe as "missing" would give
+        # the rest of the run other bodies than the seed chose.
+        for _ in range(2):
+            try:
+                out = subprocess.run(probe, capture_output=True, text=True, errors="replace", timeout=120)
+            except subprocess.TimeoutExpired:
+                problem = "Blender did not answer within 120 s"
+                continue
+            except FileNotFoundError:
+                return None  # A preparation host can lack the render worker's Blender.
+            except OSError as exc:
+                problem = str(exc)
+                continue
+            if "MPFB_PRESENT" in out.stdout or "MPFB_MISSING" in out.stdout:
+                _MPFB_OK[cmd] = "MPFB_PRESENT" in out.stdout
+                break
+            problem = f"Blender exited with {out.returncode}: {(out.stderr or out.stdout)[-500:].strip()}"
+        else:
+            raise RuntimeError(f"could not check Blender for MPFB ({problem}). "
+                               "Check the Blender command, or pass --no-mpfb for reduced-detail bodies.")
     return list(cmd) if _MPFB_OK[cmd] else None
 
 
@@ -81,43 +97,54 @@ class BlenderDaemon:
         lines.put("")
 
     def run_job(self, req: dict, log_path: str, timeout: float | None = None) -> None:
-        import queue
         with self._lock:
-            proc = self._ensure()
-            assert proc.stdin is not None and proc.stdout is not None
-            with open(log_path, "a") as lf:
-                lf.write(f"$ [daemon] {json.dumps(req)}\n")
-                lf.flush()
+            answered = False
+            try:
+                res = self._exchange(req, log_path, timeout)
+                answered = True
+            finally:
+                # Blender may still be working on this job. Its late reply would answer the next one.
+                if not answered:
+                    self._kill()
+            if not res.get("ok"):
+                raise RuntimeError(f"blender failed: {res.get('error', 'unknown error')}")
+
+    def _exchange(self, req: dict, log_path: str, timeout: float | None) -> dict:
+        import queue
+        proc = self._ensure()
+        assert proc.stdin is not None and proc.stdout is not None
+        with open(log_path, "a") as lf:
+            lf.write(f"$ [daemon] {json.dumps(req)}\n")
+            lf.flush()
+            try:
+                proc.stdin.write(json.dumps(req) + "\n")
+                proc.stdin.flush()
+            except BrokenPipeError:
+                self.close()
+                proc = self._ensure()
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(json.dumps(req) + "\n")
+                proc.stdin.flush()
+            deadline = None if timeout is None else time.monotonic() + timeout
+            lines = self._lines
+            while True:
                 try:
-                    proc.stdin.write(json.dumps(req) + "\n")
-                    proc.stdin.flush()
-                except BrokenPipeError:
-                    self.close()
-                    proc = self._ensure()
-                    assert proc.stdin is not None and proc.stdout is not None
-                    proc.stdin.write(json.dumps(req) + "\n")
-                    proc.stdin.flush()
-                deadline = None if timeout is None else time.monotonic() + timeout
-                lines = self._lines
-                while True:
-                    try:
-                        line = lines.get(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
-                    except queue.Empty:
-                        self.proc = None
-                        proc.kill()
-                        proc.wait()
-                        raise TimeoutError(f"blender daemon job exceeded {timeout:.0f}s; killed") from None
-                    if not line:
-                        rc = proc.wait()
-                        self.proc = None
-                        raise RuntimeError(f"blender daemon exited unexpectedly ({rc})")
-                    if line.startswith(_DAEMON_SENTINEL):
-                        res = json.loads(line[len(_DAEMON_SENTINEL):])
-                        if not res.get("ok"):
-                            raise RuntimeError(f"blender failed: {res.get('error', 'unknown error')}")
-                        return
-                    lf.write(line)
-                    lf.flush()
+                    line = lines.get(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise TimeoutError(f"blender daemon job exceeded {timeout:.0f}s; killed") from None
+                if not line:
+                    raise RuntimeError(f"blender daemon exited unexpectedly ({proc.wait()})")
+                if line.startswith(_DAEMON_SENTINEL):
+                    return json.loads(line[len(_DAEMON_SENTINEL):])
+                lf.write(line)
+                lf.flush()
+
+    def _kill(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
 
     def close(self) -> None:
         proc = self.proc
