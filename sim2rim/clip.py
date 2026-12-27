@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from .core.paths import clip_root_dir, relocate_paths
+from .sim.events import after_last_sample
 from .sim.interactions import InteractionState
 from .world import CAMERA_FIELDS, WORLD_FILE, WorldTimeline
 
@@ -165,7 +166,7 @@ def _slice_clock(scene, gt, first, last, fps):
             result["tick"] = row["tick"] - begin
             if "t" in row:
                 result["t"] = result["tick"] / hz + clock["tick_offset_s"]
-            if frame > last:
+            if frame > last or after_last_sample(result, clock, (last - first) / fps):
                 # The last video frame can end after its sole visual sample.
                 result["observed"] = False
             for key, value in row.get("attrs", {}).copy().items():

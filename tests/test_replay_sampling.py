@@ -89,6 +89,18 @@ class ReplaySamplingTests(unittest.TestCase):
         self.assertEqual(low["events"][0]["tick"], 5)
         self.assertEqual(low["events"][0]["frame"], 2)
 
+    def test_legacy_events_without_visibility_are_checked_on_the_native_grid(self):
+        replay = example()
+        replay.selection = {"required_event": "catch", "tick": 5}
+        low = replay.sample(60)
+        self.assertFalse(low["events"][0]["observed"])
+        self.assertNotIn("selection", low)
+        self.assertTrue(replay.sample(120)["events"][0]["observed"])
+        legacy = replay.sample(60, legacy_timing=True)
+        self.assertNotIn("observed", legacy["events"][0])
+        self.assertEqual(legacy["selection"]["frame"], 2)
+        self.assertNotIn("observed", replay.events[0])
+
     def test_slide_metric_excludes_cuts_and_airborne_frames(self):
         xyz = np.zeros((5, 1, 29, 3))
         xyz[:, 0, :, 0] = np.array([0, 1, 4, 8, 12])[:, None]

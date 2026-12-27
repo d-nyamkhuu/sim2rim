@@ -13,6 +13,7 @@ from ..assets.gfx import parallel_map
 from ..camera import distort_pixels, floor_homography, project, warp_radial
 from ..core.court import get_court
 from ..core.skeleton import COCO17_IDX, HALPE26_IDX, J
+from ..sim.events import after_last_sample
 from ..sim.footwork import GatherTracker
 from ..sim.interactions import InteractionState
 from ..world import read_world_view
@@ -444,8 +445,11 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
     ext_kp, rf = court.keypoints(), court.roboflow33()
     ext_names, ext_xyz, rf_xyz = [n for n, _ in ext_kp], np.stack([p for _, p in ext_kp]), np.stack([p for _, p in rf])
 
+    clock, last_time = meta.get("clock", {}), (T - 1) / meta["fps"]
     events_by_frame = [[] for _ in range(T)]
     for event in meta["events"]:
+        if after_last_sample(event, clock, last_time):
+            event["observed"] = False
         if 0 <= event["frame"] < T:
             events_by_frame[event["frame"]].append(event)
 
@@ -576,7 +580,7 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
     if synchronized:
         clip.update(clip_id=f"{Path(clip_dir).resolve().parent.parent.name}_{meta['camera']}",
                     synchronized_cameras=meta["clip_config"]["cameras"])
-    if "selection" in meta:
+    if "selection" in meta and not after_last_sample(meta["selection"], clock, last_time):
         clip["selection"] = meta["selection"]
     return clip, out
 

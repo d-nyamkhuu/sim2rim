@@ -89,6 +89,14 @@ def event_selector(name):
     return event, kind or None, None
 
 
+def after_last_sample(row, clock, last_time):
+    """A v1 fixed-clock event may be clamped to a frame preceding its tick."""
+    hz = clock.get("tick_hz")
+    if not hz or "tick" not in row:
+        return False
+    return row["tick"] / hz + clock.get("tick_offset_s", 0.0) > last_time + 1e-9
+
+
 def matching_event(events, selector):
     event_type, kind, points = selector
     kinds = kind if isinstance(kind, tuple) else (kind,)

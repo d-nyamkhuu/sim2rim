@@ -115,7 +115,9 @@ class Replay:
         events = deepcopy(self.events)
         for event in events:
             event["frame"] = output_frame(event["tick"])
-            if "observed" in event:
+            if not legacy_timing:
+                event["observed"] = int(event["tick"]) * scale <= (n - 1) * step
+            elif "observed" in event:
                 event["observed"] = event["t"] <= frames[event["frame"]]["t"] + 1e-9
         result = {
             "frames": frames,

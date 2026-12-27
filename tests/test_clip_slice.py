@@ -136,6 +136,38 @@ class SliceTest(unittest.TestCase):
         self.assertEqual(origin["required_events"], ["made", "catch"])
         self.assertEqual(again.scene["events"][-1]["tick"], 430)
 
+    @unittest.skipUnless(
+        all(find_spec(lib) for lib in ("PIL", "cv2", "scipy")), "requires production extra"
+    )
+    def test_legacy_tail_clamped_to_last_frame_is_unseen_in_archive_and_slice(self):
+        from sim2rim import ClipConfig
+        from sim2rim.export.formats import export_all
+        from sim2rim.pipeline import prepare_clip
+
+        source = Clip(self.root / "legacy")
+        cfg = ClipConfig(start="halfcourt", duration=.25, fps=24, render=False, mpfb=False)
+        prepare_clip(cfg, str(source.path), progress=lambda _: None)
+        # v1 recorded no observed flag and clamped tick 29 to frame 5 (tick 25).
+        scene = source.scene
+        event = dict(type="catch", team=0, player=2, other=0, attrs={}, tick=29, t=29 / 120, frame=5)
+        scene["events"] = [event]
+        scene["selection"] = dict(required_event="catch", tick=29, frame=5)
+        scene["clip_config"]["required_event"] = "catch"
+        source.scene_path.write_text(json.dumps(scene))
+        for clip in (source, source.slice(2, 5, self.dst)):
+            meta, frames = export_all(clip.path, formats=("events",), rendered=False, id_pass=False)
+            self.assertNotIn("selection", meta)
+            self.assertFalse(frames[-1]["events"][0]["observed"])
+            path = clip.path / "labels/events/Labels-v2.json"
+            self.assertEqual(json.loads(path.read_text())["annotations"][0]["visibility"], "not shown")
+        self.assertEqual(source.scene, scene)
+        cut = Clip(self.dst).scene
+        self.assertEqual(cut["events"][0]["tick"], 19)
+        self.assertFalse(cut["events"][0]["observed"])
+        self.assertNotIn("selection", cut)
+        self.assertIsNone(cut["clip_config"]["required_event"])
+        self.assertEqual(cut["replay_metadata"]["origin"]["selection"], scene["selection"])
+
     def test_fractional_tick_origin_survives_repeated_slices(self):
         self.scene.update(fps=29.97, events=[{"frame": 11, "tick": 42, "t": 42 / 120, "type": "catch"}])
         self.scene.pop("selection")
