@@ -109,7 +109,7 @@ The staged study uses 300 initial steps followed by 300 real-only steps, carryin
 | Initial data | Full, 300 steps | Full, then real | Limited, 300 steps | Limited, then real |
 | --- | ---: | ---: | ---: | ---: |
 | Real | 74.47 / 76.08 | 75.41 / 76.95 | 78.52 / 78.59 | 78.64 / 78.81 |
-| Synthetic single | 59.01 / 60.31 | 73.25 / 75.30 | 59.01 / 60.31 | 73.38 / 74.51 |
+| Synthetic single | 59.01 / 60.31 | 73.25 / 75.30 | 59.01 / 60.31 | 73.38 / 74.37 |
 | Synthetic varied | 67.07 / 68.70 | 71.38 / 73.22 | 67.07 / 68.70 | 72.80 / 73.69 |
 | Synthetic arena | 72.82 / 74.90 | 72.55 / 74.20 | — | — |
 | Mixed single | 73.33 / 74.55 | — | 71.39 / 72.36 | — |
