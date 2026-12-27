@@ -12,6 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sim2rim import simulate
 from sim2rim.core.skeleton import J
+from sim2rim.sim.diagnostics import planted_speed
 from sim2rim.sim.events import EventNotFound, event_selector, matching_event
 from tools.motion_metrics import contact_skate
 
@@ -51,7 +52,12 @@ def measure(result, kind):
     jt = np.stack([f["joints"][pid] for f in frames[first:land]]).astype(float)
     feet = np.stack([f["foot_contact"][pid] for f in frames[first : takeoff + 1]]).astype(bool)
     n = takeoff - first
-    skate = contact_skate(jt[: n + 1, None], air[first : takeoff + 1, None], np.zeros(n + 1, bool), fps)
+    approach = jt[: n + 1, None]
+    airborne = air[first : takeoff + 1, None]
+    cuts = np.zeros(n + 1, bool)
+    skate = planted_speed(approach, feet[:, None], airborne, cuts, fps)
+    skate = skate[np.isfinite(skate)]
+    legacy = contact_skate(approach, airborne, cuts, fps)
     ankles = jt[:, [J["l_ankle"], J["r_ankle"]]]
     axis = jt[n:, J["head_top"]] - ankles[n:].mean(axis=1)
     tilt = np.degrees(np.arctan2(np.linalg.norm(axis[:, :2], axis=1), axis[:, 2]))
@@ -69,6 +75,8 @@ def measure(result, kind):
         pre=n / fps,
         plants=int((~feet[:-1] & feet[1:]).sum()),
         skate=float(np.percentile(skate, 90)) if skate.size else 0.0,
+        planted_intervals=len(skate),
+        legacy_skate=float(np.percentile(legacy, 90)) if legacy.size else 0.0,
         both_high=int((ankles[:n, :, 2].min(axis=1) > 0.16).sum()),
         tilt_air=float(tilt.max()),
     )
@@ -122,6 +130,7 @@ def main(argv=None):
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--gate", help="Comma-separated baseline JSON files")
+    parser.add_argument("--legacy-skate", action="store_true", help="Use the original height-based contact estimate for skate")
     args = parser.parse_args(argv)
     kinds = args.kinds.split(",")
     if not set(kinds).issubset(KINDS) or len(set(kinds)) != len(kinds):
@@ -138,6 +147,10 @@ def main(argv=None):
     else:
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             rows = list(pool.map(one, jobs))
+    if args.legacy_skate:
+        for row in rows:
+            if row["ok"]:
+                row["skate"] = row["legacy_skate"]
     report = summary(rows)
     failed = False
     for row in rows:
@@ -152,7 +165,7 @@ def main(argv=None):
             failed |= bool(errors)
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps(dict(rows=rows, summary=report), indent=2, allow_nan=False) + "\n")
+        args.json.write_text(json.dumps(dict(rows=rows, summary=report, legacy_skate=args.legacy_skate), indent=2, allow_nan=False) + "\n")
     return int(failed)
 
 

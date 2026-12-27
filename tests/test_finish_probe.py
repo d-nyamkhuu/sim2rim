@@ -10,6 +10,9 @@ class FinishProbeTests(unittest.TestCase):
         result = probe.measure(game, "euro_step")
         self.assertTrue(result["made"])
         self.assertGreater(result["pre"], 0)
+        self.assertGreater(result["planted_intervals"], 0)
+        self.assertLess(result["skate"], 0.1)
+        self.assertGreater(result["legacy_skate"], 1.0)
         self.assertGreater(result["gather"], result["release"])
         row = dict(kind="euro_step", ok=True, **result)
         stats = probe.summary([row, row, dict(kind="euro_step", ok=False)])["euro_step"]
