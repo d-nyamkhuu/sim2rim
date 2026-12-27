@@ -119,3 +119,25 @@ class PlayerDetectorTest(unittest.TestCase):
                 d.cv2.imwrite(str(args.image), np.zeros((360, 640, 3), np.uint8))
                 d.predict(args)
                 self.assertEqual(json.loads(args.out.read_text())["detections"], [[1.0, [20, 0, 40, 60]]])
+
+    def test_unique_labels_respect_partial_players_and_proposal_order(self):
+        # Two halves touching the image boundary each meet the exact 0.50 IoU cutoff.
+        r = example(2)
+        target = np.array([[0, 0, 40, 60]], float)
+        ordinary = d.Pool.from_examples([(r, target)])
+        self.assertEqual(ordinary.labels.tolist(), [True, True])
+        unique = d.Pool.from_examples([(r, target)], one_to_one=True)
+        self.assertEqual(unique.labels.tolist(), [False, True])
+        r.logits[:] = 0
+        self.assertEqual(d.Pool.from_examples([(r, target)], one_to_one=True).labels.tolist(), [True, False])
+        empty = d.Pool.from_examples([(r, np.empty((0, 4)))], one_to_one=True)
+        self.assertFalse(empty.labels.any())
+
+    def test_unique_labels_match_second_best_unclaimed_player(self):
+        # The second proposal's best match is already taken. A neighboring player still qualifies.
+        r = example(3)
+        r.boxes[:] = [[0, 0, 12, 60], [4, 0, 24, 60], [12, 0, 32, 60]]
+        r.logits[:] = [3, 2, 1]
+        target = np.array([[0, 0, 20, 60], [10, 0, 30, 60]], float)
+        pool = d.Pool.from_examples([(r, target)], one_to_one=True)
+        self.assertEqual(pool.labels.tolist(), [True, True, False])

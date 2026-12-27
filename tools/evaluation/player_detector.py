@@ -110,11 +110,18 @@ class Pool:
     labels: np.ndarray
 
     @classmethod
-    def from_examples(cls, examples):
+    def from_examples(cls, examples, *, one_to_one=False):
         rows = []
         for region, target in examples:
-            best = t.iou(region.boxes, target).max(axis=1, initial=0.0)
-            rows.append((region.features, region.logits, best >= 0.5))
+            if one_to_one:
+                # Train once against frozen COCO ordering, before the evaluation cap.
+                # Restore feature row order, including stable ties.
+                _, matches = t.match(target, region.ranked())
+                labels = np.empty(len(region.logits), dtype=bool)
+                labels[np.argsort(-region.logits, kind="stable")] = [hit for _, hit in matches]
+            else:
+                labels = t.iou(region.boxes, target).max(axis=1, initial=0.0) >= 0.5
+            rows.append((region.features, region.logits, labels))
         if not rows:
             raise ValueError("Missing training frames")
         return cls(*(np.concatenate(column) for column in zip(*rows, strict=True)))
@@ -180,9 +187,12 @@ def real_heads(real, synthetic, common, seed, staged):
     return heads
 
 
-def experiment(out, frames, regions, groups, synthetic, seed, *, first_only=False, staged=False):
+def experiment(out, frames, regions, groups, synthetic, seed, *, first_only=False, staged=False, one_to_one=False):
     out.mkdir()
     folds, pooled = {}, {}
+    def real_pool(indices):
+        return Pool.from_examples(((regions[i], frames[i].boxes) for i in indices), one_to_one=one_to_one)
+
     eligible = eligible_frames(frames, first_only)
     common = {"pretrained": None}
     for name, pool in synthetic.items():
@@ -190,7 +200,7 @@ def experiment(out, frames, regions, groups, synthetic, seed, *, first_only=Fals
         np.save(out / f"all-synthetic-{name}.npy", common[f"synthetic-{name}"])
     with (out / "detections.jsonl").open("w") as capped, (out / "uncapped.jsonl").open("w") as raw:
         for fold, (held, train, test) in enumerate(training_sets(frames, groups, eligible)):
-            real = Pool.from_examples((regions[i], frames[i].boxes) for i in train)
+            real = real_pool(train)
             heads = real_heads(real, synthetic, common, seed, staged)
             saved = {name: f"all-{name}.npy" for name in common if name != "pretrained"}
             for name, weights in heads.items():
@@ -219,7 +229,7 @@ def experiment(out, frames, regions, groups, synthetic, seed, *, first_only=Fals
         }
         print(seed, name, results[name]["all"], flush=True)
     # Separate deployment fits use every real game. Synthetic-only heads already use all their data.
-    all_real = Pool.from_examples((regions[i], frames[i].boxes) for i in eligible)
+    all_real = real_pool(eligible)
     for name, head in real_heads(all_real, synthetic, common, seed, staged).items():
         np.save(out / f"all-{name}.npy", head)
     return dict(seed=seed, folds=folds, results=results,
@@ -254,7 +264,7 @@ def run(args):
     for name, source in (("single", args.single), ("varied", args.varied)):
         ledger[name] = []
         examples = t.synthetic_frames(source, ledger[name], color=True)
-        pool = synthetic[name] = Pool.from_examples((extract(image), boxes) for image, boxes in examples)
+        pool = synthetic[name] = Pool.from_examples(((extract(image), boxes) for image, boxes in examples), one_to_one=args.one_to_one)
         print(name, len(ledger[name]), "clips", len(pool.labels), "regions", int(pool.labels.sum()), "positives", flush=True)
     protocol = dict(
         extractor=extract.info, sources=games, labels_sha256=t.digest(args.labels), frame_cache_sha256=cache_hash,
@@ -262,12 +272,13 @@ def run(args):
         detector_sha256=t.digest(Path(__file__)), evaluator_sha256=t.digest(Path(t.__file__)),
         budget_per_fit=dict(steps=STEPS, positives_per_step=POSITIVES, negatives_per_step=NEGATIVES,
                             mixed_fraction_real=0.5, replacement=True, lr=LR, momentum=MOMENTUM, decay=DECAY),
-        first_only=args.first_only, extra_real_steps_for_then_real=STEPS if args.staged else 0,
+        one_to_one=args.one_to_one, first_only=args.first_only, extra_real_steps_for_then_real=STEPS if args.staged else 0,
         seeds=SEEDS, extraction_seconds=time.monotonic()-start,
     )
     for seed in SEEDS:
         out = args.out / str(seed)
-        report = experiment(out, frames, regions, groups, synthetic, seed, first_only=args.first_only, staged=args.staged)
+        report = experiment(out, frames, regions, groups, synthetic, seed,
+                            first_only=args.first_only, staged=args.staged, one_to_one=args.one_to_one)
         (out / "report.json").write_text(json.dumps(protocol | report, indent=2, allow_nan=False) + "\n")
     protocol.update(seconds=time.monotonic()-start, deployment=f"{SEEDS[0]}/all-mixed-varied.npy")
     if extract.device.type == "cuda":
@@ -333,6 +344,7 @@ if __name__ == "__main__":
         train.add_argument(f"--{flag}", type=Path, required=True)
     train.add_argument("--first-only", action="store_true", help="Fit on only the earliest annotated frame per training recording")
     train.add_argument("--staged", action="store_true", help="Also compare pure-domain heads after a second real-only stage")
+    train.add_argument("--one-to-one", action="store_true", help="Label proposals greedily in frozen COCO person score order")
     train.set_defaults(command=run)
     infer = tasks.add_parser("predict")
     media = infer.add_mutually_exclusive_group(required=True)
