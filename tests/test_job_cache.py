@@ -433,7 +433,7 @@ class JobTests(unittest.TestCase):
             env = {"SIM2RIM_DEVICE": device, "SIM2RIM_SPLIT_LABELS": split}
             with (self.subTest(device=device, split=split, masks=masks, video=video),
                   patch("sim2rim.pipeline.run_blender") as run,
-                  patch("sim2rim.pipeline._complete_passes", return_value=True),
+                  patch("sim2rim.pipeline.complete_passes", return_value=True),
                   patch("sim2rim.export.post.postprocess_frames"),
                   patch("sim2rim.pipeline.finish_clip")):
                 generate_clip(cfg, self.root, progress=lambda _: None, env=env)

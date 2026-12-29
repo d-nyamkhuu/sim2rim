@@ -9,7 +9,7 @@ from pathlib import Path
 from . import stage_sources
 from .clip import view_dirs
 from .core.cache import file_digest, stage_key
-from .core.paths import PKG_DIR, clip_root_dir, current_assets_dir, resolve_path, spectator_files
+from .core.paths import PKG_DIR, clip_root_dir, current_assets_dir, read_scene, resolve_path, spectator_files
 from .stage_sources import source_files
 from .world import WORLD_FILE
 
@@ -49,7 +49,7 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
     if not (root / WORLD_FILE).is_file():
         return {}
     views = [Path(v) for v in view_dirs(root)]
-    scenes = [json.loads((v / "scene.json").read_text()) for v in views]
+    scenes = [read_scene(v) for v in views]
     for scene in scenes:
         # The postprocessor and exporters read these settings directly. Ignore
         # machine-local paths and output format selections when moving a clip.

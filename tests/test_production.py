@@ -108,7 +108,7 @@ class ProductionTest(unittest.TestCase):
             variant = Path(root) / f"v{humans.VERSION}x_m_body.npz"
             np.savez(variant)
             output = StringIO()
-            with (patch.dict(pipeline._MPFB_OK, clear=True),
+            with (patch.dict(pipeline.MPFB_OK, clear=True),
                   patch.object(pipeline.subprocess, "run") as probe,
                   patch.object(pipeline, "human_variant", return_value=str(variant)),
                   redirect_stdout(output)):
@@ -120,7 +120,7 @@ class ProductionTest(unittest.TestCase):
 
             mixed = StringIO()
             with redirect_stdout(mixed):
-                pipeline._report_body_selection([dict(human_npz=variant),
+                pipeline.report_body_selection([dict(human_npz=variant),
                                                  dict(human_npz=f"v{humans.VERSION}n_m_body.npz")])
             self.assertIn("1 cached MPFB, 1 NumPy", mixed.getvalue())
             self.assertIn("setup.sh", mixed.getvalue())
@@ -134,7 +134,7 @@ class ProductionTest(unittest.TestCase):
 
         for args in ([], ["--no-mpfb"]):
             output = StringIO()
-            with (self.subTest(args=args), patch("sim2rim.pipeline._mpfb_cmd", return_value=None),
+            with (self.subTest(args=args), patch("sim2rim.pipeline.mpfb_cmd", return_value=None),
                   patch.object(humans, "prebake_all_variants") as bake, redirect_stdout(output)):
                 self.assertEqual(cli.main(["prebake-humans", *args]), 0)
                 self.assertIsNone(bake.call_args.kwargs["blender_cmd"])

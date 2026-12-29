@@ -31,7 +31,7 @@ def _carry(hands, ball, pelvis, h):
     return blur(control, 64)
 
 
-def _marking(root, f, left, gait, opponents, side):
+def marking(root, f, left, gait, opponents, side):
     """Read which shoulder needs to protect space, without reaching for contact."""
     if opponents is None or not gait.free.any():
         return np.zeros((len(root), 2))
@@ -51,7 +51,7 @@ def _marking(root, f, left, gait, opponents, side):
     return blur(seen, 90)
 
 
-def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding, shots=(), ball=None):
+def torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding, shots=(), ball=None):
     h = rig.height
     pelvis = p[:, J["pelvis"]]
     ball = focus if ball is None else ball
@@ -199,7 +199,7 @@ def _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding,
         p[:, J[prefix+"eye"]] = head + h*(.048*nose + .013*crown + sign*.017*ear)
 
 
-def _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side, guarding):
+def arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side, guarding):
     """Yield each free palm target before the approach and contact solve."""
     contest = np.zeros(len(p))
     control = _carry(hands, ball, p[:, J["pelvis"]], rig.height)

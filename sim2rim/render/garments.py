@@ -15,20 +15,21 @@ from sim2rim.core.paths import resolve_asset_tex
 from sim2rim.render.bl_dsl import (
     ShaderGraph, add_batched_weights, bind_vertex_weights, fill_mesh, get_verts, link_shape_key_action,
 )
-from sim2rim.render.garment_geom import _binding_distance, _cloth_lag, _compact_vertices, _leg_swing_mask, _nrm, _shoe_weights, _shorts_relaxation, _sock_cuff_faces
+from sim2rim.core.geom import normalized
+from sim2rim.render.garment_geom import binding_distance, cloth_lag, compact_vertices, leg_swing_mask, shoe_weights, shorts_relaxation, sock_cuff_faces
 
-_CAP_UNDER = ("short01", "short02", "short04", "cortu_short_messy_hair")
+CAP_UNDER = ("short01", "short02", "short04", "cortu_short_messy_hair")
 _CARD_ROUGH = {"hair": 0.55, "eyebrows": 0.7, "eyelashes": 0.6}
 
 
-def _flat_mat(name: str, color, rough: float = 0.75):
+def flat_mat(name: str, color, rough: float = 0.75):
     sg = ShaderGraph.new(name)
     sg.bsdf.inputs["Base Color"].default_value = (*color[:3], 1.0)
     sg.bsdf.inputs["Roughness"].default_value, sg.bsdf.inputs["Specular IOR Level"].default_value = rough, 0.3
     return sg.mat
 
 
-def _shoe_material(name: str, tex: str, tint):
+def shoe_material(name: str, tex: str, tint):
     sg = ShaderGraph.new(name)
     b = sg.bsdf
     upper_col = (*tint[:3], 1.0)
@@ -61,7 +62,7 @@ def _shoe_material(name: str, tex: str, tint):
     return sg.mat
 
 
-def _merge_skinned(name, obs, arm, col, *, tag_decal=False):
+def merge_skinned(name, obs, arm, col, *, tag_decal=False):
     if len(obs) <= 1:
         return list(obs)
     has_sk = all(o.data.shape_keys is not None for o in obs)
@@ -152,7 +153,7 @@ def _merge_skinned(name, obs, arm, col, *, tag_decal=False):
     return [new_ob]
 
 
-def _shell(name, geometry, names, mat, col):
+def skinned_shell(name, geometry, names, mat, col):
     verts, weights, seam_ease, polys, fu = geometry
     me = bpy.data.meshes.new(name)
     fill_mesh(me, verts, polys)
@@ -161,23 +162,23 @@ def _shell(name, geometry, names, mat, col):
     me.materials.append(mat)
     me.attributes.new("rest_co", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", verts.astype(np.float32).ravel())
     if name.endswith(("_jersey", "_shorts")):
-        edge_dist = _binding_distance(verts, polys)
+        edge_dist = binding_distance(verts, polys)
         me.attributes.new("binding", "FLOAT", "POINT").data.foreach_set("value", edge_dist.astype(np.float32))
     if seam_ease is not None:
         me.attributes.new("seam_ease", "FLOAT", "POINT").data.foreach_set("value", seam_ease.astype(np.float32))
     ob = bpy.data.objects.new(name, me)
     col.objects.link(ob)
-    bind_vertex_weights(ob, names, _shoe_weights(verts, names, weights) if name.endswith("_shoes") else weights)
+    bind_vertex_weights(ob, names, shoe_weights(verts, names, weights) if name.endswith("_shoes") else weights)
     return ob
 
 
-def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
+def cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
     rest = get_verts(ob.data, np.float64)
     normals = np.array([v.normal[:] for v in ob.data.vertices])
     ease = np.empty(len(rest), np.float32)
     ob.data.attributes["seam_ease"].data.foreach_get("value", ease)
     hip, lateral = R.heads["pelvis"][2], rest[:, 0] / H
-    height, up, curves = (rest[:, 2] - hip) / H, _nrm(joints[:, J["neck"]] - joints[:, J["pelvis"]]), {}
+    height, up, curves = (rest[:, 2] - hip) / H, normalized(joints[:, J["neck"]] - joints[:, J["pelvis"]]), {}
     ob.shape_key_add(name="Basis")
 
     def fold(name, profile, drive):
@@ -188,8 +189,8 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
     for side, sign in (("l", 1), ("r", -1)):
         x = lateral * sign
         flank = np.clip((x - 0.024) / 0.052, 0, 1)
-        upper = _nrm(joints[:, J[side + "_elbow"]] - joints[:, J[side + "_shoulder"]])
-        thigh = _nrm(joints[:, J[side + "_knee"]] - joints[:, J[side + "_hip"]])
+        upper = normalized(joints[:, J[side + "_elbow"]] - joints[:, J[side + "_shoulder"]])
+        thigh = normalized(joints[:, J[side + "_knee"]] - joints[:, J[side + "_hip"]])
         comp = (1 + (thigh * up).sum(1)) * 2
         if kind == "jersey":
             slope = height - ((R.heads["upperarm_" + side][2] - hip) / H - 0.07) - 0.50 * (x - 0.08)
@@ -204,7 +205,7 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
             fold("Hip flex " + side, 0.0025 * flank * front * np.exp(-(crease / 0.059) ** 2) * np.cos(94 * crease), comp)
             side_pull = np.clip((x - 0.056) / 0.037, 0, 1) * np.exp(-((height + 0.035) / 0.04) ** 2)
             fold("Hip tension " + side, 0.008 * side_pull * np.clip(-height / 0.022, 0, 1), comp)
-            shin = _nrm(joints[:, J[side + "_ankle"]] - joints[:, J[side + "_knee"]])
+            shin = normalized(joints[:, J[side + "_ankle"]] - joints[:, J[side + "_knee"]])
             knee, leg = R.heads["calf_" + side], rest[:, 0] * sign > 0
             hem_z = rest[leg, 2].min()
             travel = (leg * np.clip((hip - rest[:, 2]) / (hip - hem_z), 0, 1) ** 2
@@ -212,21 +213,21 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
             lifted, axis = rest.copy(), R.heads["thigh_" + side] - knee
             lifted[:, 2] += travel
             center = knee[:2] + (rest[:, 2:3] - knee[2]) * axis[:2] / axis[2]
-            lifted[:, :2] += travel[:, None] * (axis[:2] / axis[2] + 0.23 * _nrm(rest[:, :2] - center))
+            lifted[:, :2] += travel[:, None] * (axis[:2] / axis[2] + 0.23 * normalized(rest[:, :2] - center))
             key = ob.shape_key_add(name="Knee flex " + side, from_mix=False)
             key.data.foreach_set("co", lifted.astype(np.float32).ravel())
             curves[(key.path_from_id("value"), 0)] = np.clip((1 - (thigh * shin).sum(1) - 0.40) / 0.85, 0, 1)
 
     pelvis = joints[:, J["pelvis"]]
-    lag = _cloth_lag(pelvis, fps, cuts)
-    left = _nrm(joints[:, J["l_shoulder"]] - joints[:, J["r_shoulder"]])
+    lag = cloth_lag(pelvis, fps, cuts)
+    left = normalized(joints[:, J["l_shoulder"]] - joints[:, J["r_shoulder"]])
     hem = np.clip((height.max() - height) / max(np.ptp(height), 1e-6), 0, 1) ** 2
     # The waistband stays anchored while slack rolls up on takeoff and
     # settles on landing. Shorts respond to the swing of each leg as well.
     if kind == "jersey":
         # Anchor the seam, then allow the loose panel to respond to motion.
         hem *= np.clip((height - 0.020) / 0.045, 0, 1)
-        lag += 0.40 * _cloth_lag(joints[:, J["neck"]] - pelvis, fps, cuts)
+        lag += 0.40 * cloth_lag(joints[:, J["neck"]] - pelvis, fps, cuts)
     amp = (0.010 if kind == "jersey" else 0.012) * H * fit
 
     def shift(label, mask, direction, drive):
@@ -236,7 +237,7 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
         key.data.foreach_set("co", (rest + delta).astype(np.float32).ravel())
         curves[(key.path_from_id("value"), 0)] = np.tanh(drive)
 
-    forward = _nrm(np.cross(left, up))
+    forward = normalized(np.cross(left, up))
     shift("Lateral hem motion", hem, [1, 0, 0], (lag * left).sum(1) / 1.7)
     shift("Forward hem motion", hem, [0, -1, 0], (lag * forward).sum(1) / 1.7)
     if kind == "jersey":
@@ -244,21 +245,21 @@ def _cloth_folds(ob, kind, joints, J, R, H, fit, animate, fps, cuts):
         shift("Waist roll", hem, normals * (0.47 * roll[:, None]) + [0, 0, 0.8], (lag * up).sum(1) / 1.25)
     else:
         for side, sign in (("l", 1), ("r", -1)):
-            swing = _cloth_lag(joints[:, J[side + "_knee"]] - pelvis, fps, cuts)
-            shift("Leg swing " + side, hem * _leg_swing_mask(lateral, sign), [0, -0.72, 0.33], (swing * forward).sum(1) / 1.5)
+            swing = cloth_lag(joints[:, J[side + "_knee"]] - pelvis, fps, cuts)
+            shift("Leg swing " + side, hem * leg_swing_mask(lateral, sign), [0, -0.72, 0.33], (swing * forward).sum(1) / 1.5)
     animate(ob.data.shape_keys, extra=curves)
 
 
-def _relax_shorts(ob, hip_z, scale):
+def relax_shorts(ob, hip_z, scale):
     """Redistribute compression after the thighs rotate away from the pelvis."""
     depth = (hip_z - get_verts(ob.data)[:, 2]) / scale
     group = ob.vertex_groups.new(name="Upper shorts")
-    add_batched_weights(group, np.arange(len(depth)), _shorts_relaxation(depth))
+    add_batched_weights(group, np.arange(len(depth)), shorts_relaxation(depth))
     mod = ob.modifiers.new("Seat drape", "SMOOTH")
     mod.vertex_group, mod.factor, mod.iterations = group.name, 0.65, 12
 
 
-def _garment_shading(p, shells, s, micro_bump=True):
+def garment_shading(p, shells, s, micro_bump=True):
     trim = p.get("trim_color") or [0.9, 0.9, 0.9]
     for ob in shells:
         kind = ob.name.rsplit("_", 1)[-1]
@@ -335,7 +336,7 @@ def _garment_shading(p, shells, s, micro_bump=True):
         sg.link(sg.mix_rgba(1.0, dye, shade, blend_type="MULTIPLY"), sg.bsdf.inputs["Base Color"])
 
 
-def _mpfb_extras(p, d, s, materials, col):
+def mpfb_extras(p, d, s, materials, col):
     if "extras" not in d.files or "card" not in materials:
         return []
     want = {"hair": p.get("hair_style"), "eyebrows": p.get("eyebrows"), "eyelashes": p.get("eyelashes"),
@@ -364,7 +365,7 @@ def _mpfb_extras(p, d, s, materials, col):
     return out
 
 
-def _mpfb_shoes(p, d, s, R, materials, col, skin_weights):
+def mpfb_shoes(p, d, s, R, materials, col, skin_weights):
     if "extras" not in d.files or not p.get("shoe_style"):
         return None
     ex = json.loads(str(d["extras"]))
@@ -383,9 +384,9 @@ def _mpfb_shoes(p, d, s, R, materials, col, skin_weights):
     me.attributes.new("rest_co", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", V.astype(np.float32).ravel())
     me.shade_smooth()
     tint = np.clip(np.array(p.get("shoe_color", (0.8, 0.8, 0.8)))[:3] * 0.85 + 0.15, 0, 1)
-    me.materials.append(_shoe_material(nm + "_mat", resolve_asset_tex(ex[i].get("tex")), tuple(tint)))
+    me.materials.append(shoe_material(nm + "_mat", resolve_asset_tex(ex[i].get("tex")), tuple(tint)))
     me.materials.append(materials["sock"])
-    cuff = _sock_cuff_faces(V, [list(lv[a:a + c]) for a, c in zip(st, counts)], ankle_z)
+    cuff = sock_cuff_faces(V, [list(lv[a:a + c]) for a, c in zip(st, counts)], ankle_z)
     me.polygons.foreach_set("material_index", cuff.astype(np.int32))
     ob = bpy.data.objects.new(nm, me)
     if cuff.any():
@@ -396,11 +397,11 @@ def _mpfb_shoes(p, d, s, R, materials, col, skin_weights):
     for k in cand:
         tree.insert(R.V[k], int(k))
     tree.balance()
-    bind_vertex_weights(ob, R.names, _shoe_weights(V, R.names, skin_weights[[tree.find(v)[1] for v in V]]))
+    bind_vertex_weights(ob, R.names, shoe_weights(V, R.names, skin_weights[[tree.find(v)[1] for v in V]]))
     return ob
 
 
-def _headband(name, V, faces, lm, color, col, short_hair):
+def headband(name, V, faces, lm, color, col, short_hair):
     tree = BVHTree.FromPolygons(V, faces)
     hair_tree = (BVHTree.FromPolygons([v.co for v in short_hair.data.vertices], [pl.vertices[:] for pl in short_hair.data.polygons])
                  if short_hair is not None else None)
@@ -423,7 +424,7 @@ def _headband(name, V, faces, lm, color, col, short_hair):
     me = bpy.data.meshes.new(name)
     fill_mesh(me, verts, quads)
     me.shade_smooth()
-    me.materials.append(_flat_mat(name, color, rough=0.85))
+    me.materials.append(flat_mat(name, color, rough=0.85))
     ob = bpy.data.objects.new(name, me)
     col.objects.link(ob)
     ob["sim2rim_rigid_bone"] = "head"
@@ -478,7 +479,7 @@ def _decal_patch(name, shell, cx, cz, w, h, facing, mat, arm, col, eps=0.004, nx
     if len(faces) < 0.3 * nx * nz:
         return None
     # Keep only vertices used by a face: rays that missed the cloth leave unweighted stand-ins at the rest pose.
-    keep, faces = _compact_vertices(len(verts), faces)
+    keep, faces = compact_vertices(len(verts), faces)
     verts, uvs, wts, samples = [[seq[i] for i in keep] for seq in (verts, uvs, wts, samples)]
     me = bpy.data.meshes.new(name)
     fill_mesh(me, verts, faces)
@@ -514,7 +515,7 @@ def _decal_patch(name, shell, cx, cz, w, h, facing, mat, arm, col, eps=0.004, nx
     return ob
 
 
-def _number_decals(p, arm, heads, s, decal_mat_fn, col, front=None, back=None, shorts=None, shells=None):
+def number_decals(p, arm, heads, s, decal_mat_fn, col, front=None, back=None, shorts=None, shells=None):
     by_name = {o.name: o for o in (shells or [])}
     jersey, shorts_sh, lay = by_name.get(f"p{p['pid']}_jersey"), by_name.get(f"p{p['pid']}_shorts"), p.get("kit_decal") or {}
     zs, width = float(heads["upperarm_l"][2]), 2.0 * abs(float(heads["upperarm_l"][0]))

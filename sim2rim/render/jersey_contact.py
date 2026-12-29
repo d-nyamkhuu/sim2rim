@@ -8,7 +8,7 @@ from scipy.spatial.distance import cdist
 
 from sim2rim.core.skeleton import J
 from sim2rim.render.bl_dsl import get_verts, write_fcurve
-from sim2rim.render.garment_geom import _edge_graph
+from sim2rim.render.garment_geom import edge_graph
 
 
 def _panel(objects, deps):
@@ -32,7 +32,7 @@ def _samples(panel, other, bvh, axis):
     # Start behind the contact patch and cast out to the opposing face.
     # Allow 1 mm between outer layers plus 0.1 mm for interpolation.
     near = v @ axis < (other[0] @ axis).max() + 0.0011
-    _, edges = _edge_graph(len(v), t[near[t].any(axis=1)])
+    _, edges = edge_graph(len(v), t[near[t].any(axis=1)])
     for p in np.vstack((v[near], v[edges].mean(axis=1))):
         hit, _, _, depth = bvh.ray_cast(p + 0.08 * axis, -axis, 0.0811)
         if hit is not None:

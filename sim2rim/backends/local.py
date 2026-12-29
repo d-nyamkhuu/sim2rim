@@ -37,7 +37,7 @@ def parse_gpus(gpus: str | list | tuple | None) -> list[str]:
 _WORKER = threading.local()  # per worker thread/process: env overrides of the GPU it is bound to
 
 
-def _gpu_env(gpu_id: str | None) -> dict[str, str]:
+def gpu_env(gpu_id: str | None) -> dict[str, str]:
     if gpu_id is None:
         return {}
     return {"CUDA_VISIBLE_DEVICES": gpu_id, "EGL_VISIBLE_DEVICES": gpu_id, "HIP_VISIBLE_DEVICES": gpu_id,
@@ -47,7 +47,7 @@ def _gpu_env(gpu_id: str | None) -> dict[str, str]:
 def _init_worker(gpu_queue, threads_per_worker: int | None = None, process_worker=False) -> None:
     """Bind this worker (process or thread) to one GPU for its whole lifetime."""
     gpu_id = gpu_queue.get() if gpu_queue is not None else None
-    env = {"SIM2RIM_BLENDER_DAEMON": os.environ.get("SIM2RIM_BLENDER_DAEMON", "1"), **_gpu_env(gpu_id)}
+    env = {"SIM2RIM_BLENDER_DAEMON": os.environ.get("SIM2RIM_BLENDER_DAEMON", "1"), **gpu_env(gpu_id)}
     if threads_per_worker is not None and not os.environ.get("SIM2RIM_THREADS"):
         env["SIM2RIM_THREADS"] = str(threads_per_worker)
         if process_worker:  # A thread must never change other workers’ limits.
@@ -56,26 +56,33 @@ def _init_worker(gpu_queue, threads_per_worker: int | None = None, process_worke
     _WORKER.gpu = gpu_id
 
 
-def _run_one_worker(args: tuple) -> tuple[str, str | None, str | None]:
-    cfg, out_dir, retries, phase = args
+def _attempt(cfg, out_dir, retries, phase, *, progress, env=None, on_retry=None) -> str | None:
+    """Generate one clip, retrying unexpected failures. Return the final error, if any."""
     from ..pipeline import generate_clip
     from ..sim.events import EventNotFound
 
-    env, gpu_id = getattr(_WORKER, "env", {}), getattr(_WORKER, "gpu", None)
-    call_kw = {"phase": phase} if phase != "all" else {}
+    options = {**({"phase": phase} if phase != "all" else {}), **({"env": env} if env is not None else {})}
     for attempt in range(retries + 1):
         try:
-            generate_clip(cfg, out_dir, progress=lambda *_a, **_k: None, env=env, **call_kw)
-            return out_dir, None, gpu_id
+            generate_clip(cfg, out_dir, progress=progress, **options)
+            return None
         except EventNotFound as exc:
-            return out_dir, f"EventNotFound: {exc}", gpu_id
-        except (FileNotFoundError, ValueError) as exc:
-            return out_dir, str(exc), gpu_id
+            return f"EventNotFound: {exc}"
+        except (FileNotFoundError, ValueError) as exc:  # Another attempt would fail the same way.
+            return str(exc)
         except Exception as exc:  # noqa: BLE001
-            if attempt >= retries:
-                return out_dir, str(exc), gpu_id
-            time.sleep(min(10.0, 1.5 * (attempt + 1)))
-    return out_dir, "unknown error", gpu_id
+            error = str(exc)
+            if attempt < retries:
+                if on_retry:
+                    on_retry(attempt + 1, exc)
+                time.sleep(min(10.0, 1.5 * (attempt + 1)))
+    return error
+
+
+def _run_one_worker(args: tuple) -> tuple[str, str | None, str | None]:
+    cfg, out_dir, retries, phase = args
+    error = _attempt(cfg, out_dir, retries, phase, progress=lambda *_a, **_k: None, env=getattr(_WORKER, "env", {}))
+    return out_dir, error, getattr(_WORKER, "gpu", None)
 
 
 class LocalBackend:
@@ -91,39 +98,8 @@ class LocalBackend:
     def run_clips(self, jobs: list[tuple], *, phase: str = "all", progress=print) -> list[tuple[str, str | None]]:
         if not jobs:
             return []
-        call_kw = {"phase": phase} if phase != "all" else {}
         if self.workers == 1 and not self.gpu_ids:
-            from ..pipeline import close_blender_daemons, generate_clip
-            from ..sim.events import EventNotFound
-            if len(jobs) > 1 and "SIM2RIM_BLENDER_DAEMON" not in os.environ:
-                call_kw["env"] = {"SIM2RIM_BLENDER_DAEMON": "1"}
-            results = []
-            try:
-                for cfg, out_dir in jobs:
-                    err = None
-                    for attempt in range(self.retries + 1):
-                        try:
-                            generate_clip(cfg, out_dir, progress=progress, **call_kw)
-                            err = None
-                            break
-                        except EventNotFound as exc:
-                            err = f"EventNotFound: {exc}"
-                            break
-                        except (FileNotFoundError, ValueError) as exc:
-                            err = str(exc)
-                            break
-                        except Exception as exc:  # noqa: BLE001
-                            err = str(exc)
-                            if attempt < self.retries:
-                                progress(f"[sim2rim] clip {cfg.seed} retry {attempt + 1}/{self.retries}: {exc}")
-                                time.sleep(min(10.0, 1.5 * (attempt + 1)))
-                    if err is not None:
-                        progress(f"[sim2rim] clip {cfg.seed} failed: {err}")
-                    results.append((out_dir, err))
-            finally:
-                if len(jobs) > 1:
-                    close_blender_daemons()
-            return results
+            return self._run_in_process(jobs, phase, progress)
 
         if self.gpu_ids:
             progress(f"[sim2rim/local] launching {self.workers} worker(s) across GPUs {','.join(self.gpu_ids)} for {len(jobs)} clip(s) (phase={phase})")
@@ -159,3 +135,22 @@ class LocalBackend:
                 else:
                     progress(f"[sim2rim/local] [{done}/{len(jobs)}] seed={seed}{tag} failed: {err}")
         return [(out_dir, by_dir[out_dir]) for _, out_dir in jobs]
+
+    def _run_in_process(self, jobs, phase, progress):
+        from ..pipeline import close_blender_daemons
+
+        env = {"SIM2RIM_BLENDER_DAEMON": "1"} if len(jobs) > 1 and "SIM2RIM_BLENDER_DAEMON" not in os.environ else None
+        results = []
+        try:
+            for cfg, out_dir in jobs:
+                def on_retry(attempt, exc, seed=cfg.seed):
+                    progress(f"[sim2rim] clip {seed} retry {attempt}/{self.retries}: {exc}")
+
+                error = _attempt(cfg, out_dir, self.retries, phase, progress=progress, env=env, on_retry=on_retry)
+                if error is not None:
+                    progress(f"[sim2rim] clip {cfg.seed} failed: {error}")
+                results.append((out_dir, error))
+        finally:
+            if len(jobs) > 1:
+                close_blender_daemons()
+        return results

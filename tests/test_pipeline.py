@@ -86,27 +86,27 @@ class PipelineTests(unittest.TestCase):
     def test_mpfb_check_only_remembers_a_clear_answer(self):
         import subprocess
         from types import SimpleNamespace
-        from sim2rim.pipeline_blender import _MPFB_OK, _mpfb_cmd
+        from sim2rim.pipeline_blender import MPFB_OK, mpfb_cmd
 
         cfg = pipeline.ClipConfig(blender_cmd="blender")
         reply = lambda text, code=0: SimpleNamespace(stdout=text, stderr="", returncode=code)
         slow = subprocess.TimeoutExpired("blender", 120)
-        with patch.dict(_MPFB_OK, clear=True), patch.object(pipeline.subprocess, "run") as run:
+        with patch.dict(MPFB_OK, clear=True), patch.object(pipeline.subprocess, "run") as run:
             run.side_effect = [slow, reply("Segmentation fault", -11)]
             with self.assertRaisesRegex(RuntimeError, "could not check Blender for MPFB.*-11"):
-                _mpfb_cmd(cfg)
-            self.assertFalse(_MPFB_OK)
+                mpfb_cmd(cfg)
+            self.assertFalse(MPFB_OK)
             run.side_effect = [slow, reply("MPFB_PRESENT")]
-            self.assertEqual(_mpfb_cmd(cfg), ["blender"])
+            self.assertEqual(mpfb_cmd(cfg), ["blender"])
             run.side_effect = AssertionError("asked twice")
-            self.assertEqual(_mpfb_cmd(cfg), ["blender"])
-            _MPFB_OK.clear()
+            self.assertEqual(mpfb_cmd(cfg), ["blender"])
+            MPFB_OK.clear()
             run.side_effect = [reply("MPFB_MISSING")]
-            self.assertIsNone(_mpfb_cmd(cfg))
-            self.assertIsNone(_mpfb_cmd(cfg))
-            _MPFB_OK.clear()
+            self.assertIsNone(mpfb_cmd(cfg))
+            self.assertIsNone(mpfb_cmd(cfg))
+            MPFB_OK.clear()
             run.side_effect = FileNotFoundError("blender")
-            self.assertIsNone(_mpfb_cmd(cfg))
+            self.assertIsNone(mpfb_cmd(cfg))
 
     def test_one_shot_worker_forwards_range_and_environment(self):
         cfg = pipeline.ClipConfig(blender_cmd="blender")

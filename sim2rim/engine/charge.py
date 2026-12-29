@@ -3,7 +3,7 @@
 import numpy as np
 
 from .anatomy import UP, Rig, limb, smooth, unit
-from .body import _clear_ball
+from .body import clear_ball
 from .posture import hinge
 from .timeline import HZ, J
 
@@ -88,7 +88,7 @@ def pose(replay, event):
         for attempt in range(5):
             p[:, el], p[:, hand], _ = limb(p[:, sh], goal, pole, a, b + palm, (10, 146))
             p[:, wr] = p[:, el] + (p[:, hand] - p[:, el]) * (b / (b + palm))
-            if attempt == 4 or not _clear_ball(goal, p[:, hand], p[:, wr], replay.ball[span],
+            if attempt == 4 or not clear_ball(goal, p[:, hand], p[:, wr], replay.ball[span],
                                                replay.meta["ball_radius"], replay.hands[span, actor, i],
                                                outward, rig.height):
                 break

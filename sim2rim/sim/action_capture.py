@@ -18,7 +18,7 @@ TORSO_PROFILE = np.array(
     ]
 )
 UPPER_ARM_R, FOREARM_R = 0.024, 0.019  # limb radii, x body height
-_ARM_SAMPLES = (
+ARM_SAMPLES = (
     (0.55, UPPER_ARM_R),
     (0.8, UPPER_ARM_R),
     (1.0, 0.021),
@@ -58,9 +58,9 @@ def torso_depth(joints, points, radius, height):
     return np.where(inside, (1.0 - r) * np.minimum(hw, hd), 0.0)
 
 
-def _arm_points(sh, el, wr):
+def arm_points(sh, el, wr):
     return np.stack(
-        [sh + (el - sh) * t if t <= 1 else el + (wr - el) * (t - 1) for t, _ in _ARM_SAMPLES], -2
+        [sh + (el - sh) * t if t <= 1 else el + (wr - el) * (t - 1) for t, _ in ARM_SAMPLES], -2
     )
 
 
@@ -102,7 +102,7 @@ CALF_PROFILE = np.array(
     [(0.0, 0.029), (0.3, 0.030), (0.55, 0.024), (0.75, 0.019), (0.9, 0.016), (1.0, 0.016)]
 )
 THIGH_R, CALF_R = 0.040, 0.024  # leg sample radii (the profiles' means)
-_LEG_SAMPLES = (
+LEG_SAMPLES = (
     (0.3, THIGH_R),
     (0.55, THIGH_R),
     (0.8, THIGH_R),
@@ -113,14 +113,14 @@ _LEG_SAMPLES = (
 )  # 0-1 hip->knee, 1-2 knee->ankle
 
 
-def _leg_points(hip, knee, ankle):
+def leg_points(hip, knee, ankle):
     return np.stack(
-        [hip + (knee - hip) * t if t <= 1 else knee + (ankle - knee) * (t - 1) for t, _ in _LEG_SAMPLES],
+        [hip + (knee - hip) * t if t <= 1 else knee + (ankle - knee) * (t - 1) for t, _ in LEG_SAMPLES],
         -2,
     )
 
 
-def _capsule_depth(pts, rad, a, b, r, push=False):
+def capsule_depth(pts, rad, a, b, r, push=False):
     """pts [T, K, 3] with radii rad [K] (m) vs the segment a-b [T, 3] of radius r (m, or a (t, r x H) profile with
     r = (profile, H)) -> depth [T, K] (and the push out, radially from the segment, if push)."""
     ab = b - a
@@ -145,18 +145,18 @@ WRIST_MAX_BEND = np.radians(
 )  # hand vs forearm: wrist flexion / extension range (extension holding a ball overhead ~85)
 
 
-def _volumes(joints, heights):
+def volumes(joints, heights):
     xyz, radii = _encounter_shape(joints.reshape(-1, *joints.shape[-2:]))
     x = xyz.reshape(*joints.shape[:2], -1, 3)
     return x, np.asarray(heights)[:, None] * radii
 
 
-def _encounters(joints, heights):
+def encounters(joints, heights):
     """Deepest opposing sphere pair per actor pair per tick."""
-    yield from _pairs(*_volumes(joints, heights))
+    yield from close_pairs(*volumes(joints, heights))
 
 
-def _pairs(x, r):
+def close_pairs(x, r):
     """Cull separated axis-aligned bounds before comparing individual spheres."""
     lo = (x - r[None, :, :, None]).min(2)
     hi = (x + r[None, :, :, None]).max(2)

@@ -39,8 +39,8 @@ def load_rig(data, height):
     heads, tails = data["bone_heads"] * scale, data["bone_tails"] * scale
     names = list(map(str, data["bone_names"]))
     mesh = data["verts"] * scale, names, data["w_bone"], data["w_vert"], data["w_val"]
-    axis = rp._nrm(tails - heads)
-    basis = rp._axis_rotation(axis, data["bone_rolls"]) @ rp._swing(
+    axis = rp.normalized(tails - heads)
+    basis = rp.axis_rotation(axis, data["bone_rolls"]) @ rp.swing_between(
         np.tile([0.0, 1.0, 0.0], (len(axis), 1)), axis
     )
     bones = {
@@ -55,7 +55,7 @@ def load_rig(data, height):
 
 
 def hand_polygons(data, mesh, transforms):
-    """Map complete polygons into the compact vertex order used by rig_pose._skin."""
+    """Map complete polygons into the compact vertex order used by rig_pose.skin_hand."""
     vertices, names, bone, vertex, weight = mesh
     selected = np.isin(bone, [names.index(n) for n in transforms])
     keep = np.bincount(vertex[selected], weights=weight[selected], minlength=len(vertices)) > 0.5
@@ -145,11 +145,11 @@ def _measure_player(record, model, player, court, isolated, *, return_shape=Fals
         curves = rp._pose_hands(
             arm, sol, rest, joints, J, ball, events, fps, cuts, court.ball_radius, mesh, held, height
         )
-        rp._clear_hand_rims(sol, rest, bones, curves, mesh, court, ball, cuts, fps)
+        rp.clear_hand_rims(sol, rest, bones, curves, mesh, court, ball, cuts, fps)
         for side in "lr":
             rotation, wrist, _ = sol["hand_" + side]
-            transforms = rp._hand_transforms(rotation, rest, side, bones, curves, np.arange(len(ball)))
-            skin = rp._skin(mesh, transforms) + wrist[:, None]
+            transforms = rp.hand_transforms(rotation, rest, side, bones, curves, np.arange(len(ball)))
+            skin = rp.skin_hand(mesh, transforms) + wrist[:, None]
             faces[side] = hand_polygons(data, mesh, transforms)
             # The shared sweep interface expects legacy columns 4, 7 and 8.
             metrics = np.zeros((len(ball), 9))

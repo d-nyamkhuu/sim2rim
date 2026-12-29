@@ -9,7 +9,7 @@ from .anatomy import UP, Rig, axes, limb, norm, smooth, unit, xyz
 from .impulse import elevation
 from .gait import blur, relocate, runs, steps
 from .timeline import HZ, J, JOINTS
-from .upper import RECEIVE_TICKS, _arm_intent, _marking, _torso, receptions
+from .upper import RECEIVE_TICKS, arm_intent, marking, torso, receptions
 
 
 FOLD_TICKS = RECEIVE_TICKS+16
@@ -194,7 +194,7 @@ def _wrist_flexion(active, ball, palm, shoulder, swing, defender, rig, finish):
     return np.maximum(-54., desired)
 
 
-def _articulated_arm(shoulder, palm, pole, lengths, flexion):
+def articulated_arm(shoulder, palm, pole, lengths, flexion):
     """Reduce the wrist and forearm to a single chord, then recover the
     wrist on the bend plane. Compensate elbow limits for the chord angle.
     """
@@ -247,7 +247,7 @@ def _steady_pole(direction, pole):
     return np.where(abs(change) > 1.e-9, turned, pole)
 
 
-def _clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
+def clear_ball(desired, palm, wrist, ball, radius, active, outward, height):
     """Move a palm target around the ball and report whether to refit the arm."""
     # A palm is a surface point. The wrist is a joint centre inside the skin.
     dp = np.where(active, 0., radius-norm(palm-ball))
@@ -317,11 +317,11 @@ def _reach_arm(rig, shoulder, palm, f, left, outward, ball, active, swing, defen
             pole += cross[:, None]*(.8*f + .48*outward - .9*UP - pole)
         pole = _steady_pole(direction, pole)
         flex = _wrist_flexion(active, ball, desired, shoulder, swing, defender, rig, finish)
-        elbow, wrist, palm, error = _articulated_arm(shoulder, desired, pole, rig.arm, flex+wrist_angle)
+        elbow, wrist, palm, error = articulated_arm(shoulder, desired, pole, rig.arm, flex+wrist_angle)
 
         if ball_radius is None or attempt == 4:
             break
-        if not _clear_ball(desired, palm, wrist, ball, ball_radius, active, outward, h):
+        if not clear_ball(desired, palm, wrist, ball, ball_radius, active, outward, h):
             break
     return elbow, wrist, palm, error
 
@@ -351,7 +351,7 @@ def _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radi
     for a, b in runs(hands.all(1)):
         window = smooth((ticks-a+20)/16)*smooth((b+8-ticks)/12)
         catching = np.maximum(catching, window)
-    intent = _arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side, guarding)
+    intent = arm_intent(rig, p, f, left, gait, ball, hands, jump, defender, side, guarding)
     for i, (prefix, outward, swing, palm, tuck, wrist_angle) in enumerate(intent):
         shoulder = p[:, J[prefix+"shoulder"]]
         goal = ball + (ball_radius or .12)*unit(outward - .53*f - .25*UP) if targets is None else targets[:, i]
@@ -456,7 +456,7 @@ def solve(height, xy, facing, ball, hands, *, jump=None, phase=0., cadence=1.,
     breath = (1-ready)*np.sin(rhythm)
     sway = (1-ready)*np.sin(.76*rhythm+phase)
     stretch = _lower(rig, p, root, f, left, jump, gait, defender, ready, breath, shots)
-    guarding = _marking(root, f, left, gait, opponents, side)
-    _torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding, shots=shots, ball=ball)
+    guarding = marking(root, f, left, gait, opponents, side)
+    torso(rig, p, f, left, gait, hands, focus, defender, ready, sway, guarding, shots=shots, ball=ball)
     reach = _arms(rig, p, f, left, gait, ball, hands, targets, jump, defender, ball_radius, shots, side, guarding)
     return Motion(p, gait.feet, reach, stretch, _balance(p, gait.feet))

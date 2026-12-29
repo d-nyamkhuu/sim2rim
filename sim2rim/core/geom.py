@@ -20,6 +20,12 @@ def unit(v, axis: int = -1, eps: float = 1e-9) -> np.ndarray:
     return arr / np.maximum(n, eps)
 
 
+def normalized(v) -> np.ndarray:
+    """Normalize rows of any array-like. `unit` rounds single vectors differently, so the rig keeps this form."""
+    v = np.asarray(v, dtype=float)
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+
+
 def ang(v) -> float:
     """2D heading angle in radians (0 = +x, pi/2 = +y)."""
     return math.atan2(float(v[1]), float(v[0]))

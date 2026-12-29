@@ -7,7 +7,7 @@ from scipy.ndimage import gaussian_filter1d
 
 from ..core.skeleton import J
 from ..engine.anatomy import limb
-from .action_capture import WRIST_MAX_BEND, _pairs, _volumes, encounter_parts
+from .action_capture import WRIST_MAX_BEND, close_pairs, volumes, encounter_parts
 from .diagnostics import planted_speed
 
 
@@ -204,7 +204,7 @@ def _ball_body(x, r, ball, radius):
 def _clearance(pose, heights, planted, owner, fps, ball, radius):
     root = np.zeros_like(pose[:, :, J["pelvis"]])
     feet = np.zeros_like(pose[:, :, ANKLE])
-    x, r = _volumes(pose, heights)
+    x, r = volumes(pose, heights)
     depth, normal = _ball_body(x, r, ball, radius)
     root += np.maximum(depth, 0.)[..., None] * normal
 
@@ -215,7 +215,7 @@ def _clearance(pose, heights, planted, owner, fps, ball, radius):
             return (feet[t, actor, side], 1.) if not planted[t, actor, side] else (root[t, actor], 0.)
         return root[t, actor], .15 if owner[t, actor] else 1.
 
-    for t, p, q, a, b, vector, depth in _pairs(x, r):
+    for t, p, q, a, b, vector, depth in close_pairs(x, r):
         lhs, w1 = mobile(t, p, a)
         rhs, w2 = mobile(t, q, b)
         if w1+w2 == 0:
@@ -408,9 +408,9 @@ def _metrics(joints, ball, radius, owner, feet, air, cut, heights, fps, contacts
         jump[1:-1] = np.where((cut[1:-1] | cut[2:])[:, None], 0., diff)
     overlap = np.zeros_like(gap)
     count = 0
-    x, r = _volumes(joints, heights)
+    x, r = volumes(joints, heights)
     ball_depth, _ = _ball_body(x, r, ball, radius)
-    for t, p, _, _, _, _, depth in _pairs(x, r):
+    for t, p, _, _, _, _, depth in close_pairs(x, r):
         overlap[t, p] = max(depth, overlap[t, p])
         count += 1
     result = {"body_intersections": count}

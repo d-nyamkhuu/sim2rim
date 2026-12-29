@@ -27,7 +27,7 @@ class ArmMotion(unittest.TestCase):
         release = dict(type="shot", frame=5)
 
         def cues():
-            return list(rp._release_cues([release], joints, J, ball, segment, 30, .12))
+            return list(rp.release_cues([release], joints, J, ball, segment, 30, .12))
 
         for side in "lr":
             with self.subTest(side=side):
@@ -60,19 +60,19 @@ class ArmMotion(unittest.TestCase):
                  for angle, limit in ((90., 84.9), (-85., -79.9))]
         for sign, side, angle, limit in cases:
             with self.subTest(side=side, angle=angle):
-                rotation = rp._axis_rotation(fore, sign*np.radians([angle, angle, 30.]))
+                rotation = rp.axis_rotation(fore, sign*np.radians([angle, angle, 30.]))
                 contact = wrist + rotation @ np.array([.16, .032, .01])
                 sol = {"upperarm_"+side: (None, shoulder, elbow),
                        "lowerarm_"+side: (rotation.copy(), elbow, wrist),
                        "hand_"+side: (rotation.copy(), wrist, wrist + .1*fore),
                        "pelvis": (None, pelvis), "neck_01": (None, pelvis + [0., 0., .6])}
-                rp._turn_forearm_grip(sol, side, (fwd, (palm, thumb), None), ball,
+                rp.turn_forearm_grip(sol, side, (fwd, (palm, thumb), None), ball,
                                        shoulder + [0., 0., .4], 2., np.zeros(3), 60)
                 R, wr, _ = sol["hand_"+side]
                 F = sol["lowerarm_"+side][0]
                 np.testing.assert_allclose(F[0], R[0], atol=1.e-10)
                 np.testing.assert_array_equal(F[1:], rotation[1:])
-                roll = rp._forearm_twist(R, thumb, shoulder, elbow, wr, sign)[0]
+                roll = rp.forearm_twist(R, thumb, shoulder, elbow, wr, sign)[0]
                 np.testing.assert_allclose(np.degrees(roll), [limit, limit, 30.], atol=.01)
                 np.testing.assert_allclose(norm(wr-elbow), .3, atol=1.e-10)
                 np.testing.assert_array_equal(wr[1:], wrist[1:])
@@ -94,14 +94,14 @@ class ArmMotion(unittest.TestCase):
         for sign in (-1., 1.):
             for angle in (-86., 91.):
                 with self.subTest(sign=sign, angle=angle):
-                    turn = rp._axis_rotation(fore, np.full(len(c), sign * np.radians(angle)))
+                    turn = rp.axis_rotation(fore, np.full(len(c), sign * np.radians(angle)))
                     thumb = np.einsum("tij,tj->ti", turn, up)
-                    pole = rp._fit_elbow_roll(shoulder, elbow, wrist, thumb, fore, sign, np.zeros(len(c)), 30)
+                    pole = rp.fit_elbow_roll(shoulder, elbow, wrist, thumb, fore, sign, np.zeros(len(c)), 30)
                     np.testing.assert_allclose(norm(pole - shoulder), .3, atol=1.e-10)
                     np.testing.assert_allclose(norm(pole - wrist), .3, atol=1.e-10)
                     np.testing.assert_array_equal(pole[-1], elbow[-1])
                     self.assertLess(norm(np.diff(pole - elbow, axis=0)).max(), .001)
-                    corrected = rp._thumb_roll(shoulder, pole, wrist, thumb, sign)[0]
+                    corrected = rp.thumb_roll(shoulder, pole, wrist, thumb, sign)[0]
                     target = -80. if angle < 0 else 85.
                     np.testing.assert_allclose(np.degrees(corrected[:-1]), target, atol=.11)
 
@@ -122,7 +122,7 @@ class ArmMotion(unittest.TestCase):
         ball = np.array([f["ball_pos"] for f in frames])
         arm = SimpleNamespace(data=SimpleNamespace(bones={}))
         for name in ("tip", "deflection", "block"):
-            with self.subTest(name=name), patch.object(rp, "_overhead_reach", return_value=[]) as reach:
+            with self.subTest(name=name), patch.object(rp, "overhead_reach", return_value=[]) as reach:
                 rp._pose_hands(arm, {}, {}, joints, J, ball, [dict(event, type=name)], 24,
                                None, .1194, None, np.zeros(len(ball), bool))
                 # The final sample remains free to follow its native motion.
@@ -139,10 +139,10 @@ class ArmMotion(unittest.TestCase):
         free = np.ones(n, bool)
         for sign in (-1., 1.):
             with self.subTest(sign=sign):
-                R = rp._axis_rotation(unit(wrist-elbow), np.full(n, sign*np.radians(120)))
-                corrected = rp._relax_free_wrist(R, shoulder, elbow, wrist,
+                R = rp.axis_rotation(unit(wrist-elbow), np.full(n, sign*np.radians(120)))
+                corrected = rp.relax_free_wrist(R, shoulder, elbow, wrist,
                                                  (forward, (palm, thumb), None), sign, free, free[1:], 30)
-                roll, _, _ = rp._forearm_twist(corrected, thumb, shoulder, elbow, wrist, sign)
+                roll, _, _ = rp.forearm_twist(corrected, thumb, shoulder, elbow, wrist, sign)
                 self.assertGreater(np.degrees(roll).min(), 80.)
                 self.assertLess(np.degrees(roll).max(), 95.)
 
@@ -178,7 +178,7 @@ class ArmMotion(unittest.TestCase):
                                 30, None, replay.meta["ball_radius"], mesh, replay.owner[::4] == 0, height)
         bones = arm.data.bones
         R = sol["hand_r"][0]
-        tf = rp._hand_transforms(R, rest, "r", bones, curves, np.arange(len(joints)))
+        tf = rp.hand_transforms(R, rest, "r", bones, curves, np.arange(len(joints)))
         base = tf["index_01_r"][1]
         across = base-tf["pinky_01_r"][1]
         forward = unit(tf["middle_01_r"][1])
@@ -220,8 +220,8 @@ class ArmMotion(unittest.TestCase):
                                             radius, mesh, replay.owner[::2] == actor, height)
                     R, wrist, _ = sol["hand_"+side]
                     frames = np.array([tick//2])
-                    tf = rp._hand_transforms(R, rest, side, arm.data.bones, curves, frames)
-                    skin = rp._skin(mesh, tf) + wrist[frames, None]
+                    tf = rp.hand_transforms(R, rest, side, arm.data.bones, curves, frames)
+                    skin = rp.skin_hand(mesh, tf) + wrist[frames, None]
                     self.assertAlmostEqual(norm(skin-ball[frames, None]).min(), radius, delta=.001)
                     # Opening into the swat must not flick a single finger
                     # for one frame and immediately snap it back again.
@@ -305,7 +305,7 @@ class ArmMotion(unittest.TestCase):
             across = bones["index_01_"+side].head_local - bones["pinky_01_"+side].head_local
             forward = bones["middle_01_"+side].head_local - rest["hand_"+side][1]
             D = R @ rest["hand_"+side][0].T
-            roll, bend, axis = rp._forearm_twist(D, unit(across), shoulder, elbow, wrist, 2*i-1)
+            roll, bend, axis = rp.forearm_twist(D, unit(across), shoulder, elbow, wrist, 2*i-1)
             wrist_angle = np.arccos(np.clip(np.sum(axis * (D @ unit(forward)), axis=1), -1., 1.))
             self.assertLess(np.degrees(bend).max(), 150.)
             self.assertLess(np.degrees(wrist_angle).max(), 55.)
@@ -326,7 +326,7 @@ class ArmMotion(unittest.TestCase):
             local = forearm.transpose(0, 2, 1) @ R
             cosine = .5*(np.sum(local[1:]*local[:-1], axis=(1, 2))-1.)
             self.assertGreater(cosine.min(), np.cos(np.radians(45)))
-            tf = rp._hand_transforms(R, rest, side, bones, curves, frames)
-            skin = rp._skin(mesh, tf) + wrist[frames, None]
+            tf = rp.hand_transforms(R, rest, side, bones, curves, frames)
+            skin = rp.skin_hand(mesh, tf) + wrist[frames, None]
             gap = norm(skin - ball[frames, None]).min(axis=1) - court.ball_radius
             self.assertLess(abs(gap).max(), .003)

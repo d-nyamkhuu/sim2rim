@@ -39,7 +39,7 @@ def _uid():
     return uuid.uuid4().hex[:10]
 
 
-def _conv(p):
+def to_blender_axes(p):
     p = np.asarray(p, float)
     return np.stack([p[..., 0], -p[..., 2], p[..., 1]], -1) * 0.1
 
@@ -70,7 +70,7 @@ def load_base():
 
 
 @lru_cache(maxsize=256)
-def _read_target(rel):
+def read_target(rel):
     p = os.path.join(MH_DATA, "targets", rel + ".target.gz")
     if not os.path.exists(p):
         return None
@@ -116,9 +116,9 @@ def build_body(macro):
     """Apply macro targets; return converted vertex array (metres, Blender frame) for ALL base vertices."""
     V = load_base()["verts"].copy()
     for name, w in target_stack(macro):
-        if (t := _read_target(name)) is not None and len(t[0]):
+        if (t := read_target(name)) is not None and len(t[0]):
             V[t[0]] += w * t[1]
-    return _conv(V)
+    return to_blender_axes(V)
 
 
 def joint_positions(V):
@@ -260,9 +260,26 @@ def make_variant(name, gender=1.0, muscle=0.75, weight=0.5, height=0.9, proporti
     return path, body_h
 
 
+RACE_MIX = {
+    "african": dict(african=0.85, caucasian=0.1, asian=0.05), "caucasian": dict(african=0.05, caucasian=0.85, asian=0.1),
+    "asian": dict(african=0.05, caucasian=0.15, asian=0.8), "mixed": dict(african=0.45, caucasian=0.4, asian=0.15),
+}
+
+
+def variant_name(tag, female, race, muscle, weight, height, age):
+    """Library name of a quantized body. `tag` is `x` for MPFB bodies and `n` for NumPy ones."""
+    return (f"v{VERSION}{tag}_{'f' if female else 'm'}_{race}"
+            f"_mu{int(muscle * 100)}_w{int(weight * 100)}_h{int(height * 100)}_a{int(age * 100)}")
+
+
+def make_athlete(name, female, race, muscle, weight, height, age, *, out_dir=LIB_DIR, blender_cmd=None):
+    """Bake one library body with the proportions that all players and referees share."""
+    return make_variant(name, gender=0.0 if female else 1.0, muscle=muscle, weight=weight, height=height, proportions=0.85,
+                        race=RACE_MIX[race], age=age, cupsize=0.4, firmness=0.6, out_dir=out_dir, blender_cmd=blender_cmd)
+
+
 def prebake_all_variants(blender_cmd=None, *, include_female: bool = True, out_dir: str = LIB_DIR, progress=print) -> list[str]:
     """Pre-bake the quantized MakeHuman body grid used by `pipeline.human_variant` so GPU workers never bake MPFB."""
-    from ..pipeline import RACE_MIX
     tag = "x" if blender_cmd else "n"
     specs = []
     for race in ("african", "caucasian", "asian", "mixed"):
@@ -278,15 +295,13 @@ def prebake_all_variants(blender_cmd=None, *, include_female: bool = True, out_d
                         specs.append((female, race, muscle, weight, height, 0.5))
     written, skipped = [], 0
     for idx, (female, race, muscle, weight, height, age) in enumerate(specs, 1):
-        name = f"v{VERSION}{tag}_{'f' if female else 'm'}_{race}_mu{int(muscle * 100)}_w{int(weight * 100)}_h{int(height * 100)}_a{int(age * 100)}"
+        name = variant_name(tag, female, race, muscle, weight, height, age)
         path = os.path.join(out_dir, name + ".npz")
         if os.path.isfile(path):
             skipped += 1
             continue
         progress(f"[sim2rim/prebake] [{idx}/{len(specs)}] {name}")
-        make_variant(name, gender=0.0 if female else 1.0, muscle=muscle, weight=weight, height=height,
-                     proportions=0.85, race=RACE_MIX[race], age=age, cupsize=0.4, firmness=0.6,
-                     out_dir=out_dir, blender_cmd=blender_cmd)
+        make_athlete(name, female, race, muscle, weight, height, age, out_dir=out_dir, blender_cmd=blender_cmd)
         written.append(path)
     progress(f"[sim2rim/prebake] ready: {len(written)} baked, {skipped} already cached ({len(specs)} total) → {out_dir}")
     return written

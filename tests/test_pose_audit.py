@@ -83,7 +83,7 @@ class TestPoseAudit(unittest.TestCase):
     def test_finger_flexion_and_extension_have_opposite_signs(self):
         bones, transforms = {}, {}
         angles = np.radians([30.0, -20.0])
-        for digit in audit.rp._FINGERS:
+        for digit in audit.rp.FINGERS:
             for i in (1, 2, 3):
                 name = f"{digit}{i:02d}_l"
                 bones[name] = SimpleNamespace(matrix_local=np.eye(4), length=0.025)

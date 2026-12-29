@@ -9,14 +9,13 @@ import shutil
 import subprocess
 import threading
 import time
-from pathlib import Path
 
-from .core.paths import PKG_DIR
+from .core.paths import PKG_DIR, read_scene
 
-_MPFB_OK = {}
+MPFB_OK = {}
 
 
-def _mpfb_cmd(cfg):
+def mpfb_cmd(cfg):
     """Blender command for MPFB body baking, or None when disabled / Blender or extension missing."""
     if not cfg.mpfb or not cfg.render:
         return None
@@ -24,7 +23,7 @@ def _mpfb_cmd(cfg):
         cmd = tuple(blender_command(cfg))
     except FileNotFoundError:
         return None
-    if cmd not in _MPFB_OK:
+    if cmd not in MPFB_OK:
         probe = list(cmd) + ["-b", "--factory-startup", "-noaudio", "--python-expr",
                              "import addon_utils; m=[x.__name__ for x in addon_utils.modules()]; "
                              "print('MPFB_PRESENT' if 'bl_ext.user_default.mpfb' in m else 'MPFB_MISSING')"]
@@ -42,13 +41,13 @@ def _mpfb_cmd(cfg):
                 problem = str(exc)
                 continue
             if "MPFB_PRESENT" in out.stdout or "MPFB_MISSING" in out.stdout:
-                _MPFB_OK[cmd] = "MPFB_PRESENT" in out.stdout
+                MPFB_OK[cmd] = "MPFB_PRESENT" in out.stdout
                 break
             problem = f"Blender exited with {out.returncode}: {(out.stderr or out.stdout)[-500:].strip()}"
         else:
             raise RuntimeError(f"could not check Blender for MPFB ({problem}). "
                                "Check the Blender command, or pass --no-mpfb for reduced-detail bodies.")
-    return list(cmd) if _MPFB_OK[cmd] else None
+    return list(cmd) if MPFB_OK[cmd] else None
 
 
 def blender_command(cfg):
@@ -179,7 +178,7 @@ def blender_timeout(clip_dir, n_views: int = 1, env=None) -> float | None:
     if raw is not None and raw.strip() != "":
         return float(raw) if float(raw) > 0 else None
     try:
-        n = int(json.loads(Path(clip_dir, "scene.json").read_text())["n_frames"])
+        n = int(read_scene(clip_dir)["n_frames"])
     except (OSError, ValueError, KeyError):
         return None
     return 600.0 + 120.0 * n * max(1, n_views)

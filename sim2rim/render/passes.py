@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover - outside Blender
     _Vector = None
     _BVHTree = None
 
+from sim2rim.core.paths import read_scene
 from sim2rim.camera import project
 from sim2rim.core.geom import srgb_to_linear
 from sim2rim.core.skeleton import J
@@ -340,8 +341,7 @@ def _load_view_camera(ctx, view_dir: str) -> dict:
     if os.path.abspath(view_dir) == os.path.abspath(ctx.clip_dir):
         cfg, gt = ctx.cfg, ctx.gt
     else:
-        with open(os.path.join(view_dir, "scene.json")) as fh:
-            cfg = json.load(fh)
+        cfg = read_scene(view_dir)
         gt = read_world_view(view_dir, cfg) or np.load(os.path.join(view_dir, "gt.npz"))
     return dict(
         Wpx=cfg["width"], Hpx=cfg["height"],

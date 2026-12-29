@@ -17,10 +17,10 @@ def _body_ids():
 
 @lru_cache(maxsize=96)
 def _target(path):
-    if (target := humans._read_target(path)) is None:
+    if (target := humans.read_target(path)) is None:
         return None
     result = np.zeros_like(humans.load_base()["verts"], dtype=np.float32)
-    result[target[0]] = humans._conv(target[1])
+    result[target[0]] = humans.to_blender_axes(target[1])
     return result
 
 

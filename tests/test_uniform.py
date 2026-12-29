@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from sim2rim.render.garment_geom import _binding_distance, _blend_seat, _cloth_lag, _drape_shorts_join, _jersey_offset, _leg_swing_mask, _shorts_relaxation, _waist_panel
+from sim2rim.render.garment_geom import binding_distance, _blend_seat, cloth_lag, _drape_shorts_join, jersey_offset, leg_swing_mask, shorts_relaxation, _waist_panel
 
 
 class UniformTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class UniformTests(unittest.TestCase):
                        for z in (1.10, 1.165, 1.25, 1.45)])
 
         def cut(fit, scale=1.0):
-            return _jersey_offset(v * scale, 1.10 * scale, 1.34 * scale, scale, fit).reshape(4, -1)
+            return jersey_offset(v * scale, 1.10 * scale, 1.34 * scale, scale, fit).reshape(4, -1)
 
         hem, gather, waist, chest = cut(1)
         self.assertGreater(gather.mean(), hem.mean() + 0.01)
@@ -25,7 +25,7 @@ class UniformTests(unittest.TestCase):
 
     def test_binding_follows_sloping_edges(self):
         v = np.array([[0, 0, 0], [1, 0, 1], [1, 0, 2], [0, 0, 1], [0.5, 0, 0.57]])
-        dist = _binding_distance(v, [[i, (i + 1) % 4, 4] for i in range(4)])
+        dist = binding_distance(v, [[i, (i + 1) % 4, 4] for i in range(4)])
         np.testing.assert_allclose(dist, [0, 0, 0, 0, 0.07 / np.sqrt(2)], atol=1e-9)
 
     def test_jersey_keeps_the_rounded_cut_at_a_body_mesh_step(self):
@@ -130,7 +130,7 @@ class UniformTests(unittest.TestCase):
 
     def test_seat_relaxation_preserves_the_belt_and_cuffs(self):
         depth = np.array([-0.08, -0.015, 0.02, 0.08, 0.14, 0.18, 0.22, 0.30])
-        np.testing.assert_allclose(_shorts_relaxation(depth), [0., 0., 0.5, 1., 1., 0.5, 0., 0.])
+        np.testing.assert_allclose(shorts_relaxation(depth), [0., 0., 0.5, 1., 1., 0.5, 0., 0.])
 
     def test_bending_thigh_pulls_gradually_below_the_belt(self):
         depth = np.linspace(-0.04, 0.24, 15)
@@ -148,7 +148,7 @@ class UniformTests(unittest.TestCase):
 
     def test_shorts_join_blends_out_opposite_leg_motion(self):
         x = np.array([-0.08, -0.0175, -0.001, 0, 0.001, 0.0175, 0.08])
-        left, right = _leg_swing_mask(x, 1), _leg_swing_mask(x, -1)
+        left, right = leg_swing_mask(x, 1), leg_swing_mask(x, -1)
         np.testing.assert_allclose(left, right[::-1])
         np.testing.assert_allclose(left[[0, 3, 5, 6]], [0, 0, 0.5, 1])
         self.assertLess(np.ptp((left - right)[2:5]), 0.01)
@@ -171,9 +171,9 @@ class UniformTests(unittest.TestCase):
     def test_lag_tracks_acceleration_and_resets_on_cuts(self):
         x = np.r_[0:5, np.full(5, 4), 100:105].astype(float)[:, None]
         cuts = np.arange(len(x)) == 10
-        lag = _cloth_lag(x, 24, cuts)
+        lag = cloth_lag(x, 24, cuts)
         self.assertGreater(lag[5, 0], 0)
         self.assertTrue(np.all(np.diff(lag[5:10, 0]) < 0))
         np.testing.assert_array_equal(lag[:5], 0)
         np.testing.assert_array_equal(lag[10:], 0)
-        np.testing.assert_allclose(_cloth_lag(-x[:10], 24, None), -lag[:10])
+        np.testing.assert_allclose(cloth_lag(-x[:10], 24, None), -lag[:10])

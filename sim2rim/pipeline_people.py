@@ -26,10 +26,6 @@ SKIN = [(0.94, 0.78, 0.66), (0.87, 0.67, 0.54), (0.78, 0.57, 0.44), (0.66, 0.46,
 HAIR = [(0.05, 0.04, 0.03), (0.1, 0.07, 0.05), (0.25, 0.16, 0.08), (0.45, 0.32, 0.18), (0.6, 0.5, 0.3)]
 RACES = ["african", "african", "caucasian", "asian", "mixed"]
 RACE_SKIN = {"african": (4, 7), "caucasian": (0, 3), "asian": (0, 4), "mixed": (2, 6)}
-RACE_MIX = {
-    "african": dict(african=0.85, caucasian=0.1, asian=0.05), "caucasian": dict(african=0.05, caucasian=0.85, asian=0.1),
-    "asian": dict(african=0.05, caucasian=0.15, asian=0.8), "mixed": dict(african=0.45, caucasian=0.4, asian=0.15),
-}
 SKIN_TEX = {
     ("african", "m", "young"): [("young_african_male", (0.31, 0.20, 0.15)), ("mindfront_skin_male_african_middleage", (0.42, 0.27, 0.20))],
     ("african", "f", "young"): [("young_african_female", (0.36, 0.22, 0.16))],
@@ -90,7 +86,7 @@ def human_variant(rng, female=False, race="mixed", kind="player", role="SF", ble
         weights = [0.45, 0.5] if role in ("PF", "C") else [0.4, 0.5]
         weight = float(rng.choice(weights))
         height, age = (1.0 if role in ("C", "PF") else float(rng.choice([0.75, 1.0]))), 0.5
-    vname_for = lambda t, w: f"v{humans.VERSION}{t}_{'f' if female else 'm'}_{race}_mu{int(muscle * 100)}_w{int(w * 100)}_h{int(height * 100)}_a{int(age * 100)}"
+    vname_for = lambda t, w: humans.variant_name(t, female, race, muscle, w, height, age)
     if prefer_mpfb and not blender_cmd:
         for w_cand in (weight, *[w for w in weights if w != weight]):
             cached = os.path.join(humans.LIB_DIR, vname_for("x", w_cand) + ".npz")
@@ -104,8 +100,7 @@ def human_variant(rng, female=False, race="mixed", kind="player", role="SF", ble
     if not os.path.exists(path):
         if allow_missing and not humans.has_base_data():
             return None
-        humans.make_variant(name, gender=0.0 if female else 1.0, muscle=muscle, weight=weight, height=height,
-                            proportions=0.85, race=RACE_MIX[race], age=age, cupsize=0.4, firmness=0.6, blender_cmd=blender_cmd)
+        humans.make_athlete(name, female, race, muscle, weight, height, age, blender_cmd=blender_cmd)
     return path
 
 
@@ -146,7 +141,7 @@ def pick_extras(rng, human_npz, hair):
     return out
 
 
-def _report_body_selection(people):
+def report_body_selection(people):
     """Baking can be unavailable even when every actor has a cached MPFB body."""
     from .assets import humans
 

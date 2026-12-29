@@ -6,24 +6,24 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from sim2rim.render.garment_geom import _nrm
-from sim2rim.render.rig_fingers import _FINGERS, _hand_transforms, _skin
+from sim2rim.core.geom import normalized
+from sim2rim.render.rig_fingers import FINGERS, hand_transforms, skin_hand
 from sim2rim.render.rig_kinematics import (
-    _HAND_TURN_RATE,
-    _TWIST,
-    _axis_rotation,
-    _forearm_twist,
-    _frame,
-    _grip_ik,
-    _grip_limits,
-    _limit_wrist,
-    _place_arm,
-    _swing,
-    _wrist_turn_limit,
+    HAND_TURN_RATE,
+    TWIST,
+    axis_rotation,
+    forearm_twist,
+    bone_frame,
+    grip_ik,
+    grip_limits,
+    limit_wrist,
+    place_arm,
+    swing_between,
+    wrist_turn_limit,
 )
 
 
-def _fit_to_ball(rotation, wrist, ball, radius, hand_mesh, transforms, active):
+def fit_to_ball(rotation, wrist, ball, radius, hand_mesh, transforms, active):
     if hand_mesh is None:
         return rotation
     verts, names, bone_ids, vertex_ids, weights = hand_mesh
@@ -45,10 +45,10 @@ def _fit_to_ball(rotation, wrist, ball, radius, hand_mesh, transforms, active):
         for ids, local, w, basis, head in parts:
             skin[:, ids] += ((basis[fr] @ local).transpose(0, 2, 1) + head[fr, None]) * w[None, :, None]
         center = rel[fr]
-        axis = _nrm(np.cross(center, skin.mean(axis=1)))
+        axis = normalized(np.cross(center, skin.mean(axis=1)))
 
         def clearance(angle):
-            gap = skin - (_axis_rotation(axis, -angle) @ center[:, :, None])[:, :, 0][:, None]
+            gap = skin - (axis_rotation(axis, -angle) @ center[:, :, None])[:, :, 0][:, None]
             return np.einsum("tvi,tvi->tv", gap, gap).min(axis=1)
 
         limit, low = (radii[fr] + 0.001) ** 2, np.zeros(len(fr))
@@ -58,11 +58,11 @@ def _fit_to_ball(rotation, wrist, ball, radius, hand_mesh, transforms, active):
             mid = (low + high) * 0.5
             inside = clearance(mid) < limit
             low, high = np.where(inside, mid, low), np.where(inside, high, mid)
-        result[fr] = _axis_rotation(axis, high) @ rotation[fr]
+        result[fr] = axis_rotation(axis, high) @ rotation[fr]
     return result
 
 
-def _grip_tangent(R, toward, contact, sol, side, local_fwd, wrist_axes):
+def grip_tangent(R, toward, contact, sol, side, local_fwd, wrist_axes):
     """Find a reachable grip before clamping the wrist or fitting the fingers.
 
     Turning the entire hand around the wrist-to-ball ray preserves every
@@ -74,12 +74,12 @@ def _grip_tangent(R, toward, contact, sol, side, local_fwd, wrist_axes):
         return R
     angles = np.radians(np.arange(-180, 180, 15))
     samples = np.repeat(idx, len(angles))
-    candidates = _axis_rotation(toward[samples], np.tile(angles, len(idx))) @ R[samples]
+    candidates = axis_rotation(toward[samples], np.tile(angles, len(idx))) @ R[samples]
     shoulder = sol["upperarm_" + side][1][samples]
     elbow, wrist = (p[samples] for p in sol["lowerarm_" + side][1:])
-    limited = _limit_wrist(candidates, local_fwd, _nrm(wrist - elbow), *wrist_axes)
-    twist, flex, _ = _forearm_twist(limited, wrist_axes[1], shoulder, elbow, wrist, 1. if side == "r" else -1.)
-    excess = np.maximum(0., np.maximum(twist - _TWIST[1], -_TWIST[0] - twist))
+    limited = limit_wrist(candidates, local_fwd, normalized(wrist - elbow), *wrist_axes)
+    twist, flex, _ = forearm_twist(limited, wrist_axes[1], shoulder, elbow, wrist, 1. if side == "r" else -1.)
+    excess = np.maximum(0., np.maximum(twist - TWIST[1], -TWIST[0] - twist))
     excess *= np.clip((np.degrees(flex) - 15.) / 10., 0, 1)
     bend = 0.5 * np.sum((limited - candidates) ** 2, axis=(1, 2))
     # Blend neighbouring solutions so small changes in the target cannot
@@ -88,7 +88,7 @@ def _grip_tangent(R, toward, contact, sol, side, local_fwd, wrist_axes):
     weights = np.exp((cost.min(axis=1, keepdims=True) - cost) / 0.015)
     turn = np.arctan2(weights @ np.sin(angles), weights @ np.cos(angles))
     out = R.copy()
-    out[idx] = _axis_rotation(toward[idx], turn * contact[idx]) @ R[idx]
+    out[idx] = axis_rotation(toward[idx], turn * contact[idx]) @ R[idx]
     return out
 
 
@@ -97,16 +97,16 @@ def _grip_candidates(R, toward, forward, palm, radius, distance):
     along = R @ forward
     tangent = along - toward * (toward * along).sum(1, keepdims=True)
     # For a hand pointing straight at the ball, bend away from the palm.
-    tangent = _nrm(np.where(np.linalg.norm(tangent, axis=1, keepdims=True) < 1e-7, -(R @ palm), tangent))
+    tangent = normalized(np.where(np.linalg.norm(tangent, axis=1, keepdims=True) < 1e-7, -(R @ palm), tangent))
     sine = np.clip((radius + 0.021) / np.maximum(distance, 1e-6), 0, 1)
     # Include a fingertip grip for a ball near the end of the reach.
     options = [R[:, None]]
     for inclination, step in ((sine, 15), (0.65 * sine, 30)):
         aim = toward * np.sqrt(1 - inclination ** 2)[:, None] + tangent * inclination[:, None]
-        grip = _frame(aim, toward) @ _frame(forward, palm).T
+        grip = bone_frame(aim, toward) @ bone_frame(forward, palm).T
         angles = np.radians(np.arange(-180, 180, step))
         samples = np.repeat(np.arange(len(R)), len(angles))
-        cand = _axis_rotation(toward[samples], np.tile(angles, len(R))) @ grip[samples]
+        cand = axis_rotation(toward[samples], np.tile(angles, len(R))) @ grip[samples]
         options.append(cand.reshape(len(R), -1, 3, 3))
     return np.concatenate(options, axis=1)
 
@@ -117,11 +117,11 @@ def _grip_path(choices, forearm, offset, cost, segment, fps):
     flat = choices.reshape(*cost.shape, 9)
     # Consecutive contacts are pinned in _ease_wrist_turns. Budget the
     # turn here, while we can still choose a different seated grip.
-    limit = 1 - np.cos(_wrist_turn_limit(fps))
+    limit = 1 - np.cos(wrist_turn_limit(fps))
     # The forearm axis in hand space measures wrist bend independently
     # of the roll that can still be shared with the lower arm.
     local = np.einsum("tkji,tkj->tki", choices, forearm)
-    bend_limit = 1 - np.cos(min(np.pi, 2 * _HAND_TURN_RATE / fps))
+    bend_limit = 1 - np.cos(min(np.pi, 2 * HAND_TURN_RATE / fps))
     for i in range(1, len(cost)):
         if segment[i] == segment[i - 1]:
             turn = (3 - flat[i - 1] @ flat[i].T) * 0.5
@@ -149,13 +149,13 @@ def _grip_path(choices, forearm, offset, cost, segment, fps):
 def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, segment, fps, outward=None):
     """Alternate anatomical limits and skin contact, then choose one grip path per hold."""
     palm = axes[0]
-    initial = _grip_candidates(R, _nrm(ball - wr), forward, palm, radius, np.linalg.norm(ball - wr, axis=1))
+    initial = _grip_candidates(R, normalized(ball - wr), forward, palm, radius, np.linalg.norm(ball - wr, axis=1))
     shoulder = np.broadcast_to(sh[:, None], initial.shape[:3])
     elbow, wrist = np.broadcast_to(el[:, None], shoulder.shape), np.broadcast_to(wr[:, None], shoulder.shape)
     skin2 = np.sum(skin ** 2, axis=-1)
     paired = np.flatnonzero(np.any(outward, axis=1)) if outward is not None else []
     for iteration in range(15):
-        choices = _grip_limits(initial.reshape(-1, 3, 3), shoulder.reshape(-1, 3), elbow.reshape(-1, 3),
+        choices = grip_limits(initial.reshape(-1, 3, 3), shoulder.reshape(-1, 3), elbow.reshape(-1, 3),
                                wrist.reshape(-1, 3), forward, axes, sign).reshape(initial.shape)
         center = np.einsum("tkji,tkj->tki", choices, ball[:, None] - wrist)
         # Bound the temporary candidate-by-vertex matrix on long possessions.
@@ -174,7 +174,7 @@ def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, s
         if iteration == 14 or (iteration >= 11 and gap.min() >= 0):
             break
         # Separate the closest skinned vertex along its contact normal.
-        move = _nrm(diff) * (0.001 - gap).clip(min=-0.008 if iteration < 9 else 0.)[..., None]
+        move = normalized(diff) * (0.001 - gap).clip(min=-0.008 if iteration < 9 else 0.)[..., None]
         if len(paired) and iteration < 8:
             move[paired] += normal_local * (0.007 - width).clip(0, 0.040)[..., None]
             # Centre a two-hand hold over the proximal phalanges. A
@@ -188,7 +188,7 @@ def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, s
             # Move the wrist around the ball when forearm twist would leave
             # the ball on the thumb or pinky edge of the hand.
             ray = center - forward * 0.07
-            normal = _nrm(ray)
+            normal = normalized(ray)
             sideways = palm - normal * (normal @ palm)[..., None]
             move -= np.clip(0.82 - normal @ palm, 0, 0.6)[..., None] * sideways * 0.075
         offset = wrist - wr[:, None] + np.einsum("tkij,tkj->tki", choices, move)
@@ -196,8 +196,8 @@ def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, s
         # Reserve the last 5 mm for fingertip clearance at full reach.
         budget = 0.175 if iteration < 10 else 0.180
         offset *= np.minimum(1., budget / np.maximum(np.linalg.norm(offset, axis=2, keepdims=True), 1e-9))
-        elbow, wrist = _grip_ik(shoulder, el[:, None], wr[:, None], wr[:, None] + offset)
-    facing = _nrm(center - forward * 0.07) @ palm
+        elbow, wrist = grip_ik(shoulder, el[:, None], wr[:, None], wr[:, None] + offset)
+    facing = normalized(center - forward * 0.07) @ palm
     error = (np.minimum(facing - 0.82, 0.) * 12) ** 2 + (np.minimum(gap, 0.) / 0.001) ** 2 + (gap / 0.025) ** 2
     # Keep the palm facing the ball as the wrist turns. A grip beyond
     # 60 degrees risks supporting it on the edge of the hand.
@@ -212,7 +212,7 @@ def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, s
     cost = contact[:, None] * error + (0.1 + 2 * (1 - contact[:, None])) * change
     cost += np.sum(offset ** 2, axis=2) / 0.06 ** 2 + np.sum((elbow - el[:, None]) ** 2, axis=2) / 0.09 ** 2
     displacement = np.concatenate((offset, 0.6 * (elbow - el[:, None])), axis=2)
-    path = _grip_path(choices, _nrm(wrist - elbow), displacement, cost, segment, fps)
+    path = _grip_path(choices, normalized(wrist - elbow), displacement, cost, segment, fps)
     # A tangential correction or a late wrist clamp can lift the
     # fingertips back off the ball. Close only the residual space on the
     # selected path. The distance field is 1-Lipschitz under translation.
@@ -221,7 +221,7 @@ def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, s
     # The wrist limiter can change the orientation sharply near full
     # extension. Keep each correction within one eighth of a frame's turn
     # budget, even when consecutive fingers need opposite corrections.
-    tolerance = 1 + 2 * np.cos(_wrist_turn_limit(fps) / 8)
+    tolerance = 1 + 2 * np.cos(wrist_turn_limit(fps) / 8)
     for _ in range(3):
         ray = np.einsum("tji,tj->ti", rot, ball - seat)
         closest = skin[np.arange(len(rot)), (skin2 - 2 * np.einsum("tvi,ti->tv", skin, ray)).argmin(1)]
@@ -230,20 +230,20 @@ def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, s
         i = np.flatnonzero((space > 0.003) & (contact > 0.80))
         if not len(i):
             break
-        step = np.einsum("tij,tj->ti", rot[i], _nrm(toward[i])) * (space[i] - 0.0015)[:, None]
+        step = np.einsum("tij,tj->ti", rot[i], normalized(toward[i])) * (space[i] - 0.0015)[:, None]
         for scale in (1., 0.5, 0.25, None):
             if scale is None:
                 # A nearly extended elbow can cross its twist limit even
                 # on a millimetre correction. Swing the arm as one unit
                 # about the shoulder to preserve elbow and wrist angles.
                 lever = seat[i] - sh[i] + np.einsum("tij,tj->ti", rot[i], closest[i])
-                swing = _swing(lever, lever + step)
+                swing = swing_between(lever, lever + step)
                 candidate = sh[i] + np.einsum("tij,tj->ti", swing, bend[i] - sh[i])
                 point = sh[i] + np.einsum("tij,tj->ti", swing, seat[i] - sh[i])
                 limited = swing @ rot[i]
             else:
-                candidate, point = _grip_ik(sh[i], bend[i], seat[i], seat[i] + scale * step)
-                limited = _grip_limits(rot[i], sh[i], candidate, point, forward, axes, sign)
+                candidate, point = grip_ik(sh[i], bend[i], seat[i], seat[i] + scale * step)
+                limited = grip_limits(rot[i], sh[i], candidate, point, forward, axes, sign)
             center = np.einsum("tji,tj->ti", limited, ball[i] - point)
             gap = np.linalg.norm(skin[i] - center[:, None], axis=2).min(1) - radius
             valid = (gap > 0.0005) & (gap < space[i]) & (np.linalg.norm(point - wr[i], axis=1) <= 0.180)
@@ -256,7 +256,7 @@ def _fit_grip(R, sh, el, wr, ball, radius, skin, forward, axes, sign, contact, s
     return rot, bend, seat
 
 
-def _seat_grip(sol, side, rest, bones, curves, mesh, ball, radius, contact, segment, fps, forward, axes, pinned, outward=None):
+def seat_grip(sol, side, rest, bones, curves, mesh, ball, radius, contact, segment, fps, forward, axes, pinned, outward=None):
     """Reconcile the smoothed hand mesh with the ball after wrist limits."""
     upper, lower, name = (n + side for n in ("upperarm_", "lowerarm_", "hand_"))
     _, sh, el = sol[upper]
@@ -266,8 +266,8 @@ def _seat_grip(sol, side, rest, bones, curves, mesh, ball, radius, contact, segm
     idx = np.flatnonzero((contact > 0) & ~pinned & (np.linalg.norm(ball - wr, axis=1) > 1e-6))
     if not len(idx):
         return
-    local = _hand_transforms(np.broadcast_to(np.eye(3), R.shape), rest, side, bones, curves, idx)
-    skin = _skin(mesh, local)
+    local = hand_transforms(np.broadcast_to(np.eye(3), R.shape), rest, side, bones, curves, idx)
+    skin = skin_hand(mesh, local)
     if not skin.shape[1]:
         return
     cuts = np.cumsum(np.r_[True, (np.diff(idx) > 1) | (np.diff(segment[idx]) != 0)])
@@ -282,15 +282,15 @@ def _seat_grip(sol, side, rest, bones, curves, mesh, ball, radius, contact, segm
     adjacent[:-1] |= same & (contact[1:] > 0)
     near = np.flatnonzero(adjacent & (contact == 0) & ~pinned & (np.linalg.norm(ball - wr, axis=1) < radius + 0.28))
     if len(near):
-        ray = _nrm(ball[near] - wr[near] - rot[near] @ forward * 0.07)
+        ray = normalized(ball[near] - wr[near] - rot[near] @ forward * 0.07)
         normal = rot[near] @ axes[0]
         angle = np.arccos(np.clip((normal * ray).sum(1), -1., 1.))
-        turn = _axis_rotation(_nrm(np.cross(normal, ray)), np.clip(angle - np.radians(46), 0., np.radians(28)))
-        rot[near] = _grip_limits(turn @ rot[near], sh[near], el[near], wr[near], forward, axes, sign)
+        turn = axis_rotation(normalized(np.cross(normal, ray)), np.clip(angle - np.radians(46), 0., np.radians(28)))
+        rot[near] = grip_limits(turn @ rot[near], sh[near], el[near], wr[near], forward, axes, sign)
     # Start turning into a grip before contact and unwind after release.
     # Carry only the excess over the per-frame travel budget.
     bridge = np.zeros(len(R), bool)
-    limit = _wrist_turn_limit(fps)
+    limit = wrist_turn_limit(fps)
     for step in (-1, 1):
         for start in idx[::step]:
             for k in range(1, 1 + math.ceil(0.14 * fps)):
@@ -307,26 +307,26 @@ def _seat_grip(sol, side, rest, bones, curves, mesh, ball, radius, contact, segm
                 bridge[t] = True
                 if distance > 1. / fps:
                     target = wr[t] + offset * (1 - 1. / (fps * distance))
-                    new_el[t], new_wr[t] = _grip_ik(sh[t], el[t], wr[t], target)
+                    new_el[t], new_wr[t] = grip_ik(sh[t], el[t], wr[t], target)
                 if angle > limit:
                     turn = delta * (1 - limit / angle)
                     rot[t] = Rotation.from_rotvec(turn).as_matrix() @ rot[t]
     if bridge.any():
-        rot[bridge] = _grip_limits(rot[bridge], sh[bridge], new_el[bridge], new_wr[bridge], forward, axes, sign)
+        rot[bridge] = grip_limits(rot[bridge], sh[bridge], new_el[bridge], new_wr[bridge], forward, axes, sign)
     if len(near):
         # Keep some of the seated orientation through the release. When
         # the wrist is already at its bend limit, let the arm follow it.
         normal = rot[near] @ axes[0]
-        ray = _nrm(ball[near] - new_wr[near] - rot[near] @ forward * 0.07)
+        ray = normalized(ball[near] - new_wr[near] - rot[near] @ forward * 0.07)
         facing = (normal * ray).sum(1)
         shift = np.clip(0.60 - facing, 0., 0.32)[:, None] * (normal - facing[:, None] * ray)
         target = new_wr[near] - 0.18 * shift
-        new_el[near], new_wr[near] = _grip_ik(sh[near], el[near], wr[near], target)
-        rot[near] = _grip_limits(rot[near], sh[near], new_el[near], new_wr[near], forward, axes, sign)
-    _place_arm(sol, side, new_el, new_wr, rot)
+        new_el[near], new_wr[near] = grip_ik(sh[near], el[near], wr[near], target)
+        rot[near] = grip_limits(rot[near], sh[near], new_el[near], new_wr[near], forward, axes, sign)
+    place_arm(sol, side, new_el, new_wr, rot)
 
 
-def _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *, refine=False):
+def center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *, refine=False):
     """Move a sustained wrist-only contact onto the base of the fingers."""
     changed = False
     for side, (rotation, wrist, _, _, forward, palm) in hands.items():
@@ -347,9 +347,9 @@ def _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *,
             continue
         # A cupped hand can support the ball on its thumb and little finger
         # even with a shallow palm angle. Only intervene on an unsupported grip.
-        tf = _hand_transforms(rotation, rest, side, bones, curves, idx)
+        tf = hand_transforms(rotation, rest, side, bones, curves, idx)
         distances = []
-        for digit in _FINGERS:
+        for digit in FINGERS:
             names = [f"{digit}{n:02d}_{side}" for n in (1, 2, 3)]
             if not all(name in tf for name in names):
                 continue
@@ -385,6 +385,6 @@ def _center_loose_grip(hands, held, valid, ball, radius, rest, bones, curves, *,
                 loose[1:] |= near
             move = np.where(loose[idx], np.minimum(.075, .79 * np.linalg.norm(target, axis=1)), 0.)
         if np.any(move):
-            wrist[idx] += move[:, None] * _nrm(target)
+            wrist[idx] += move[:, None] * normalized(target)
             changed = True
     return changed

@@ -22,12 +22,12 @@ import shutil
 import tarfile
 
 from ..clip import view_dirs
-from ..core.paths import clip_root_dir
+from ..core.paths import SCENE_FILE, clip_root_dir
 from ..world import WORLD_FILE
 from .publication import staged_dataset
 
 _SINGLE_ANNOTATION_FILES = (
-    "scene.json",
+    SCENE_FILE,
     "gt.npz",
     "labels/clip.json",
     "labels/master.jsonl",
@@ -339,7 +339,7 @@ def _write_hf(root, hf_root, manifest_rows, shard_size, video_only, progress):
             for (cid, vdir), (_, row) in zip(shard_items, chunk):
                 vp = Path(vdir)
                 cfg = row["config"]
-                scene = _read_json_if_exists(vp / "scene.json") or {}
+                scene = _read_json_if_exists(vp / SCENE_FILE) or {}
                 pbp = _read_json_if_exists(vp / "labels" / "play_by_play.json")
                 vid_src = vp / "video.mp4"
                 vid_rel = None

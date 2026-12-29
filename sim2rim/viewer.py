@@ -9,9 +9,9 @@ import numpy as np
 
 from .core.skeleton import BONES, JOINTS
 from .replay_diagnostics import pose_findings, scorecard_findings
-from .sim.action_capture import _encounters, encounter_parts
+from .sim.action_capture import encounters, encounter_parts
 from .sim.diagnostics import contact_issues
-from .sim.replay import TICK_HZ, Replay, _json_value
+from .sim.replay import TICK_HZ, Replay, json_value
 
 _FIELDS = (
     "joints",
@@ -33,7 +33,7 @@ def _track(replay, audit):
     heights = np.asarray([p["height"] for p in replay.people])
     joints = np.stack([f["joints"] for f in frames]).astype(float)
     worst = None
-    for tick, p, q, a, b, _, depth in _encounters(joints, heights):
+    for tick, p, q, a, b, _, depth in encounters(joints, heights):
         frames[tick].setdefault("overlaps", []).extend([(p, a), (q, b)])
         if worst is None or depth > worst[0]:
             worst = (depth, tick, p, q)
@@ -90,7 +90,7 @@ def write_viewer(
         **_track(replay, pose_audit),
         "baseline": _track(baseline, baseline_pose_audit) if baseline is not None else None,
     }
-    payload = json.dumps(data, default=_json_value, separators=(",", ":"), allow_nan=False).replace(
+    payload = json.dumps(data, default=json_value, separators=(",", ":"), allow_nan=False).replace(
         "<", r"\u003c"
     )
     Path(path).write_text(template.replace("__REPLAY_JSON__", payload), encoding="utf-8")

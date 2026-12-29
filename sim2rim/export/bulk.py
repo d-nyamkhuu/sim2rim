@@ -18,11 +18,12 @@ import shutil
 
 import numpy as np
 
+from ..core.paths import SCENE_FILE
 from ..engine.timeline import HZ
 
 from ..backends import get_backend
 from ..camera import CAMERA_TYPES
-from ..clip import _publication_lock, view_dirs
+from ..clip import publication_lock, view_dirs
 from ..pipeline import PHASES, ClipConfig, ENVIRONMENTS, is_clip_done, is_phase_done
 from ..sim.events import event_selector
 from ..bridge import DEFENSE_SCHEMES
@@ -475,7 +476,7 @@ def _write_shards(root, splits, manifest_rows, shard_size, formats, video_only):
         sroot.mkdir(parents=True, exist_ok=True)
         index_rows = []
         for v, row in items:
-            scene_path = Path(v, "scene.json")
+            scene_path = Path(v, SCENE_FILE)
             scene = json.loads(scene_path.read_text()) if scene_path.is_file() else {}
             video, master = Path(v, "video.mp4"), Path(v, "labels/master.jsonl")
             index_rows.append(dict(
@@ -606,7 +607,7 @@ def run_bulk(spec: BulkSpec, *, backend: str = "local", backend_opts: dict | Non
 
     manifest_path = root / "manifest.jsonl"
     spec_path = root / "bulk_spec.json"
-    with _publication_lock(root):
+    with publication_lock(root):
         if spec.worker_slice is not None:
             _check_slice_plan(root, rows, manifest_path, spec_path)
         if spec.worker_slice is None or not manifest_path.is_file():

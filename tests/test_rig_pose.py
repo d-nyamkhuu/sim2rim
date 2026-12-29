@@ -25,7 +25,7 @@ class RigPose(unittest.TestCase):
             dict(type="tip", frame=1),
             dict(type="block", frame=8, observed=False),
         ]
-        with patch.object(rig_pose, "_overhead_reach", return_value=[]) as reach:
+        with patch.object(rig_pose, "overhead_reach", return_value=[]) as reach:
             curves = rig_pose._pose_hands(arm, {}, {}, joints, J, np.zeros((10, 3)), events, 30,
                                           cuts, .12, None, possession)
         self.assertEqual(curves, {})
@@ -69,4 +69,4 @@ class RigPose(unittest.TestCase):
             "hand_l": (basis, np.zeros((1, 3)), np.zeros(3)),
             "index_01_l": (basis, np.array([[0., .2, 0.]]), np.zeros(3)),
         }
-        np.testing.assert_allclose(rig_pose._skin(mesh, transforms), [[[1., .1, 0.], [0., 0., 1.]]])
+        np.testing.assert_allclose(rig_pose.skin_hand(mesh, transforms), [[[1., .1, 0.], [0., 0., 1.]]])

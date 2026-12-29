@@ -14,6 +14,7 @@ _BUNDLED = Path(PKG_DIR, "_bundled")
 _DEFAULT_ASSETS = _BUNDLED if _BUNDLED.is_dir() else Path(ROOT, "assets")
 ASSETS_DIR = os.path.abspath(os.environ.get("SIM2RIM_ASSETS_DIR") or _DEFAULT_ASSETS)
 
+SCENE_FILE = "scene.json"
 _ASSETS_PREFIX = "@assets/"
 _SCENE_DICT_PATHS = {
     "env": ("board_texture", "scoreboard_texture", "banner_texture", "hdri"),
@@ -66,6 +67,11 @@ def clip_root_dir(clip_or_view_dir: str | os.PathLike) -> Path:
     if p.parent.name == "views" and (p.parent.parent / "multiview.json").is_file():
         return p.parent.parent
     return p
+
+
+def read_scene(view_dir: str | os.PathLike) -> dict:
+    """Load a view's scene description, with its paths still in portable form."""
+    return json.loads(Path(view_dir, SCENE_FILE).read_text(encoding="utf-8"))
 
 
 def resolve_asset_tex(tex: str | os.PathLike | None) -> str:

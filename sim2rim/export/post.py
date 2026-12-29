@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from ..core.paths import read_scene
 from ..assets.textures import font
 from ..broadcast import display_key, team_display_colors
 
@@ -310,8 +311,7 @@ def postprocess_frames(clip_dir: str, force: bool = False) -> bool:
     marker, files = os.path.join(fdir, ".post.json"), sorted(glob.glob(os.path.join(fdir, "rgb_*.jpg")))
     if not files or (os.path.exists(marker) and not force):
         return False
-    with open(os.path.join(clip_dir, "scene.json")) as src:
-        cfg = json.load(src)
+    cfg = read_scene(clip_dir)
     camera_look = cfg.get("render", {}).get("camera_look", True)
     distortion = cfg.get("clip_config", {}).get("lens_distortion", False)
     if distortion:

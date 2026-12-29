@@ -11,6 +11,7 @@ from typing import NamedTuple
 import numpy as np
 from PIL import Image
 
+from ..core.paths import read_scene
 from ..assets.gfx import parallel_map
 from ..camera import distort_pixels, floor_homography, project, warp_radial
 from ..core.court import get_court
@@ -79,9 +80,9 @@ def mask_rle(inst: np.ndarray, vid: int, bbox_visible=None) -> dict | None:
 
 
 _clip_box = lambda b, W, H: [max(0.0, min(W, b[0])), max(0.0, min(H, b[1])), max(0.0, min(W, b[2])), max(0.0, min(H, b[3]))]
-_xyxy_to_xywh = lambda b: [b[0], b[1], b[2] - b[0], b[3] - b[1]]
-_r = lambda v, n=2: [round(float(x), n) for x in v]
-_game_clock = lambda ms: f"1 - {int(ms // 1000) // 60:02d}:{int(ms // 1000) % 60:02d}"
+xyxy_to_xywh = lambda b: [b[0], b[1], b[2] - b[0], b[3] - b[1]]
+rounded = lambda v, n=2: [round(float(x), n) for x in v]
+game_clock = lambda ms: f"1 - {int(ms // 1000) // 60:02d}:{int(ms // 1000) % 60:02d}"
 _overlap = lambda a, b: min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 _covered = lambda box, rect: bool(rect and rect[0] <= box[0] and rect[1] <= box[1] and rect[2] >= box[2] and rect[3] >= box[3])
 
@@ -361,7 +362,7 @@ def _person_record(view, k, pm, gt, meta, footwork):
     o = dict(
         track_id=pm["pid"], category="player" if pm["kind"] == "player" else "referee",
         team=pm["team"] if pm["team"] is not None else -1, jersey_number=pm["number"], role=pm["role"],
-        height_m=round(pm["height"], 3), court_xy=_r(gt["pos"][fi, k], 3), velocity_xy=_r(gt["vel"][fi, k], 3),
+        height_m=round(pm["height"], 3), court_xy=rounded(gt["pos"][fi, k], 3), velocity_xy=rounded(gt["vel"][fi, k], 3),
         yaw=round(float(gt["yaw"][fi, k]), 4), airborne=bool(gt["airborne"][fi, k]),
         action_raw=action_raw, movement=meta["loco_labels"][fi][k], has_ball=int(gt["ball_holder"][fi]) == pm["pid"],
         gather_frame=footwork.gather if is_holder and footwork.gather >= 0 else None,
@@ -380,7 +381,7 @@ def _person_record(view, k, pm, gt, meta, footwork):
     on_screen = (z > 0) & (uv >= 0).all(1) & (uv < [view.width, view.height]).all(1)
     in_view = bool(r.get("in_view", False)) if r else bool(on_screen.any())
     bx = r["bbox_amodal"] if r.get("bbox_amodal") else [uv[:, 0].min(), uv[:, 1].min(), uv[:, 0].max(), uv[:, 1].max()]
-    o.update(in_view=in_view, bbox_amodal=_r(bx), bbox=_r(view.clip(bx)),
+    o.update(in_view=in_view, bbox_amodal=rounded(bx), bbox=rounded(view.clip(bx)),
              truncation=round(float(r.get("truncation", 0.0)), 3),
              occlusion=round(float(r.get("occlusion", 0.0)), 3),
              depth_m=round(float(r.get("depth", float(np.median(z)))), 3))
@@ -441,12 +442,12 @@ def _ball_record(view, gt, meta, court):
         blur_px = 0.0
     vc = 0 if not in_frame else (3 if vis_frac < 0.1 else (2 if vis_frac < 0.5 or blur_px > 2.5 * rpx or rpx < 2.0 else 1))
     ball = dict(
-        category="ball", track_id=100, xyz=bp.tolist(), velocity=_r(gt["ball_vel"][fi], 3),
+        category="ball", track_id=100, xyz=bp.tolist(), velocity=rounded(gt["ball_vel"][fi], 3),
         uv=buv[0].tolist(), radius_px=round(rpx, 2), depth_m=round(float(bz[0]), 3),
         in_frame=in_frame, visible_fraction=round(vis_frac, 3),
         visibility=int(vc in (1, 2) and 0 <= buv[0, 0] < W and 0 <= buv[0, 1] < H), tracknet_vc=vc,
         blur_px=round(blur_px, 2), state=meta["ball_state"][fi], holder=int(gt["ball_holder"][fi]),
-        bbox=_r(view.clip(box)), bbox_amodal=_r(box),
+        bbox=rounded(view.clip(box)), bbox_amodal=rounded(box),
     )
     if bvis_px is not None:
         ball["visible_pixels"] = bvis_px
@@ -487,7 +488,7 @@ def _hoop_records(view, measurable):
         if not (r := view.ray(key)) or not r.get("in_view"):
             continue
         category, side = key.split("_")
-        record = dict(category=category, side=side, bbox=_r(view.clip(r["bbox_amodal"])), bbox_amodal=_r(r["bbox_amodal"]),
+        record = dict(category=category, side=side, bbox=rounded(view.clip(r["bbox_amodal"])), bbox_amodal=rounded(r["bbox_amodal"]),
                       occlusion=round(float(r.get("occlusion", 0)), 3), truncation=round(float(r.get("truncation", 0)), 3))
         if view.masks is not None and key in measurable:
             record["visible_pixels"] = pixels = int(view.masks.counts[INST_VALUES[key]])
@@ -562,7 +563,7 @@ def _camera_record(view, gt, meta):
         dist_coeffs=view.coeffs.tolist() if view.coeffs is not None else [0.0] * 5,
         K=view.K.ravel().tolist(), R=view.R.ravel().tolist(), t=view.t.tolist(), position=view.position.tolist(),
         f_mm=round(float(gt["cam_f"][fi]), 3), sensor_w_mm=float(gt["cam_sensor"][fi]),
-        H_floor_to_image=_r(floor_homography(view.K, view.R, view.t).ravel(), 6),
+        H_floor_to_image=rounded(floor_homography(view.K, view.R, view.t).ravel(), 6),
         shot_id=int(gt["cam_shot"][fi]), kind=meta["camera_kind_per_frame"][fi],
     )
 
@@ -589,8 +590,8 @@ def _clip_record(clip_dir, meta, court, rf, ext, overscanned, last_time):
         teams=meta.get("teams", []), clip_id=os.path.basename(os.path.normpath(clip_dir)),
         width=meta["width"], height=meta["height"], fps=meta["fps"], n_frames=meta["n_frames"], court=court.to_dict(),
         court_kp_roboflow33_names=[n for n, _ in rf], court_kp_extended_names=[n for n, _ in ext],
-        court_kp_extended_xyz=_r(np.stack([p for _, p in ext]).ravel(), 4),
-        court_kp_roboflow33_xyz=_r(np.stack([p for _, p in rf]).ravel(), 4),
+        court_kp_extended_xyz=rounded(np.stack([p for _, p in ext]).ravel(), 4),
+        court_kp_roboflow33_xyz=rounded(np.stack([p for _, p in rf]).ravel(), 4),
         skeleton_joints=list(J.keys()), coco17_index=COCO17_IDX, halpe26_index=HALPE26_IDX,
         home_team=next((team["team"] for team in meta.get("teams", []) if team.get("home")), 0),
         people=meta["people_meta"], events=meta["events"], camera_type=meta["camera"], environment=meta["env"]["type"],
@@ -618,7 +619,7 @@ def _clip_record(clip_dir, meta, court, rf, ext, overscanned, last_time):
 def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = None,
                  mask_store: InstanceMaskStore | None = None, id_pass: bool = True):
     """Build the clip header and one record per frame, from which every export format is written."""
-    meta = json.loads(Path(clip_dir, "scene.json").read_text())
+    meta = read_scene(clip_dir)
     gt, overscanned = _load_ground_truth(clip_dir, meta, rendered)
     render_labels = _load_optional(os.path.join(clip_dir, "render_labels.json"), rendered)
     post = _load_optional(os.path.join(clip_dir, "frames", ".post.json"), rendered) or {}
@@ -671,7 +672,7 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
         samples = (None, None) if view.masks is None else np.split(view.masks.samples, [len(rf_xyz)])
         for name, xyz, values in zip(("court_kp_roboflow33", "court_kp_extended"), (rf_xyz, ext_xyz), samples):
             uv, vs = _court_kp_set(view, xyz, values)
-            rec[name] = dict(xy=_r(uv.ravel(), 2), vis=vs)
+            rec[name] = dict(xy=rounded(uv.ravel(), 2), vis=vs)
         out.append(rec)
 
     replay = meta.get("replay_metadata", {})

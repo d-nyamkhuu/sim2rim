@@ -65,10 +65,10 @@ def config_fingerprint(cfg: ClipConfig) -> str:
     if not d["solve_contacts"]:
         d.pop("solve_contacts")
     d["engine"] = "rim"
-    return hashlib.sha256(json.dumps(d, sort_keys=True, default=_json_default).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(d, sort_keys=True, default=json_default).encode()).hexdigest()[:16]
 
 
-def _json_default(o):
+def json_default(o):
     if isinstance(o, np.integer):
         return int(o)
     if isinstance(o, np.floating):

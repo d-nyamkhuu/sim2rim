@@ -9,8 +9,8 @@ import numpy as np
 from scipy.ndimage import uniform_filter1d
 
 from sim2rim.core.skeleton import ANKLE_H_FRAC, SOLE_CLEARANCE_FRAC, two_bone_ik
-from sim2rim.render.garment_geom import _nrm
-from sim2rim.render.rig_kinematics import _frame, _swing
+from sim2rim.core.geom import normalized
+from sim2rim.render.rig_kinematics import bone_frame, swing_between
 
 BONE_MAP = {
     "pelvis": ("pelvis", "spine", "l_hip"), "spine_01": ("spine", "_spine_chest", "l_hip"),
@@ -35,8 +35,8 @@ _SWING_PARENT = {
     "thigh_l": "pelvis", "thigh_r": "pelvis", "calf_l": "thigh_l", "calf_r": "thigh_r",
     "foot_l": "calf_l", "foot_r": "calf_r", "ball_l": "foot_l", "ball_r": "foot_r",
 }
-_NO_STRETCH = {"hand_l", "hand_r", "ball_l", "ball_r", "head"}
-_ORDER = list(BONE_MAP)
+NO_STRETCH = {"hand_l", "hand_r", "ball_l", "ball_r", "head"}
+ORDER = list(BONE_MAP)
 
 
 def helper_joints(Jt, J):
@@ -72,8 +72,8 @@ def retarget_joints(rest, joints, J):
         return res
 
     out[:, J["spine"]], out[:, J["chest"]] = at(frac[0]), at(frac[1])
-    Fp = _frame(g("neck") - g("chest"), g("l_shoulder") - g("r_shoulder"))
-    Fr = _frame((hr["neck_01"] - hr["spine_03"])[None], np.array([[1.0, 0.0, 0.0]]))[0]
+    Fp = bone_frame(g("neck") - g("chest"), g("l_shoulder") - g("r_shoulder"))
+    Fr = bone_frame((hr["neck_01"] - hr["spine_03"])[None], np.array([[1.0, 0.0, 0.0]]))[0]
     for sd in ("l", "r"):
         sname, ename, wname, bone, fore = f"{sd}_shoulder", f"{sd}_elbow", f"{sd}_wrist", f"upperarm_{sd}", f"lowerarm_{sd}"
         rig_sh = g("neck") + np.einsum("tij,j->ti", Fp, Fr.T @ (rest[bone][1] - hr["neck_01"]))
@@ -115,19 +115,19 @@ def solve_pose(rest, joints, J, head_rest=None):
     side_pose = {"hip": pts["l_hip"] - pts["r_hip"], "sh": pts["l_shoulder"] - pts["r_shoulder"], "ear": pts["l_ear"] - pts["r_ear"]}
     side_rest = {"hip": rest["thigh_l"][1] - rest["thigh_r"][1], "sh": rest["upperarm_l"][1] - rest["upperarm_r"][1], "ear": np.array([1.0, 0.0, 0.0])}
     out = {}
-    for b in _ORDER:
+    for b in ORDER:
         hj, tj, _ = BONE_MAP[b]
         head, tail = pts[hj], pts[tj]
         ydir = tail - head
         if b == "head":
-            Fp = _frame(np.cross(pts["nose"] - 0.5 * (pts["l_ear"] + pts["r_ear"]), side_pose["ear"]), side_pose["ear"])
-            Fr = (_frame(np.asarray(head_rest[0])[None], np.asarray(head_rest[1])[None])[0] if head_rest is not None
-                  else _frame(np.array([[0.0, 0.0, 1.0]]), np.array([[1.0, 0.0, 0.0]]))[0])
+            Fp = bone_frame(np.cross(pts["nose"] - 0.5 * (pts["l_ear"] + pts["r_ear"]), side_pose["ear"]), side_pose["ear"])
+            Fr = (bone_frame(np.asarray(head_rest[0])[None], np.asarray(head_rest[1])[None])[0] if head_rest is not None
+                  else bone_frame(np.array([[0.0, 0.0, 1.0]]), np.array([[1.0, 0.0, 0.0]]))[0])
             R = Fp @ (Fr.T @ Rr[b])
         elif b.startswith(("foot_", "ball_")):
             sd = b[-1]
-            Fp = _frame(ydir, np.cross([0.0, 0.0, 1.0], pts[f"{sd}_toe"] - pts[f"{sd}_heel"]))
-            Fr = _frame(Rr[b][:, 1][None], np.cross([0.0, 0.0, 1.0], Rr["foot_" + sd][:, 1])[None])[0]
+            Fp = bone_frame(ydir, np.cross([0.0, 0.0, 1.0], pts[f"{sd}_toe"] - pts[f"{sd}_heel"]))
+            Fr = bone_frame(Rr[b][:, 1][None], np.cross([0.0, 0.0, 1.0], Rr["foot_" + sd][:, 1])[None])[0]
             R = Fp @ (Fr.T @ Rr[b])
         elif b in _FRAMED:
             # The engine trunk is a straight chain that is vertical when standing; the rig's rest trunk is curved
@@ -135,8 +135,8 @@ def solve_pose(rest, joints, J, head_rest=None):
             # (vertical) segment to the rest bone so an upright engine pose keeps the rig's natural posture and
             # lean / side-lean rotate it from there. Aligning each bone's own axis with the chain instead
             # straightened the curve and pitched every pelvis ~30 deg.
-            Fp = _frame(ydir, sum(w * _nrm(side_pose[k]) for w, k in _FRAMED[b]))
-            Fr = _frame(np.array([[0.0, 0.0, 1.0]]), sum(w * _nrm(side_rest[k]) for w, k in _FRAMED[b])[None])[0]
+            Fp = bone_frame(ydir, sum(w * normalized(side_pose[k]) for w, k in _FRAMED[b]))
+            Fr = bone_frame(np.array([[0.0, 0.0, 1.0]]), sum(w * normalized(side_rest[k]) for w, k in _FRAMED[b])[None])[0]
             R = Fp @ (Fr.T @ Rr[b])
         else:
             par = _SWING_PARENT[b]
@@ -146,11 +146,11 @@ def solve_pose(rest, joints, J, head_rest=None):
                 head = _carry(out[par], rest[par], rest[b][1])
                 ydir = tail - head
             D = out[par][0] @ Rr[par].T
-            R = _swing(D @ Rr[b][:, 1], ydir) @ D @ Rr[b]
+            R = swing_between(D @ Rr[b][:, 1], ydir) @ D @ Rr[b]
         if b == "neck_01":
             # The framed neck keeps its rest forward tilt, but the head bone sits on the engine chain; aim the neck
             # at it so neck and head meet (the face stays on the sim's head, which GT landmarks are taken from).
-            R = _swing(R[:, :, 1], ydir) @ R
+            R = swing_between(R[:, :, 1], ydir) @ R
         out[b] = (R, head, tail)
         if b == "spine_03":
             _curve_trunk(out, rest, pts, side_pose, side_rest)
@@ -176,9 +176,9 @@ def _curve_trunk(out, rest, pts, side_pose, side_rest):
     stay as solved from the straight chain; only head/tail positions move. Pelvis and neck ends are unchanged."""
     hp, hn = rest["pelvis"][1], rest["neck_01"][1]
     line = hn - hp
-    side = lambda d: 0.5 * _nrm(d["hip"]) + 0.5 * _nrm(d["sh"])
-    Fp = _frame(pts["neck"] - pts["pelvis"], side(side_pose))
-    Fr = _frame(line[None], side(side_rest)[None])[0]
+    side = lambda d: 0.5 * normalized(d["hip"]) + 0.5 * normalized(d["sh"])
+    Fp = bone_frame(pts["neck"] - pts["pelvis"], side(side_pose))
+    Fr = bone_frame(line[None], side(side_rest)[None])[0]
     Rt = Fp @ Fr.T                                            # rest trunk frame -> pose trunk frame
     new_head = {}
     for b in _TRUNK:
@@ -225,20 +225,20 @@ def _step_lifts(joints, J, height, cuts, fps):
     return lifts
 
 
-def _lift_steps(sol, joints, J, height, cuts, fps):
+def lift_steps(sol, joints, J, height, cuts, fps):
     lifts = _step_lifts(joints, J, height, cuts, fps)
     for side, lift in lifts.items():
         offset = np.zeros((len(joints), 3))
         offset[:, 2] = lift
         rot, hip, knee = sol["thigh_" + side]
-        sol["thigh_" + side] = _swing(knee - hip, knee + offset - hip) @ rot, hip, knee + offset
+        sol["thigh_" + side] = swing_between(knee - hip, knee + offset - hip) @ rot, hip, knee + offset
         for part in ("calf_", "foot_", "ball_"):
             rot, start, end = sol[part + side]
             sol[part + side] = rot, start + offset, end + offset
     return lifts
 
 
-def _seat_soles(shoes, sol, rest, joints, J, height):
+def seat_soles(shoes, sol, rest, joints, J, height):
     coords, sole_clear = np.array([v.co[:] for v in shoes.data.vertices]), SOLE_CLEARANCE_FRAC * ANKLE_H_FRAC * height
     for side, sign in (("l", 1), ("r", -1)):
         sole = np.flatnonzero((coords[:, 0] * sign > 0) & (coords[:, 2] < rest["foot_" + side][1][2]))
@@ -254,14 +254,14 @@ def _seat_soles(shoes, sol, rest, joints, J, height):
             R, head, tail = sol[name]
             R0, origin, length = rest[name]
             up = R[:, 2, :].copy()
-            if name not in _NO_STRETCH:
+            if name not in NO_STRETCH:
                 up[:, 1] *= np.linalg.norm(tail - head, axis=1) / length
             z += (up @ ((coords[sole] - origin) @ R0).T + head[:, 2:3]) * weight
         z /= np.maximum(sum(weights.values()), 1e-12)
         shift = np.maximum(0, np.minimum(joints[:, J[side + "_toe"], 2], joints[:, J[side + "_heel"], 2]) - sole_clear) + 0.001 - z.min(1)
         offset = np.column_stack((np.zeros_like(shift), np.zeros_like(shift), shift))
         rot, hip, knee = sol["thigh_" + side]
-        sol["thigh_" + side] = _swing(knee - hip, knee + offset - hip) @ rot, hip, knee + offset
+        sol["thigh_" + side] = swing_between(knee - hip, knee + offset - hip) @ rot, hip, knee + offset
         for name in ("calf_" + side, "foot_" + side, "ball_" + side):
             R, head, tail = sol[name]
             sol[name] = R, head + offset, tail + offset

@@ -30,7 +30,7 @@ def sample_count(duration, fps):
     return count
 
 
-def _json_value(value):
+def json_value(value):
     if isinstance(value, (np.generic, np.ndarray)):
         return value.tolist()
     raise TypeError(f"Cannot encode {type(value).__name__} in a replay")
@@ -137,7 +137,7 @@ class Replay:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with Path(path).open("wb") as stream:
             np.savez_compressed(
-                stream, metadata=json.dumps(meta, default=_json_value, allow_nan=False), **arrays
+                stream, metadata=json.dumps(meta, default=json_value, allow_nan=False), **arrays
             )
 
     @classmethod

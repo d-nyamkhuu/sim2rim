@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import scorecard as sc
-from .sim.replay import TICK_HZ, _json_value
+from .sim.replay import TICK_HZ, json_value
 
 
 def _events(replay):
@@ -25,7 +25,7 @@ def audit_inputs(replay):
     }
     record.update(
         height=np.array([p["height"] for p in replay.people]),
-        events=json.dumps(_events(replay), default=_json_value, sort_keys=True),
+        events=json.dumps(_events(replay), default=json_value, sort_keys=True),
         fps=TICK_HZ,
     )
     digest = hashlib.sha256(json.dumps(asdict(replay.court), sort_keys=True).encode())

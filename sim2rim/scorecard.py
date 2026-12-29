@@ -320,15 +320,15 @@ def frame_metrics(frames, fps, heights=None, events=(), radius=R_BALL, *, peaks=
                 peaks["knee_back"], np.where(flex > 10, -_dot(off, heading), 0.0)
             )
     body[..., 7] = kb
-    from sim2rim.sim.action_capture import _ARM_SAMPLES, _arm_points, torso_depth
+    from sim2rim.sim.action_capture import ARM_SAMPLES, arm_points, torso_depth
 
     Hs = np.asarray(heights if heights is not None else [1.95] * P, float)[None, :P]
-    rad = np.array([r for _, r in _ARM_SAMPLES] + [0.012, 0.012])
+    rad = np.array([r for _, r in ARM_SAMPLES] + [0.012, 0.012])
     deep = np.zeros((T, P))
     for s in "lr":
         pts = np.concatenate(
             [
-                _arm_points(g(f"{s}_shoulder"), g(f"{s}_elbow"), g(f"{s}_wrist")),
+                arm_points(g(f"{s}_shoulder"), g(f"{s}_elbow"), g(f"{s}_wrist")),
                 np.stack([g(f"{s}_wrist"), g(f"{s}_hand")], -2),
             ],
             -2,
@@ -336,12 +336,12 @@ def frame_metrics(frames, fps, heights=None, events=(), radius=R_BALL, *, peaks=
         deep = np.maximum(deep, torso_depth(jt, pts, rad, np.broadcast_to(Hs, (T, P))).max(-1))
     body[..., 8] = (deep > 0.02).astype(float)
     from sim2rim.sim.action_capture import (
-        _LEG_SAMPLES,
+        LEG_SAMPLES,
         CALF_PROFILE,
         HEAD_R,
         THIGH_PROFILE,
-        _capsule_depth,
-        _leg_points,
+        capsule_depth,
+        leg_points,
     )
 
     RB = float(frames[0].get("ball_radius", radius))
@@ -356,14 +356,14 @@ def frame_metrics(frames, fps, heights=None, events=(), radius=R_BALL, *, peaks=
             (f"{s}_knee", f"{s}_ankle", CALF_PROFILE),
         ):
             bin_ = np.maximum(
-                bin_, _capsule_depth(bt, np.array([RB]), JJ[:, J[a_]], JJ[:, J[b_]], (prof, hh))[:, 0]
+                bin_, capsule_depth(bt, np.array([RB]), JJ[:, J[a_]], JJ[:, J[b_]], (prof, hh))[:, 0]
             )
     body[..., 9] = (bin_.reshape(T, P) > 0.02).astype(float)
     ab = np.full((T, P), -1.0)
     for s in "lr":
         pts = np.concatenate(
             [
-                _arm_points(g(f"{s}_shoulder"), g(f"{s}_elbow"), g(f"{s}_wrist")),
+                arm_points(g(f"{s}_shoulder"), g(f"{s}_elbow"), g(f"{s}_wrist")),
                 g(f"{s}_wrist")[..., None, :],
             ],
             -2,
@@ -372,16 +372,16 @@ def frame_metrics(frames, fps, heights=None, events=(), radius=R_BALL, *, peaks=
         ab = np.maximum(ab, ((RB + r_) - np.linalg.norm(pts - ball[:, None, None], axis=-1)).max(-1))
     body[..., 10] = (ab > 0.02).astype(float)
     oth = np.full((T, P), -1.0)
-    lrad = np.array([r for _, r in _LEG_SAMPLES])
+    lrad = np.array([r for _, r in LEG_SAMPLES])
     pel = g("pelvis")[..., :2]
     for i in range(P):
         limbs = np.concatenate(
             [
-                _arm_points(g(f"{s}_shoulder")[:, i], g(f"{s}_elbow")[:, i], g(f"{s}_wrist")[:, i])
+                arm_points(g(f"{s}_shoulder")[:, i], g(f"{s}_elbow")[:, i], g(f"{s}_wrist")[:, i])
                 for s in "lr"
             ]
             + [
-                _leg_points(g(f"{s}_hip")[:, i], g(f"{s}_knee")[:, i], g(f"{s}_ankle")[:, i])
+                leg_points(g(f"{s}_hip")[:, i], g(f"{s}_knee")[:, i], g(f"{s}_ankle")[:, i])
                 for s in "lr"
             ],
             -2,

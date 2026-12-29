@@ -26,9 +26,9 @@ from sim2rim.render.bl_dsl import (
     is_occluder_excluded, material, mesh_object, no_emit_sampling, quad, set_ray_visibility, sphere, tag_far_bg, tube,
 )
 from sim2rim.render.context import RenderContext, smooth_within_shots
-from sim2rim.render.garments import _shoe_material
+from sim2rim.render.garments import shoe_material
 from sim2rim.render.hoop_mesh import keyframe_buzzer, led_perimeter, net_cords, net_shape_offsets, square_bars
-from sim2rim.render.human_rig import _CAP_UNDER, build_human
+from sim2rim.render.human_rig import CAP_UNDER, build_human
 from sim2rim.render.jersey_contact import compress_jerseys
 from sim2rim.render.rig_pose import HAND_EVENTS
 from sim2rim.render.passes import (
@@ -688,14 +688,14 @@ def build_people(ctx: RenderContext, col_root) -> list[dict]:
     for k, p in enumerate(ctx.cfg["people"]):
         col = bpy.data.collections.new(f"person_{p['pid']}")
         col_root.children.link(col)
-        scalp = p["hair_color"] if p.get("hair", True) and p.get("hair_style") in (None, *_CAP_UNDER) else None
+        scalp = p["hair_color"] if p.get("hair", True) and p.get("hair_style") in (None, *CAP_UNDER) else None
         hm = dict(
             skin=skin_material(f"hskin_{k}", p.get("skin_texture"), p.get("skin_tint", (1, 1, 1)), p["skin"], scalp, quality=q, closeup=closeup),
             card=card_fn, eye_tex=eye_material,
             eye=material(f"eye_{k}", color=(0.75, 0.72, 0.68), rough=0.15),
             jersey=material(f"hjersey_{k}", color=p["jersey_color"], rough=0.62, spec=0.38, sss=0.0),
             shorts=material(f"hshorts_{k}", color=p["shorts_color"], rough=0.60, spec=0.40),
-            shoe=_shoe_material(f"hshoe_{k}", "", p["shoe_color"]),
+            shoe=shoe_material(f"hshoe_{k}", "", p["shoe_color"]),
             sock=material(f"hsock_{k}", color=p["sock_color"], rough=0.8),
         )
         objs, _ = build_human(

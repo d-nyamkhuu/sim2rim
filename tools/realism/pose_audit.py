@@ -179,7 +179,7 @@ def _fingers(bones, tf, wrist, palm, ball, side):
     # The final bone deltas include the rest curl. Measure joint angles
     # from the posed phalanges rather than from animation curve values.
     extension, bend, gap, rays = [], [], [], []
-    for digit in rp._FINGERS:
+    for digit in rp.FINGERS:
         names = [f"{digit}{i:02d}_{side}" for i in (1, 2, 3)]
         dirs = [tf[n][0] @ np.asarray(bones[n].matrix_local)[:3, 1] for n in names]
         pts = [tf[n][1] for n in names]
@@ -188,10 +188,10 @@ def _fingers(bones, tf, wrist, palm, ball, side):
         for a, b in itertools.pairwise(dirs):
             bend.append(degrees(a, b))
             if digit != "thumb_":
-                tangent = rp._nrm(palm - dot(a, palm)[:, None] * a)
+                tangent = rp.normalized(palm - dot(a, palm)[:, None] * a)
                 extension.append(-np.degrees(np.arctan2(dot(b, tangent), dot(a, b))))
         if digit in ("index_", "pinky_"):
-            rays.append(rp._nrm(dirs[0] - dot(dirs[0], palm)[:, None] * palm))
+            rays.append(rp.normalized(dirs[0] - dot(dirs[0], palm)[:, None] * palm))
     return (
         np.maximum.reduce(extension),
         np.maximum.reduce(bend),
@@ -279,7 +279,7 @@ def _feet(sol, shoes, fps, links, height, put):
         put("sole_depth", side, -1000 * ground[side])
         landing = np.r_[False, links & (ground[side][1:] < 0.013) & (floor[:-1] >= 0.013)]
         landing &= window(flight[::-1], links[::-1], round(0.12 * fps), future_only=True)[::-1]
-        opening = degrees(rp._nrm(hip - knee), rp._nrm(ankle - knee))
+        opening = degrees(rp.normalized(hip - knee), rp.normalized(ankle - knee))
         for _ in range(round(0.13 * fps)):
             opening[:-1] = np.where(links, np.minimum(opening[:-1], opening[1:]), opening[:-1])
         put("landing_stiff", side, opening, landing)
@@ -303,8 +303,8 @@ def interpolated_depths(sol, rest, bones, curves, mesh, court, ball, cuts, heigh
     come from the original linear screen in measure(). Depth is millimetres.
     """
     result = {k: np.zeros(len(ball)) for k in ("swept_head", "swept_rim", "swept_ball")}
-    up = rp._nrm(sol["neck_01"][1] - sol["pelvis"][1])
-    front = rp._nrm(np.cross(sol["upperarm_l"][1] - sol["upperarm_r"][1], up))
+    up = rp.normalized(sol["neck_01"][1] - sol["pelvis"][1])
+    front = rp.normalized(np.cross(sol["upperarm_l"][1] - sol["upperarm_r"][1], up))
     head = sol["head"][1] + height * (0.016 * up + 0.012 * front)
 
     def sample(t, u, points):
@@ -324,7 +324,7 @@ def interpolated_depths(sol, rest, bones, curves, mesh, court, ball, cuts, heigh
             gap = np.hypot(radial, z).min(1) - court.rim_tube
             np.maximum.at(result["swept_rim"], t[near] + 1, -1000 * gap)
 
-    rp._arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, side, sample=sample)
+    rp.arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, side, sample=sample)
     return result
 
 
@@ -370,8 +370,8 @@ def measure(
     _feet(sol, shoes, fps, links, height, put)
     shoulders = [sol["upperarm_" + s][1] for s in "lr"]
     center = sum(shoulders) * 0.5
-    up = rp._nrm(joints[:, J["neck"]] - joints[:, J["chest"]])
-    chest = rp._frame(up, shoulders[0] - shoulders[1])
+    up = rp.normalized(joints[:, J["neck"]] - joints[:, J["chest"]])
+    chest = rp.bone_frame(up, shoulders[0] - shoulders[1])
     lateral, ahead = chest[:, :, 0], chest[:, :, 2]
     wrists = [sol["hand_" + s][1] for s in "lr"]
     contacts = {s: hands[s][0][:, 8].astype(bool) for s in "lr"}
@@ -402,29 +402,29 @@ def measure(
         metric, skin, tf = hands[side]
         contact = contacts[side]
         offset = rest[name][1]
-        forward = rp._nrm(np.asarray(bones["middle_01_" + side].head_local) - offset)
-        across = rp._nrm(
+        forward = rp.normalized(np.asarray(bones["middle_01_" + side].head_local) - offset)
+        across = rp.normalized(
             np.asarray(bones["index_01_" + side].head_local)
             - np.asarray(bones["pinky_01_" + side].head_local)
         )
-        palm = sign * rp._nrm(np.cross(forward, across))
+        palm = sign * rp.normalized(np.cross(forward, across))
         if palm @ (np.asarray(bones["thumb_01_" + side].head_local) - offset) < 0:
             palm = -palm
         D = rotation @ rest[name][0].T
         normal, finger = D @ palm, D @ forward
-        arm, axis = rp._nrm(elbow - sh), rp._nrm(wrist - elbow)
+        arm, axis = rp.normalized(elbow - sh), rp.normalized(wrist - elbow)
         flex = degrees(arm, axis)
         put("elbow_flex", side, flex)
         put("elbow_lead", side, 1000 * dot(elbow - wrist, ahead), low)
         put("elbow_flare", side, np.degrees(np.arcsin(dot(arm, sign * lateral).clip(-1, 1))), low)
         put("wrist_bend", side, degrees(axis, finger))
-        radial = rp._nrm(np.cross(normal, finger))
+        radial = rp.normalized(np.cross(normal, finger))
         put("wrist_side", side, np.degrees(np.abs(np.arctan2(dot(radial, axis), dot(finger, axis)))))
         # Remove the swing of the wrist before measuring axial rotation.
         neutral = F @ rest[fore][0].T
-        swing = rp._swing(finger, neutral @ forward)
+        swing = rp.swing_between(finger, neutral @ forward)
         put("wrist_twist", side, degrees(np.einsum("tij,tj->ti", swing, normal), neutral @ palm))
-        tw, _, _ = rp._forearm_twist(D, across, sh, elbow, wrist, -sign)
+        tw, _, _ = rp.forearm_twist(D, across, sh, elbow, wrist, -sign)
         put("arm_twist", side, np.abs(np.degrees(tw)), flex >= 25)
         ext, bend, spread, second = _fingers(bones, tf, wrist, normal, ball, side)
         put("finger_extension", side, ext)
@@ -436,7 +436,7 @@ def measure(
         put(
             "palm_approach",
             side,
-            degrees(normal, rp._nrm(ball - wrist - 0.07 * finger)),
+            degrees(normal, rp.normalized(ball - wrist - 0.07 * finger)),
             approach & live & (metric[:, 7] <= 90),
         )
         hanging = (
@@ -461,7 +461,7 @@ def measure(
         put("shoulder_hike", side, 1000 * hike)
         local = chest.transpose(0, 2, 1) @ U
         if n > 1:
-            swing = rp._swing(local[:-1, :, 1], local[1:, :, 1])
+            swing = rp.swing_between(local[:-1, :, 1], local[1:, :, 1])
             moved = np.einsum("tij,tj->ti", swing, local[:-1, :, 0])
             put(
                 "shoulder_roll",

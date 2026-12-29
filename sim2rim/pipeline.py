@@ -20,25 +20,25 @@ from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
 from .clip_cache import render_assets_dir
 from .core.frames import frame_arrays, frame_labels
-from .core.paths import portabilize_scene
+from .core.paths import SCENE_FILE, portabilize_scene
 from .core.rng import SeedStreams
-from .pipeline_blender import _mpfb_cmd, run_blender
-from .pipeline_config import ENVIRONMENTS, PHASES, QUALITY, ClipConfig, _json_default
+from .pipeline_blender import mpfb_cmd, run_blender
+from .pipeline_config import ENVIRONMENTS, PHASES, QUALITY, ClipConfig, json_default
 from .pipeline_markers import (
     CPU_READY_MARKER, DONE_MARKER, PREPARED_MARKER, RENDERED_MARKER,
-    _complete_passes, _extend_exports, _require_prepared, _scene_available,
+    complete_passes, extend_exports, require_prepared, scene_available,
     is_clip_done, is_phase_done, mark_clip_done, mark_phase_done,
 )
-from .pipeline_people import _report_body_selection, human_variant, sample_kits, sample_people
+from .pipeline_people import report_body_selection, human_variant, sample_kits, sample_people
 from .pipeline_scene import sample_board_shape
 from .sim.events import preferred_start
 from .world import WORLD_FILE, WORLD_VERSION, WorldTimeline
 
 # Keep the original pipeline imports available to workers and asset tools.
-from .pipeline_blender import BlenderDaemon, _MPFB_OK, blender_command, blender_timeout, close_blender_daemons  # noqa: F401
+from .pipeline_blender import BlenderDaemon, MPFB_OK, blender_command, blender_timeout, close_blender_daemons  # noqa: F401
 from .pipeline_config import config_fingerprint  # noqa: F401
 from .pipeline_people import (  # noqa: F401
-    HAIR, RACES, RACE_MIX, RACE_SKIN, SKIN, SKIN_TEX, TEAM_COLORS,
+    HAIR, RACES, RACE_SKIN, SKIN, SKIN_TEX, TEAM_COLORS,
     eye_texture, pick_extras, skin_texture,
 )
 from .pipeline_scene import GYM_WALLS, pick_hdri  # noqa: F401
@@ -51,10 +51,10 @@ def randomize_scene(cfg: ClipConfig, game, rng, clip_dir, env_type=None):
     env_type = env_type or cfg.environment or str(rng.choice(ENVIRONMENTS))
     surface, logo_rng = scene_assets.make_floor(c, rng, env_type, adir, cfg.seed)
     colors = sample_kits(rng)
-    bake_cmd = _mpfb_cmd(cfg)
+    bake_cmd = mpfb_cmd(cfg)
     people = sample_people(cfg, game, rng, colors.uniforms, bake_cmd=bake_cmd, variant=human_variant)
     if cfg.render and cfg.mpfb and bake_cmd is None:
-        _report_body_selection(people)
+        report_body_selection(people)
 
     ball = scene_assets.make_ball(cfg.seed, env_type, adir)
     env = scene_assets.sample_environment(rng, env_type, adir)
@@ -90,7 +90,7 @@ def _generate_clip(cfg, out_dir, progress, env, phase):
     if phase == "finish" and is_clip_done(out_dir, cfg):
         progress(f"[sim2rim] already finished → {out_dir}")
         return os.path.realpath(out_dir)
-    if _extend_exports(cfg, out_dir, phase=phase):
+    if extend_exports(cfg, out_dir, phase=phase):
         progress(f"[sim2rim] reused saved master records → {out_dir}")
         return os.path.realpath(out_dir)
 
@@ -109,7 +109,7 @@ def _generate_clip(cfg, out_dir, progress, env, phase):
         progress(f"[sim2rim] {label} done in {time.time() - t_start:.1f}s → {clip_dir}")
         return clip_dir
 
-    _require_prepared(out_dir, phase, cfg)
+    require_prepared(out_dir, phase, cfg)
     with staged_clip(out_dir, reuse=True, discard=_discard_for(phase)) as clip_dir:
         views = view_dirs(clip_dir)
         if phase == "cpu-build":
@@ -179,8 +179,8 @@ def _finish_phase(cfg, clip_dir, views):
         if Path(clip_dir, RENDERED_MARKER).exists():
             ready = is_phase_done(clip_dir, "render", cfg)
         else:
-            ready = _complete_passes(views, cfg.video_only, cfg.id_pass)
-        if not ready or not _scene_available(clip_dir, cfg, {}):
+            ready = complete_passes(views, cfg.video_only, cfg.id_pass)
+        if not ready or not scene_available(clip_dir, cfg, {}):
             raise ValueError("Missing or changed render passes. Run --phase render again.")
         _postprocess(views)
         if not cfg.prune_intermediates and cfg.keep_frames:
@@ -215,7 +215,7 @@ def _render_fresh(cfg, views, progress, env, eff_env):
 
 
 def _check_render(cfg, views):
-    if not _complete_passes(views, cfg.video_only, cfg.id_pass):
+    if not complete_passes(views, cfg.video_only, cfg.id_pass):
         raise RuntimeError("Render did not produce all requested frames and labels")
 
 
@@ -393,7 +393,7 @@ def _write_views(cfg, clip_dir, meta, gt, cameras, settings):
             folder = folder / "views" / kind
             folder.mkdir(parents=True, exist_ok=True)
             rel = f"views/{kind}"
-            entry = dict(camera=kind, path=rel, scene=f"{rel}/scene.json", gt=f"{rel}/gt.npz")
+            entry = dict(camera=kind, path=rel, scene=f"{rel}/{SCENE_FILE}", gt=f"{rel}/gt.npz")
             if not cfg.video_only:
                 entry.update(calibration=f"{rel}/cameras.json", master=f"{rel}/master.jsonl")
             if cfg.render:
@@ -402,8 +402,8 @@ def _write_views(cfg, clip_dir, meta, gt, cameras, settings):
         np.savez_compressed(folder / "gt.npz", **world.view(kind))
         scene_out = dict(portable, camera=kind, camera_kind_per_frame=cdata["kind"],
                          render=dict(portable["render"], **settings[kind]))
-        with (folder / "scene.json").open("w") as f:
-            json.dump(scene_out, f, default=_json_default)
+        with (folder / SCENE_FILE).open("w") as f:
+            json.dump(scene_out, f, default=json_default)
     if multiview:
         (Path(clip_dir) / "multiview.json").write_text(json.dumps(dict(fps=cfg.fps, n_frames=n, world=WORLD_FILE, views=entries), indent=2))
 

@@ -17,7 +17,7 @@ from ..core.skeleton import COCO17_FLIP, COCO17_IDX, COCO17_NAMES, COCO17_SKELET
 from ..sim.events import EVENT_LABELS
 from .master import (
     AVA_ACTIONS, DET_CLASSES, INST_VALUES, InstanceMaskStore,
-    _game_clock, _r, _xyxy_to_xywh, build_master, write_master,
+    game_clock, rounded, xyxy_to_xywh, build_master, write_master,
 )
 from .narration import write_play_by_play
 
@@ -72,10 +72,10 @@ def write_coco(clip_dir, clip, frames, with_masks=True, *, inst_cache=None, mask
             w, h = x1 - x0, y1 - y0
             kp, nk = _fmt_kps(o["keypoints_2d"], o["keypoints_vis"], COCO17_IDX)
             a = dict(id=aid, image_id=img_id, category_id=1 if o["category"] == "player" else 2,
-                     bbox=_r([x0, y0, w, h]), area=float(o.get("visible_pixels", w * h)), iscrowd=0,
+                     bbox=rounded([x0, y0, w, h]), area=float(o.get("visible_pixels", w * h)), iscrowd=0,
                      keypoints=kp, num_keypoints=nk, track_id=o["track_id"], team=o["team"],
                      jersey_number=o["jersey_number"], jersey_visible=o["jersey_visible"], occlusion=o["occlusion"],
-                     truncation=o["truncation"], bbox_amodal=_xyxy_to_xywh(o["bbox_amodal"]),
+                     truncation=o["truncation"], bbox_amodal=xyxy_to_xywh(o["bbox_amodal"]),
                      action=o["action"], movement=o["movement"], has_ball=o["has_ball"])
             if has_masks and (seg := store.rle(img_id, o["track_id"] + 1, o.get("bbox_visible"))) is not None:
                 a["segmentation"] = seg
@@ -84,9 +84,9 @@ def write_coco(clip_dir, clip, frames, with_masks=True, *, inst_cache=None, mask
 
         b = r["ball"]
         if b["in_frame"] and b["visible_fraction"] > 0.02:
-            x, y, w, h = _xyxy_to_xywh(b.get("bbox_visible", b["bbox"]))
+            x, y, w, h = xyxy_to_xywh(b.get("bbox_visible", b["bbox"]))
             if w > 0 and h > 0:
-                a = dict(id=aid, image_id=img_id, category_id=3, bbox=_r([x, y, w, h]), area=float(w * h),
+                a = dict(id=aid, image_id=img_id, category_id=3, bbox=rounded([x, y, w, h]), area=float(w * h),
                          iscrowd=0, track_id=100, visible_fraction=b["visible_fraction"], state=b["state"])
                 if has_masks and (seg := store.rle(img_id, INST_VALUES["ball"], b.get("bbox_visible"))) is not None:
                     a["segmentation"] = seg
@@ -96,10 +96,10 @@ def write_coco(clip_dir, clip, frames, with_masks=True, *, inst_cache=None, mask
         for hp in r["hoops"]:
             if hp.get("visible_pixels") == 0:
                 continue  # hidden behind a player / out of the visible raster: not detectable in this frame
-            x, y, w, h = _xyxy_to_xywh(hp.get("bbox_visible") or hp["bbox"])
+            x, y, w, h = xyxy_to_xywh(hp.get("bbox_visible") or hp["bbox"])
             if w >= 2 and h >= 2:
                 a = dict(id=aid, image_id=img_id, category_id=4 if hp["category"] == "rim" else 5,
-                         bbox=_r([x, y, w, h]), area=float(w * h), iscrowd=0, side=hp["side"], occlusion=hp["occlusion"])
+                         bbox=rounded([x, y, w, h]), area=float(w * h), iscrowd=0, side=hp["side"], occlusion=hp["occlusion"])
                 # Glass boards never reach the ID pass. They keep a box without a mask.
                 if has_masks and hp.get("bbox_visible") and (seg := store.rle(
                         img_id, INST_VALUES[f"{hp['category']}_{hp['side']}"], hp["bbox_visible"])) is not None:
@@ -108,12 +108,12 @@ def write_coco(clip_dir, clip, frames, with_masks=True, *, inst_cache=None, mask
                 aid += 1
 
         for region in r.get("ignore_regions", []):
-            x, y, w, h = _xyxy_to_xywh(region["bbox"])
+            x, y, w, h = xyxy_to_xywh(region["bbox"])
             counts = [x * H + y, h] + [H - h, h] * (w - 1)
             if tail := (W - x - w) * H + H - y - h:
                 counts.append(tail)
             anns.append(dict(id=aid, image_id=img_id, category_id=1, iscrowd=1, num_keypoints=0, keypoints=[0] * 51,
-                             bbox=_r([x, y, w, h]), area=w * h, segmentation=dict(size=[H, W], counts=counts),
+                             bbox=rounded([x, y, w, h]), area=w * h, segmentation=dict(size=[H, W], counts=counts),
                              ignore_category=region["category"]))
             aid += 1
 
@@ -124,7 +124,7 @@ def write_coco(clip_dir, clip, frames, with_masks=True, *, inst_cache=None, mask
             vv = pts[vis > 0]
             (x0, y0), (x1, y1) = vv.min(0), vv.max(0)
             court_anns.append(dict(id=len(court_anns) + 1, image_id=img_id, category_id=1,
-                                   bbox=_r([x0, y0, x1 - x0, y1 - y0]), area=float((x1 - x0) * (y1 - y0)),
+                                   bbox=rounded([x0, y0, x1 - x0, y1 - y0]), area=float((x1 - x0) * (y1 - y0)),
                                    iscrowd=0, keypoints=kp, num_keypoints=nv))
 
     info = dict(description="sim2rim synthetic basketball", version="0.1", clip=clip["clip_id"])
@@ -245,7 +245,7 @@ def write_events(clip_dir, clip, frames) -> None:
             if o is not None and not o["in_view"]:
                 visible = "not shown"
         ms = int(round(e["t"] * 1000))
-        ann.append(dict(gameTime=_game_clock(ms), label=e["type"], position=str(ms), frame=e["frame"],
+        ann.append(dict(gameTime=game_clock(ms), label=e["type"], position=str(ms), frame=e["frame"],
                         team=team_name.get(e["team"], "not applicable"), visibility=visible, observed=e.get("observed", True),
                         player=e.get("player"), other=e.get("other"), xy=e.get("xy"), attributes=e.get("attrs", {})))
     _dump_json(os.path.join(d, "Labels-v2.json"), dict(UrlLocal=clip["clip_id"], annotations=ann, labels=EVENT_LABELS, fps=fps), indent=1)

@@ -8,12 +8,12 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial.transform import Rotation
 
-from sim2rim.render.garment_geom import _nrm
+from sim2rim.core.geom import normalized
 
-_FINGERS = ("thumb_", "index_", "middle_", "ring_", "pinky_")
+FINGERS = ("thumb_", "index_", "middle_", "ring_", "pinky_")
 
 
-def _pose_fingers(arm, side, palm, across, radius, contact, open_hand, curves, surface):
+def pose_fingers(arm, side, palm, across, radius, contact, open_hand, curves, surface):
     """Add grip and relaxation to the rig's existing curved phalanges."""
     name, bones = "hand_" + side, arm.data.bones
     # Let the ulnar fingers close more than the index while running.
@@ -35,10 +35,10 @@ def _pose_fingers(arm, side, palm, across, radius, contact, open_hand, curves, s
             extension = -.09 if finger in ("index", "middle") else -.035
             angle = relaxed + (wrap - relaxed)*contact
             angle += (extension-angle)*open_hand
-            hinge = _nrm(np.cross(basis[:, 1], palm))
+            hinge = normalized(np.cross(basis[:, 1], palm))
             rotvec = angle[:, None] * (basis.T @ hinge)
             if joint == 1 and splay:
-                rotvec += (splay * contact)[:, None] * (basis.T @ _nrm(np.cross(basis[:, 1], across)))
+                rotvec += (splay * contact)[:, None] * (basis.T @ normalized(np.cross(basis[:, 1], across)))
             r = Rotation.from_rotvec(rotvec)
             origin = origin + p_delta @ (rest_h - p_rest)
             p_delta, p_rest = p_delta @ basis @ r.as_matrix() @ basis.T, rest_h
@@ -49,10 +49,10 @@ def _pose_fingers(arm, side, palm, across, radius, contact, open_hand, curves, s
                 curves[(f'pose.bones["{b.name}"].rotation_quaternion', i)] = q[:, i]
 
 
-def _smooth_finger_curves(curves, segment, fps):
+def smooth_finger_curves(curves, segment, fps):
     """Remove 1-2 frame spikes from finger rotation tracks (median), then soften (zero-phase Gaussian), per camera
     segment. Each frame's curl was solved on its own, so the contact fit could flick a finger 30-50 deg for a frame."""
-    bones = sorted({k[0].split('"')[1] for k in curves if k[0].endswith("rotation_quaternion") and k[0].split('"')[1].startswith(_FINGERS)})
+    bones = sorted({k[0].split('"')[1] for k in curves if k[0].endswith("rotation_quaternion") and k[0].split('"')[1].startswith(FINGERS)})
     width = max(3, int(round(0.15 * fps)) | 1)
     for b in bones:
         key = f'pose.bones["{b}"].rotation_quaternion'
@@ -71,14 +71,14 @@ def _smooth_finger_curves(curves, segment, fps):
             curves[(key, i)] = q[:, i]
 
 
-def _hand_transforms(R, rest, side, bones, curves, idx):
+def hand_transforms(R, rest, side, bones, curves, idx):
     """Posed hand + finger bone transforms relative to the wrist on frames idx, from the final hand rotation and the
     final (smoothed) finger curves: exactly what the armature shows."""
     name = "hand_" + side
     Rr, hr, _ = rest[name]
     base = R[idx] @ Rr.T
     out = {name: (base, np.zeros((len(idx), 3)), hr)}
-    for finger in _FINGERS:
+    for finger in FINGERS:
         p_delta, origin, p_rest = base, np.zeros((len(idx), 3)), hr
         for joint in (1, 2, 3):
             bn = f"{finger}{joint:02d}_{side}"
@@ -129,7 +129,7 @@ def _prep_hand_skin(hand_mesh, bone_names):
     return n_used, slices
 
 
-def _skin(hand_mesh, transforms, _table=None):
+def skin_hand(hand_mesh, transforms, _table=None):
     n_used, slices = _prep_hand_skin(hand_mesh, list(transforms.keys())) if _table is None else _table
     T = len(next(iter(transforms.values()))[0])
     skin = np.zeros((T, n_used, 3))
@@ -145,8 +145,8 @@ def _skin(hand_mesh, transforms, _table=None):
     return skin
 
 
-def _closest_skin(offset, origin):
+def closest_skin(offset, origin):
     points = offset + origin[:, None]
     square = np.einsum("tvi,tvi->tv", points, points)
     nearest = points[np.arange(len(points)), square.argmin(1)]
-    return _nrm(nearest), np.linalg.norm(nearest, axis=1)
+    return normalized(nearest), np.linalg.norm(nearest, axis=1)

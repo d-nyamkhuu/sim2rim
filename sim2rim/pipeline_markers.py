@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .clip import staged_clip, view_dirs
 from .clip_cache import clip_keys, product_key, products_match, stage_matches
-from .core.paths import clip_root_dir
+from .core.paths import SCENE_FILE, clip_root_dir, read_scene
 from .pipeline_config import PHASES, ClipConfig, config_fingerprint
 
 PREPARED_MARKER = "_PREPARED.json"
@@ -22,7 +22,7 @@ def _keep_blend(cfg):
     return cfg.render and cfg.save_blend and not cfg.prune_intermediates
 
 
-def _scene_available(clip_dir, cfg, marker):
+def scene_available(clip_dir, cfg, marker):
     if not cfg or not _keep_blend(cfg):
         return True
     # A worker can discard a saved scene, but cannot invent one at finish.
@@ -35,7 +35,7 @@ def _can_save_blend(views, cfg):
     if not cfg or not _keep_blend(cfg):
         return True
     try:
-        return json.loads(Path(views[0], "scene.json").read_text()).get("save_blend") is True
+        return read_scene(views[0]).get("save_blend") is True
     except (OSError, ValueError, AttributeError, IndexError):
         return False
 
@@ -116,7 +116,7 @@ def mark_clip_done(clip_dir: str, cfg: ClipConfig) -> str:
 def is_clip_done(clip_dir: str, cfg: ClipConfig | None = None, *, env: dict | None = None) -> bool:
     """True when `clip_dir` has a valid completion marker and expected output artifacts."""
     meta = _read_marker(clip_dir, DONE_MARKER)
-    if meta is None or not _scene_available(clip_dir, cfg, meta):
+    if meta is None or not scene_available(clip_dir, cfg, meta):
         return False
     if cfg and "storage" in meta and meta["storage"] != _storage(cfg):
         return False
@@ -165,7 +165,7 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None, *, e
         meta = _read_marker(clip_dir, PREPARED_MARKER)
         if not _prepared_matches(clip_dir, meta, cfg, phase, env=env):
             return False
-        return all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views)
+        return all(os.path.isfile(os.path.join(v, SCENE_FILE)) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views)
     if phase == "cpu-build":
         meta = _read_marker(clip_dir, CPU_READY_MARKER)
         if meta is None or not _marker_matches_cfg(meta, cfg) or not stage_matches(clip_dir, meta, "render", env=env):
@@ -180,17 +180,17 @@ def is_phase_done(clip_dir: str, phase: str, cfg: ClipConfig | None = None, *, e
             return False
         if not meta.get("render", True):
             return True
-        return _scene_available(clip_dir, cfg, meta) and products_match(clip_dir, meta, "render") and _complete_passes(
+        return scene_available(clip_dir, cfg, meta) and products_match(clip_dir, meta, "render") and complete_passes(
             views, meta.get("video_only", False), meta.get("id_pass", True))
     return False
 
 
-def _complete_passes(views, video_only, id_pass):
+def complete_passes(views, video_only, id_pass):
     """Require every expected frame and ray record before accepting a render."""
     try:
         for view in views:
             folder = Path(view)
-            count = json.loads((folder / "scene.json").read_text())["n_frames"]
+            count = read_scene(folder)["n_frames"]
             if count <= 0:
                 return False
             for sub, stem, ext in (("frames", "rgb", "jpg"), ("frames_id", "id", "png")):
@@ -225,9 +225,9 @@ def _prepared_matches(clip_dir, marker, cfg, phase, *, env=None):
     return stage_matches(clip_dir, marker, "prepared", offline=offline, env=env)
 
 
-def _require_prepared(clip_dir: str, phase: str, cfg: ClipConfig) -> list[str]:
+def require_prepared(clip_dir: str, phase: str, cfg: ClipConfig) -> list[str]:
     views = view_dirs(clip_dir)
-    if not views or not all(os.path.isfile(os.path.join(v, "scene.json")) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views):
+    if not views or not all(os.path.isfile(os.path.join(v, SCENE_FILE)) and os.path.isfile(os.path.join(v, "gt.npz")) for v in views):
         raise FileNotFoundError(f"phase={phase!r} requires a prepared clip at {clip_dir} (run --phase prepare first)")
     if phase in ("cpu-build", "render") and not _can_save_blend(views, cfg):
         raise ValueError(f"phase={phase!r} requires matching inputs and settings. Run --phase prepare with --save-blend.")
@@ -249,7 +249,7 @@ def _needs_rgb(clip_dir, cfg):
         not Path(v, "frames/rgb_0001.jpg").is_file() for v in view_dirs(clip_dir))
 
 
-def _extend_exports(cfg: ClipConfig, out_dir, *, phase: str) -> bool:
+def extend_exports(cfg: ClipConfig, out_dir, *, phase: str) -> bool:
     """A format-only request reuses the finished master and keeps existing formats."""
     old = _read_marker(out_dir, DONE_MARKER)
     if cfg.video_only or not old or not old.get("stage_keys") or not _marker_matches_cfg(old, cfg):

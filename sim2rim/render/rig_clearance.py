@@ -5,10 +5,10 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from sim2rim.core.geom import rot_to_quat as _quat
-from sim2rim.render.garment_geom import _nrm
-from sim2rim.render.rig_fingers import _closest_skin, _hand_transforms, _skin
-from sim2rim.render.rig_kinematics import _axis_rotation, _frame, _grip_ik, _place_arm, _seg_dist, _swing
-from sim2rim.render.rig_retarget import _NO_STRETCH
+from sim2rim.core.geom import normalized
+from sim2rim.render.rig_fingers import closest_skin, hand_transforms, skin_hand
+from sim2rim.render.rig_kinematics import axis_rotation, bone_frame, grip_ik, place_arm, seg_dist, swing_between
+from sim2rim.render.rig_retarget import NO_STRETCH
 
 _CLEAR_TURN_RATE = np.radians(180.0)   # rad/s: how fast the final ball clearance may turn the hand (both ways in time)
 
@@ -44,7 +44,7 @@ def _obstacles(ball, radius, joints, J, height, side):
             t = np.clip(np.einsum("ni,ni->n", c - hip[idx], ab) / np.maximum((ab * ab).sum(-1), 1e-9), 0, 1)
             return hip[idx] + ab * t[:, None]
         def reach(w, idx, hip=hip, knee=knee):
-            return _seg_dist(w, hip[idx], knee[idx]) - thigh_r
+            return seg_dist(w, hip[idx], knee[idx]) - thigh_r
         obs.append((depth, centre, 0.006, 0.002, reach))
     pel, neck = joints[:, J["pelvis"]], joints[:, J["neck"]]
 
@@ -56,12 +56,12 @@ def _obstacles(ball, radius, joints, J, height, side):
         t = np.clip(np.einsum("ni,ni->n", c - pel[idx], ab) / np.maximum((ab * ab).sum(-1), 1e-9), 0, 1)
         return pel[idx] + ab * t[:, None]
     def t_reach(w, idx):
-        return _seg_dist(w, pel[idx] - 0.05 * (neck[idx] - pel[idx]), neck[idx]) - torso_r
+        return seg_dist(w, pel[idx] - 0.05 * (neck[idx] - pel[idx]), neck[idx]) - torso_r
     obs.append((t_depth, t_centre, 0.006, 0.002, t_reach))
     return obs
 
 
-def _clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment, fps, pinned=None, joints=None, J=None,
+def clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment, fps, pinned=None, joints=None, J=None,
                 height=None, rounds=3):
     """Last step: no hand or finger vertex inside the ball, nor (given joints + height) inside its own thighs or
     trunk. Where the final pose (after every smoothing and limit) still sinks into one, turn the hand about the wrist
@@ -73,10 +73,10 @@ def _clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment
     T, rate = len(R), _CLEAR_TURN_RATE / fps
     F = sol[fore][0]
     frames = np.arange(T)
-    # Finger curves never change inside `_clear_ball` — only the wrist rotation `R[t]` rotates the hand.
+    # Finger curves never change inside `clear_ball` — only the wrist rotation `R[t]` rotates the hand.
     # Skin ONCE in hand-local space (R = I); any rotated pose is then just `skin_local[idx] @ R[idx].T`!
     eye_T = np.broadcast_to(np.eye(3), (T, 3, 3))
-    skin_local = _skin(hand_mesh, _hand_transforms(eye_T, rest, side, bones, curves, frames))
+    skin_local = skin_hand(hand_mesh, hand_transforms(eye_T, rest, side, bones, curves, frames))
     # Hand extent per frame (max vertex distance from the wrist; rotation-invariant; +1 cm covers float noise).
     extent = np.linalg.norm(skin_local, axis=-1).max(axis=1) + 0.01
     for depth_fn, centre_fn, trigger, target, reach_fn in _obstacles(ball, radius, joints, J, height, side):
@@ -95,11 +95,11 @@ def _clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment
             bi = near[bad]
             sk = skin[bad] - wrist[bi, None]
             c = centre_fn(skin[bad].mean(axis=1), bi) - wrist[bi]
-            axis = _nrm(np.cross(c, sk.mean(axis=1)))
+            axis = normalized(np.cross(c, sk.mean(axis=1)))
             lo, hi = np.zeros(len(bi)), np.full(len(bi), np.radians(90.0))
             for _ in range(10):
                 mid = 0.5 * (lo + hi)
-                rot = np.einsum("nij,nvj->nvi", _axis_rotation(axis, mid), sk) + wrist[bi, None]
+                rot = np.einsum("nij,nvj->nvi", axis_rotation(axis, mid), sk) + wrist[bi, None]
                 ok = depth_fn(rot, bi).max(axis=1) <= target
                 hi, lo = np.where(ok, mid, hi), np.where(ok, lo, mid)
             full_need, full_axis = np.zeros(T), np.zeros((T, 3))
@@ -118,12 +118,12 @@ def _clear_ball(sol, side, rest, bones, curves, ball, radius, hand_mesh, segment
             act = np.flatnonzero(env > 1e-4)
             if not len(act):
                 break
-            ax_w = _nrm(np.einsum("tij,tj->ti", F[act], full_axis[src[act]]))
-            R[act] = _axis_rotation(ax_w, env[act]) @ R[act]
+            ax_w = normalized(np.einsum("tij,tj->ti", F[act], full_axis[src[act]]))
+            R[act] = axis_rotation(ax_w, env[act]) @ R[act]
     sol[name] = R, wrist, hand
 
 
-def _head_clearance(forward, wrist, shoulder, head, height, fixed, segment, fps):
+def head_clearance(forward, wrist, shoulder, head, height, fixed, segment, fps):
     """Guide a descending free hand around the head, including the fingertips."""
     from sim2rim.render.body_profile import HEAD_R
     # Use a capsule in the final palm direction. Push toward the outside of
@@ -136,7 +136,7 @@ def _head_clearance(forward, wrist, shoulder, head, height, fixed, segment, fps)
     idx = np.flatnonzero(~fixed & (distance < radius))
     if not len(idx):
         return np.zeros_like(wrist)
-    outward = _nrm((shoulder - head) * [1., 1., 0.])
+    outward = normalized((shoulder - head) * [1., 1., 0.])
     points = offset[idx, None] + forward[idx, None] * np.linspace(0., 0.095 * height, 8)[None, :, None]
     along = (points * outward[idx, None]).sum(2)
     depth = radius ** 2 - np.sum(points ** 2, axis=2) + along ** 2
@@ -156,10 +156,10 @@ def _ease_clearance(shift, fixed, segment, fps):
     return shift
 
 
-def _hand_separation(sol, rest, bones, curves, mesh, height, fixed, segment, fps):
+def hand_separation(sol, rest, bones, curves, mesh, height, fixed, segment, fps):
     """Share the clearance between two free hands closing across the chest."""
     left, right = sol["hand_l"][1], sol["hand_r"][1]
-    across = _nrm(sol["upperarm_l"][1] - sol["upperarm_r"][1])
+    across = normalized(sol["upperarm_l"][1] - sol["upperarm_r"][1])
     gap = left - right
     width = np.sum(gap * across, axis=1)
     near = np.flatnonzero(~fixed & (width > 0.) & (np.linalg.norm(gap, axis=1) < 0.23 * height))
@@ -167,11 +167,11 @@ def _hand_separation(sol, rest, bones, curves, mesh, height, fixed, segment, fps
         return None
     # Project the posed fingers onto the player's axes. Hands passing
     # above or in front of each other need no extra lateral clearance.
-    axes = _frame(across[near], np.broadcast_to([0., 0., 1.], (len(near), 3)))
+    axes = bone_frame(across[near], np.broadcast_to([0., 0., 1.], (len(near), 3)))
     bounds = []
     for side in "lr":
         R, wrist, _ = sol["hand_" + side]
-        skin = _skin(mesh, _hand_transforms(R, rest, side, bones, curves, near))
+        skin = skin_hand(mesh, hand_transforms(R, rest, side, bones, curves, near))
         points = (skin + wrist[near, None]) @ axes
         bounds.append((points.min(1), points.max(1)))
     (lo, hi), (other_lo, other_hi) = bounds
@@ -184,7 +184,7 @@ def _hand_separation(sol, rest, bones, curves, mesh, height, fixed, segment, fps
     return _ease_clearance(shift, fixed, segment, fps)[:, None] * across
 
 
-def _clear_hand_rims(sol, rest, bones, curves, mesh, court, ball, cuts, fps):
+def clear_hand_rims(sol, rest, bones, curves, mesh, court, ball, cuts, fps):
     """Withdraw free fingers outside the lip instead of dragging them through it."""
     ring = court.rim_radius + court.rim_tube
     segment = np.cumsum(cuts) if cuts is not None else np.zeros(len(ball))
@@ -197,7 +197,7 @@ def _clear_hand_rims(sol, rest, bones, curves, mesh, court, ball, cuts, fps):
                              & (np.linalg.norm(wr - ball, axis=1) > court.ball_radius + 0.16))
         if not len(idx):
             continue
-        skin = _skin(mesh, _hand_transforms(R, rest, side, bones, curves, idx))
+        skin = skin_hand(mesh, hand_transforms(R, rest, side, bones, curves, idx))
         if not skin.shape[1]:
             continue
         free = np.linalg.norm(skin + (wr[idx] - ball[idx])[:, None], axis=2).min(1) > court.ball_radius + 0.02
@@ -208,7 +208,7 @@ def _clear_hand_rims(sol, rest, bones, curves, mesh, court, ball, cuts, fps):
         hit = np.any(near & (np.abs(radius - ring) < court.rim_tube + 0.01), axis=1)
         if not hit.any():
             continue
-        outward = _nrm(rel[idx, :2])
+        outward = normalized(rel[idx, :2])
         projection = (points[..., :2] * outward[:, None]).sum(-1)
         shift = np.where(near, ring + court.rim_tube + 0.008 - projection, 0.).max(1)
         shift = np.where(hit, np.clip(shift, 0., 0.16), 0.)
@@ -222,11 +222,11 @@ def _clear_hand_rims(sol, rest, bones, curves, mesh, court, ball, cuts, fps):
         target[:, :2] += shift[:, None] * outward
         new_el, new_wr = el.copy(), wr.copy()
         moving = idx[shift > 0]
-        new_el[moving], new_wr[moving] = _grip_ik(sh[moving], el[moving], wr[moving], target[shift > 0])
-        _place_arm(sol, side, new_el, new_wr, R)
+        new_el[moving], new_wr[moving] = grip_ik(sh[moving], el[moving], wr[moving], target[shift > 0])
+        place_arm(sol, side, new_el, new_wr, R)
 
 
-def _arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, side, *, sample=None):
+def arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, side, *, sample=None):
     """Insert arm poses only in intervals where linear animation clips.
 
     Match Blender's component-wise linear quaternion interpolation,
@@ -236,8 +236,8 @@ def _arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, s
     name, fore, upper = ("hand_"+side, "lowerarm_"+side, "upperarm_"+side)
     R, wr, _ = sol[name]
     valid = ~np.asarray(cuts, bool)[1:] if cuts is not None else np.ones(len(wr)-1, bool)
-    up = _nrm(sol["neck_01"][1] - sol["pelvis"][1])
-    front = _nrm(np.cross(sol["upperarm_l"][1] - sol["upperarm_r"][1], up))
+    up = normalized(sol["neck_01"][1] - sol["pelvis"][1])
+    front = normalized(np.cross(sol["upperarm_l"][1] - sol["upperarm_r"][1], up))
     head = sol["head"][1] + height * (.016 * up + .012 * front)
     hoop = np.where(wr[:, :1] > 0., court.rim_center(1), court.rim_center(-1))
     near = ((np.linalg.norm(wr-ball, axis=1) < court.ball_radius + .24) |
@@ -258,7 +258,7 @@ def _arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, s
     sub = {k: mix(np.asarray(v)[:, None])[:, 0] for k, v in curves.items()
            if side + '"].rotation_quaternion' in k[0]}
     frame = np.arange(len(i))
-    skin = _skin(mesh, _hand_transforms(rotation(R), rest, side, bones, sub, frame))
+    skin = skin_hand(mesh, hand_transforms(rotation(R), rest, side, bones, sub, frame))
     if not skin.shape[1]:
         return {}
     wrist = mix(wr)
@@ -276,14 +276,14 @@ def _arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, s
             hit = dist.min(1) < court.rim_tube + .001
             if hit.any():
                 j = close[hit]
-                axis = _nrm((target[j] - rim[j])[:, :2])
+                axis = normalized((target[j] - rim[j])[:, :2])
                 depth = ring + court.rim_tube + .002 - np.einsum("tvi,ti->tv", points[hit, :, :2], axis)
                 shift = np.where(np.abs(points[hit, :, 2]) < .023, depth, 0.).max(1)
                 target[j, :2] += axis * shift.clip(0., .07)[:, None]
         for center, radius in obstacles:
             close = np.flatnonzero(np.linalg.norm(target-center, axis=1) < radius + .24)
             if len(close):
-                normal, gap = _closest_skin(skin[close], target[close] - center[close])
+                normal, gap = closest_skin(skin[close], target[close] - center[close])
                 target[close] += normal * (radius-gap).clip(min=0.)[:, None]
         if np.max(np.abs(target-before)) < 1.e-5:
             break
@@ -307,7 +307,7 @@ def _arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, s
     sh, el = sol[upper][1:]
     s, e, w = mix(sh)[use], mix(el)[use], wrist[use]
     t = target[use]
-    new, _ = _grip_ik(s, e, w, t)
+    new, _ = grip_ik(s, e, w, t)
     for b, start, end in ((name, t, None), (fore, new, t), (upper, s, new)):
         rest_rot, origin, length = rest[b]
         rot, h, tail = sol[b]
@@ -317,11 +317,11 @@ def _arm_inbetweens(sol, rest, bones, curves, mesh, court, ball, cuts, height, s
             base = _quat(rest_rot.T @ rot)
             interp = mix(base)[use]
             world = rest_rot @ Rotation.from_quat(interp, scalar_first=True).as_matrix()
-            desired = _swing(world[:, :, 1], end-start) @ world
+            desired = swing_between(world[:, :, 1], end-start) @ world
             q = _quat(rest_rot.T @ desired)
             q[np.sum(q*interp, 1) < 0] *= -1
             add(b, "rotation_quaternion", q, base)
-            if b not in _NO_STRETCH:
+            if b not in NO_STRETCH:
                 result[f'pose.bones["{b}"].scale', 1] = (
                     np.r_[original+1, times],
                     np.r_[np.linalg.norm(tail[original]-h[original], axis=1), np.linalg.norm(end-start, axis=1)] / length)

@@ -26,7 +26,7 @@ class Surface:
             rotation, head, tail = sol[bone]
             basis, origin, length = rest[bone]
             transform = rotation.copy()
-            if bone not in rp._NO_STRETCH:
+            if bone not in rp.NO_STRETCH:
                 transform[:, :, 1] *= (np.linalg.norm(tail - head, axis=1) / length)[:, None]
             local = (v[ids] - origin) @ basis
             posed = local @ transform.transpose(0, 2, 1) + head[:, None]
@@ -56,24 +56,24 @@ def prepare(path):
     v = d["verts"].astype(float)
     count, fv = d["face_counts"], d["face_verts"]
     faces = [fv[i : i + n] for i, n in zip(np.r_[0, np.cumsum(count)[:-1]], count)]
-    region = gg._Regions(d, v, 1.0)
+    region = gg.Regions(d, v, 1.0)
     names = region.names
     weights = np.zeros((len(v), len(names)))
     weights[d["w_vert"], d["w_bone"]] = d["w_val"]
-    tri = gg._triangulate(count, fv)
+    tri = gg.triangulate(count, fv)
     hip, chest = (region.heads[k][2] for k in ("pelvis", "spine_03"))
     knee = (region.heads["calf_l"][2] + region.heads["calf_r"][2]) / 2
     shorts, jersey = region.shorts(0.065), d["reg_jersey"]
     covered = np.union1d(jersey, shorts)
-    ease = gg._sew_uniform(v, gg._vertex_normals(v, tri), weights, faces, covered, 1.0, chest)
-    normals = gg._vertex_normals(v, tri)
+    ease = gg.sew_uniform(v, gg.mesh_normals(v, tri), weights, faces, covered, 1.0, chest)
+    normals = gg.mesh_normals(v, tri)
     surface = BVHTree.FromPolygons(v, tri, all_triangles=True), tri
-    edges = gg._boundary_edges([faces[f] for f in jersey])
+    edges = gg.boundary_edges([faces[f] for f in jersey])
     shoulder = np.unique(edges[(v[edges, 2] > chest).all(1)])
     strip = np.setdiff1d(region.faces(np.isin(np.arange(len(v)), shoulder)), covered)
 
     def shell(ids, offset, **kwargs):
-        geometry, _ = gg._shell_geometry(
+        geometry, _ = gg.shell_geometry(
             v,
             normals,
             count,
@@ -92,7 +92,7 @@ def prepare(path):
 
     torso = shell(
         jersey,
-        gg._jersey_offset(v, hip, chest, 1.0, 1.0),
+        gg.jersey_offset(v, hip, chest, 1.0, 1.0),
         uniform_ease=ease,
         jersey_torso=(hip, chest, 1.0),
         strip_ids=strip,
@@ -108,7 +108,7 @@ def prepare(path):
 
 
 def seat_shoes(surfaces, height, sol, rest, joints, *, cuts=None, fps=30):
-    """Apply the same per-frame sole seating as rig_pose._seat_soles."""
+    """Apply the same per-frame sole seating as rig_pose.seat_soles."""
     ref, shoe, _, _ = surfaces
     scale = height / ref
     points = shoe.pose(sol, rest, scale)
@@ -127,11 +127,11 @@ def seat_shoes(surfaces, height, sol, rest, joints, *, cuts=None, fps=30):
         offset[:, 2] = dz
         result[side] = sole + offset[:, None]
         rot, hip, knee = sol["thigh_" + side]
-        sol["thigh_" + side] = rp._swing(knee - hip, knee + offset - hip) @ rot, hip, knee + offset
+        sol["thigh_" + side] = rp.swing_between(knee - hip, knee + offset - hip) @ rot, hip, knee + offset
         for part in ("calf_", "foot_", "ball_"):
             rot, head, tail = sol[part + side]
             sol[part + side] = rot, head + offset, tail + offset
-    for side, lift in rp._lift_steps(sol, joints, J, height, cuts, fps).items():
+    for side, lift in rp.lift_steps(sol, joints, J, height, cuts, fps).items():
         result[side][:, :, 2] += lift[:, None]
     return result
 

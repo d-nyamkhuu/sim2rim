@@ -60,8 +60,8 @@ def _slice(args):
 
 def _prebake_humans(args):
     from .assets import humans
-    from .pipeline import _mpfb_cmd
-    blender = None if args.no_mpfb else _mpfb_cmd(ClipConfig(blender_cmd=args.blender, mpfb=True, render=True))
+    from .pipeline import mpfb_cmd
+    blender = None if args.no_mpfb else mpfb_cmd(ClipConfig(blender_cmd=args.blender, mpfb=True, render=True))
     if not args.no_mpfb and blender is None:
         print("sim2rim: MPFB baking unavailable, prebaking NumPy variants (see tools/mpfb/setup.sh)")
     out = {"out_dir": args.out} if args.out else {}
@@ -75,9 +75,9 @@ def _generate(args):
     else:
         config, phase = clip_config(args), args.phase
     try:
-        from .backends.local import _gpu_env, parse_gpus
+        from .backends.local import gpu_env, parse_gpus
         devices = parse_gpus(args.gpus) if config.render else []
-        routing = {"env": _gpu_env(devices[0])} if devices else {}
+        routing = {"env": gpu_env(devices[0])} if devices else {}
         generate_clip(config, args.out, phase=phase, **routing)
     except (EventNotFound, FileNotFoundError, ValueError) as exc:
         print(f"[sim2rim] {exc}", file=sys.stderr)

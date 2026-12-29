@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..clip import _publication_lock
+from ..clip import publication_lock
 
 
 @contextmanager
@@ -21,7 +21,7 @@ def staged_dataset(target: Path):
     stage.mkdir()
     try:
         yield stage
-        with _publication_lock(target.parent):
+        with publication_lock(target.parent):
             if not target.exists():
                 stage.rename(target)
                 return

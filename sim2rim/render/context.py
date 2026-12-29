@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
 import os
 import time
 
 import numpy as np
 
 from sim2rim.core.court import CourtSpec, get_court
-from sim2rim.core.paths import ROOT, clip_root_dir, resolve_scene_paths
+from sim2rim.core.paths import ROOT, clip_root_dir, read_scene, resolve_scene_paths
 from sim2rim.world import read_world_view
 
 
@@ -84,8 +83,7 @@ class RenderContext:
         validate_stage(stage)
         views = [os.path.abspath(v) for v in view_dirs] if view_dirs else [os.path.abspath(clip_dir)]
         clip = views[0]
-        with open(os.path.join(clip, "scene.json")) as fh:
-            cfg = resolve_scene_paths(json.load(fh), clip)
+        cfg = resolve_scene_paths(read_scene(clip), clip)
         gt = read_world_view(clip, cfg) or np.load(os.path.join(clip, "gt.npz"))
         court = get_court(cfg["court"], cfg.get("hoop", {}).get("board_shape", "rect"))
         gc, cc, cuts = _compute_cuts(gt, shared_world="world_version" in cfg)
@@ -128,8 +126,7 @@ class RenderContext:
     def switch_view(self, view_dir: str) -> None:
         self.close()
         self.clip_dir = os.path.abspath(view_dir)
-        with open(os.path.join(self.clip_dir, "scene.json")) as fh:
-            self.cfg = resolve_scene_paths(json.load(fh), self.clip_dir)
+        self.cfg = resolve_scene_paths(read_scene(self.clip_dir), self.clip_dir)
         self.gt = read_world_view(self.clip_dir, self.cfg) or np.load(os.path.join(self.clip_dir, "gt.npz"))
         self.n_frames = int(self.cfg["n_frames"])
         self.game_cuts, self.camera_cuts, self.cuts = _compute_cuts(self.gt, shared_world="world_version" in self.cfg)

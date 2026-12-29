@@ -5,15 +5,12 @@ from itertools import chain
 
 import numpy as np
 import trimesh
+
+from sim2rim.core.geom import normalized
 from scipy.sparse import csr_matrix, diags
 from scipy.sparse.csgraph import connected_components, dijkstra
 
 from sim2rim.core.geom import unit as _unit
-
-
-def _nrm(v):
-    v = np.asarray(v, dtype=float)
-    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
 
 
 def _poly_edges(polygons):
@@ -30,7 +27,7 @@ def _poly_edges(polygons):
     return lv, lv[nxt]
 
 
-def _boundary_edges(polygons):
+def boundary_edges(polygons):
     a, b = _poly_edges(polygons)
     if not len(a):
         return np.zeros((0, 2), np.int64)
@@ -38,7 +35,7 @@ def _boundary_edges(polygons):
     return e[trimesh.grouping.group_rows(e, require_count=1)]
 
 
-def _edge_graph(n, polygons, verts=None):
+def edge_graph(n, polygons, verts=None):
     a, b = _poly_edges(polygons)
     if not len(a):
         return csr_matrix((n, n), dtype=float), np.zeros((0, 2), np.int64)
@@ -53,7 +50,7 @@ def _row_normalize(M):
 
 
 def _round_shell_edges(verts, normals, polygons, edges=None):
-    a, b = (_boundary_edges(polygons) if edges is None else edges).T
+    a, b = (boundary_edges(polygons) if edges is None else edges).T
     src, dst = np.r_[a, b], np.r_[b, a]
     deg = np.bincount(src, minlength=len(verts))
     boundary = np.flatnonzero(deg == 2)
@@ -74,18 +71,18 @@ def _cuff_planes(verts, edges, bones):
         mid = verts[loop].mean(0)
         head, tail = min(bones, key=lambda bn: np.linalg.norm(
             mid - (bn[0] + np.clip((mid - bn[0]) @ (bn[1] - bn[0]) / ((bn[1] - bn[0]) @ (bn[1] - bn[0])), 0, 1) * (bn[1] - bn[0]))))
-        axis = _nrm(tail - head)
+        axis = normalized(tail - head)
         center = head + axis * ((mid - head) @ axis)
         for i in loop:
             planes[int(i)] = center, axis
     return planes
 
 
-def _sew_uniform(verts, normals, weights, faces, covered, scale, chest_z=None):
+def sew_uniform(verts, normals, weights, faces, covered, scale, chest_z=None):
     panels = [faces[i] for i in covered]
-    rim_edges = _boundary_edges(panels)
+    rim_edges = boundary_edges(panels)
     seam = np.unique(rim_edges)
-    G, _ = _edge_graph(len(verts), faces, verts)
+    G, _ = edge_graph(len(verts), faces, verts)
     max_r = (0.18 if chest_z is not None else 0.10) * scale
     distance = dijkstra(G, directed=False, indices=seam, min_only=True, limit=max_r)
     radius = np.full(len(verts), 0.10 * scale)
@@ -118,7 +115,7 @@ def _sew_uniform(verts, normals, weights, faces, covered, scale, chest_z=None):
     return np.clip(distance / (0.045 * scale), 0, 1)
 
 
-def _triangulate(counts, fv):
+def triangulate(counts, fv):
     c, lv = np.asarray(counts, np.int32), np.asarray(fv, np.int32)
     if not len(c):
         return np.zeros((0, 3), np.int32)
@@ -137,11 +134,11 @@ def _triangulate(counts, fv):
     return np.vstack(tris).astype(np.int32, copy=False) if tris else np.zeros((0, 3), np.int32)
 
 
-def _vertex_normals(V, tris):
+def mesh_normals(V, tris):
     return np.array(trimesh.Trimesh(vertices=V, faces=tris, process=False).vertex_normals, dtype=np.float64)
 
 
-def _shoe_weights(coords, names, source):
+def shoe_weights(coords, names, source):
     weights = np.zeros_like(source)
     for side, sign in (("l", 1), ("r", -1)):
         rows = coords[:, 0] * sign > 0
@@ -153,7 +150,7 @@ def _shoe_weights(coords, names, source):
 
 def _fit_shell_edges(V, N, used, polys, off_v, surface, skin_weights, cuff_bones=(), uniform_ease=None):
     verts = V[used] + N[used] * (off_v if uniform_ease is None else off_v * uniform_ease[used])[:, None]
-    weights, edges = skin_weights[used].copy(), _boundary_edges(polys)
+    weights, edges = skin_weights[used].copy(), boundary_edges(polys)
     if uniform_ease is not None:
         edges = edges[np.all(uniform_ease[used[edges]] == 1, axis=1)]
         if not len(edges):
@@ -168,7 +165,7 @@ def _fit_shell_edges(V, N, used, polys, off_v, surface, skin_weights, cuff_bones
         if i in cuffs:
             center, axis = cuffs[i]
             target -= axis * ((target - center) @ axis)
-            point, _, tri, dist = tree.ray_cast(center, _nrm(target - center))
+            point, _, tri, dist = tree.ray_cast(center, normalized(target - center))
             if point is None or dist > 1.5 * np.linalg.norm(target - center):
                 point, _, tri, _ = tree.find_nearest(target)
         else:
@@ -176,7 +173,7 @@ def _fit_shell_edges(V, N, used, polys, off_v, surface, skin_weights, cuff_bones
         ids = triangles[tri]
         bary = np.clip(trimesh.triangles.points_to_barycentric(V[ids][None], np.asarray(point, float)[None])[0], 0, 1)
         bary /= max(float(bary.sum()), 1e-12)
-        normal = _nrm(bary @ N[ids])
+        normal = normalized(bary @ N[ids])
         if i in cuffs:
             across = normal - axis * (axis @ normal)
             fitted = np.asarray(point) + across * off_v[i] / max(across @ across, 0.25)
@@ -188,14 +185,14 @@ def _fit_shell_edges(V, N, used, polys, off_v, surface, skin_weights, cuff_bones
 
 
 def _bridge_hollows(verts, polys, direction, amount):
-    G, _ = _edge_graph(len(verts), polys)
+    G, _ = edge_graph(len(verts), polys)
     W, amount = _row_normalize(G), amount.copy()
-    amount[np.unique(_boundary_edges(polys))] = 0
+    amount[np.unique(boundary_edges(polys))] = 0
     for _ in range(10):
         verts += (0.65 * amount * np.maximum(((W @ verts - verts) * direction).sum(1), 0))[:, None] * direction
 
 
-def _jersey_offset(verts, hip_z, chest_z, scale, fit):
+def jersey_offset(verts, hip_z, chest_z, scale, fit):
     """Loose body panel with a gathered lower edge. Coordinates are in rest metres."""
     x, y, z = verts.T / scale
     z = z - hip_z / scale
@@ -212,13 +209,13 @@ def _jersey_offset(verts, hip_z, chest_z, scale, fit):
     return scale * (0.011 + 0.008 * depth + (0.5 + 0.5 * fit) * slack * (0.5 + 0.5 * release))
 
 
-def _leg_swing_mask(lateral, sign):
+def leg_swing_mask(lateral, sign):
     """Distribute thigh swing across the joining panel without a hard crease."""
     weight = np.clip(sign * lateral / 0.035, 0, 1)
     return weight ** 2 * (3 - 2 * weight)
 
 
-def _cloth_lag(points, fps, cuts):
+def cloth_lag(points, fps, cuts):
     """Velocity relative to a short trailing mean, reset across play discontinuities."""
     vel = np.diff(points, axis=0, prepend=points[:1]) * fps
     lag = np.zeros_like(vel, dtype=float)
@@ -293,7 +290,7 @@ def _waist_panel(verts, skin, weights, names, hip_z, scale, jersey, body):
 def _drape_jersey(verts, skin, normals, polys, clearance, hip_z, chest_z, tree):
     depth = np.clip((chest_z - skin[:, 2]) / (chest_z - hip_z), 0, 1)
     amount = np.clip(1 - abs(skin[:, 0]) / max(0.55 * abs(skin[:, 0]).max(), 1e-9), 0, 1) * np.clip(depth * 4, 0, 1)
-    amount[np.unique(_boundary_edges(polys))] = 0
+    amount[np.unique(boundary_edges(polys))] = 0
     direction = np.zeros_like(verts)
     direction[:, 1] = np.where(skin[:, 1] < (skin[:, 1].max() + skin[:, 1].min()) / 2, -1, 1)
     verts += (direction - normals) * (clearance * amount)[:, None]
@@ -305,12 +302,12 @@ def _drape_jersey(verts, skin, normals, polys, clearance, hip_z, chest_z, tree):
 
 
 def _tailor_openings(verts, weights, ease, polys, uvs, fabric_faces, chest_z):
-    G, _ = _edge_graph(len(verts), polys, verts)
+    G, _ = edge_graph(len(verts), polys, verts)
     med = float(np.median(G.data))
-    rim = np.unique(_boundary_edges(polys[:fabric_faces]))
+    rim = np.unique(boundary_edges(polys[:fabric_faces]))
     field = np.minimum(dijkstra(G, directed=False, indices=rim[verts[rim, 2] > chest_z], min_only=True, limit=4 * med), 4 * med)
     field[np.unique(np.concatenate(polys[fabric_faces:]))] *= -1
-    pinned = np.unique(_boundary_edges(polys))
+    pinned = np.unique(boundary_edges(polys))
     C = G.copy()
     C.data = 1.0 / np.maximum(C.data, 1e-7)
     W = _row_normalize(C)
@@ -353,10 +350,10 @@ def _tailor_openings(verts, weights, ease, polys, uvs, fabric_faces, chest_z):
     return np.array(cut_v), np.array(cut_w), np.array(cut_e), faces, loops, np.array(skin)
 
 
-def _binding_distance(verts, polys):
+def binding_distance(verts, polys):
     """Rest distance to the cut, including armholes and irregular hems."""
     dist = np.full(len(verts), 0.10)
-    for a, b in _boundary_edges(polys):
+    for a, b in boundary_edges(polys):
         e = verts[b] - verts[a]
         t = np.clip(((verts - verts[a]) @ e) / max(e @ e, 1e-12), 0, 1)
         dist = np.minimum(dist, np.linalg.norm(verts - verts[a] - t[:, None] * e, axis=1))
@@ -389,7 +386,7 @@ def _drape_shorts_join(verts, hip_z, scale):
     z -= join * (0.05 * (1 - u)) * scale
 
 
-def _shorts_relaxation(depth):
+def shorts_relaxation(depth):
     """Leave the waistband and leg openings pinned while the seat bends."""
     return np.clip((depth + 0.015) / 0.070, 0, 1) * np.clip((0.22 - depth) / 0.08, 0, 1)
 
@@ -401,7 +398,7 @@ def _blend_seat(verts, weights, polys, hip_z, scale):
     ids = np.flatnonzero(mask > 0)
     if not len(ids):
         return
-    graph, _ = _edge_graph(len(verts), polys)
+    graph, _ = edge_graph(len(verts), polys)
     mean = _row_normalize(graph[ids])
     cols = np.flatnonzero(weights.any(axis=0))
     # Diffuse both fields together. Blending the shape alone leaves a
@@ -416,7 +413,7 @@ def _blend_seat(verts, weights, polys, hip_z, scale):
 def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, knee_z, scale, fit):
     skin = verts - normals * (off * ease)[:, None]
     depth = np.clip((hip_z - skin[:, 2]) / (hip_z - knee_z), 0, 1)
-    edges = _boundary_edges(polys)
+    edges = boundary_edges(polys)
     edges = edges[np.all(depth[edges] > 0.45, axis=1)]
     rim = np.unique(edges)
     inner, radial, tuck = dict(zip(rim, range(len(verts), len(verts) + len(rim)))), np.zeros_like(verts), np.zeros(len(verts))
@@ -428,7 +425,7 @@ def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, kn
         mid = leg & (depth > 0.25) & (depth < 0.5)
         axis = ((skin[mid, :2].max(0) + skin[mid, :2].min(0)) / 2 - center) / (skin[mid, 2].mean() - mean_z) if mid.any() else np.zeros(2)
         centers = center + (skin[leg, 2:3] - mean_z) * axis
-        radial[leg, :2] = _nrm(skin[leg, :2] - centers)
+        radial[leg, :2] = normalized(skin[leg, :2] - centers)
         t = np.clip(depth[leg] / 0.65, 0, 1)
         t = t ** 2 * (3 - 2 * t)
         inward, gap = np.maximum(-sign * radial[leg, 0], 0), np.full(len(t), (0.018 + 0.030 * fit) * scale)
@@ -471,7 +468,7 @@ def _flare_shorts(verts, normals, polys, face_uvs, weights, ease, off, hip_z, kn
     return np.vstack((verts, inner_v)), np.vstack((weights, weights[rim])), np.r_[ease, ease[rim]]
 
 
-def _shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_weights, names,
+def shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_weights, names,
                     cuff_bones=(), uniform_ease=None, shorts_hem=None, jersey_torso=None, strip_ids=()):
     starts, face_ids = np.r_[0, np.cumsum(counts)[:-1]], np.asarray(face_ids, int)
     fl = [fv[starts[f]:starts[f] + counts[f]] for f in face_ids]
@@ -513,7 +510,7 @@ def _shell_geometry(V, N, counts, fv, fuv, uvs, face_ids, off, surface, skin_wei
         polys, fu = [f for f, k in zip(polys, skin) if not k], [uv for uv, k in zip(fu, skin) if not k]
         cloth = np.unique(np.concatenate(polys))
         polys, verts, weights, seam_ease = [np.searchsorted(cloth, f) for f in polys], verts[cloth], weights[cloth], seam_ease[cloth]
-        edges = _boundary_edges(polys)
+        edges = boundary_edges(polys)
         seam_ease[np.unique(edges[np.all(verts[edges, 2] > jersey_torso[1], axis=1)])] = 0
     return (verts, weights, seam_ease, polys, fu), skin_patch
 
@@ -532,7 +529,7 @@ def _dominant_bone(n_verts, w_vert, w_bone, w_val):
     return dom
 
 
-def _compact_vertices(n_verts, faces):
+def compact_vertices(n_verts, faces):
     """Drop vertices no face references: returns (kept old indices in original order, faces with remapped indices)."""
     used = np.zeros(n_verts, bool)
     for f in faces:
@@ -543,7 +540,7 @@ def _compact_vertices(n_verts, faces):
     return keep, [tuple(int(i) for i in remap[np.asarray(f, np.int64)]) for f in faces]
 
 
-def _body_geometry(V, skin_weights, faces, face_uvs, face_mat, kept, skin_patch):
+def body_geometry(V, skin_weights, faces, face_uvs, face_mat, kept, skin_patch):
     body_faces, body_uv, body_mats, verts, weights = [faces[i] for i in kept], [face_uvs[i] for i in kept], face_mat[kept], V, skin_weights
     if skin_patch is not None:
         ids, coords, pw, sf, suv = skin_patch
@@ -556,7 +553,7 @@ def _body_geometry(V, skin_weights, faces, face_uvs, face_mat, kept, skin_patch)
     return verts, weights, body_faces, body_uv, body_mats
 
 
-class _Regions:
+class Regions:
     """Garment / accessory face sets computed from skin weights and rest positions."""
 
     def __init__(self, d, V, s):
@@ -616,8 +613,8 @@ class _Regions:
         return panels[above[panels]]
 
 
-def _sock_cuff_faces(verts, faces, ankle_z):
-    G, _ = _edge_graph(len(verts), faces)
+def sock_cuff_faces(verts, faces, ankle_z):
+    G, _ = edge_graph(len(verts), faces)
     _, labels = connected_components(G, directed=False)
     floor = verts[:, 2].min()
     high = np.unique(labels[verts[:, 2] > ankle_z + 0.06])
@@ -625,7 +622,7 @@ def _sock_cuff_faces(verts, faces, ankle_z):
     return np.array([int(labels[face[0]]) in good for face in faces])
 
 
-def _face_landmarks(V, d, names):
+def face_landmarks(V, d, names):
     counts, fv, fmat = d["face_counts"], d["face_verts"], d["face_mat"]
     starts = np.r_[0, np.cumsum(counts)[:-1]]
     eye_v = np.unique(np.concatenate([fv[s_:s_ + c] for s_, c, m in zip(starts, counts, fmat) if m == 1]))
@@ -644,9 +641,9 @@ def _face_landmarks(V, d, names):
 
 
 __all__ = [
-    "_Regions", "_body_geometry", "_boundary_edges", "_bridge_hollows", "_cuff_planes",
-    "_drape_jersey", "_face_landmarks", "_fit_shell_edges", "_flare_shorts", "_jersey_offset",
-    "_binding_distance", "_cloth_lag", "_leg_swing_mask", "_nrm", "_poly_edges", "_round_shell_edges", "_sew_uniform",
-    "_shell_geometry", "_shoe_weights", "_shorts_weights", "_sock_cuff_faces", "_tailor_openings",
-    "_triangulate", "_unit", "_vertex_normals",
+    "Regions", "body_geometry", "boundary_edges", "_bridge_hollows", "_cuff_planes",
+    "_drape_jersey", "face_landmarks", "_fit_shell_edges", "_flare_shorts", "jersey_offset",
+    "binding_distance", "cloth_lag", "leg_swing_mask", "normalized", "_poly_edges", "_round_shell_edges", "sew_uniform",
+    "shell_geometry", "shoe_weights", "_shorts_weights", "sock_cuff_faces", "_tailor_openings",
+    "triangulate", "_unit", "mesh_normals",
 ]

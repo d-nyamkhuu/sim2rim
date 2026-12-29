@@ -13,13 +13,13 @@ from pathlib import Path
 import numpy as np
 
 from .core.frames import LABEL_NAMES
-from .core.paths import clip_root_dir, relocate_paths
+from .core.paths import SCENE_FILE, clip_root_dir, read_scene, relocate_paths
 from .sim.events import after_last_sample
 from .sim.interactions import InteractionState
 from .world import CAMERA_FIELDS, WORLD_FILE, WorldTimeline
 
 _CLIP_OUTPUTS = {
-    "scene.json", "gt.npz", WORLD_FILE, "assets", "labels", "frames", "frames_id", "render_labels.json",
+    SCENE_FILE, "gt.npz", WORLD_FILE, "assets", "labels", "frames", "frames_id", "render_labels.json",
     "scene.blend", "scene.blend1", "video.mp4", "overlay.mp4", "blender.log", "blender_rgb.log",
     "blender_cpu.log", "blender_build.log", "_overlay", "_meter.png",
     "_PREPARED.json", "_CPU_READY.json", "_RENDERED.json", "_DONE.json",
@@ -37,7 +37,7 @@ def view_dirs(clip_dir: str | os.PathLike) -> list[str]:
 
 
 @contextmanager
-def _publication_lock(parent: Path):
+def publication_lock(parent: Path):
     if os.name == "nt":
         import msvcrt
         with open(parent / ".sim2rim-publish.lock", "a+b") as lock:
@@ -77,17 +77,17 @@ def staged_clip(out_dir: str | os.PathLike, *, reuse=False, discard=()):
 
             shutil.copytree(dest, stage, symlinks=True, dirs_exist_ok=True, ignore=ignore)
         yield str(stage)
-        for path in (Path(view) / rel for view in view_dirs(stage) for rel in ("scene.json", "labels/clip.json")):
+        for path in (Path(view) / rel for view in view_dirs(stage) for rel in (SCENE_FILE, "labels/clip.json")):
             if path.exists():
                 relocate_paths(path, stage, dest)
-        with _publication_lock(dest.parent):
+        with publication_lock(dest.parent):
             if not dest.exists():
                 stage.rename(dest)
                 return
             if not dest.is_dir():
                 raise NotADirectoryError(dest)
             old_multiview = (dest / "multiview.json").is_file()
-            if not old_multiview and not (dest / "scene.json").is_file() and (dest / "assets").exists():
+            if not old_multiview and not (dest / SCENE_FILE).is_file() and (dest / "assets").exists():
                 raise FileExistsError(f"Refusing to replace an unrelated assets directory in {dest}")
             backup, preserved = Path(work) / "previous", []
             dest.rename(backup)
@@ -249,9 +249,9 @@ def slice_clip(src_dir: str | os.PathLike, out_dir: str | os.PathLike,
     root, target = clip_root_dir(src), dst.resolve()
     if dst.is_symlink() or root.is_relative_to(target) or target.is_relative_to(root):
         raise ValueError("Slice destination must be separate from the source clip")
-    if target.is_dir() and any(target.iterdir()) and not all((target / file).is_file() for file in ("scene.json", "gt.npz")):
+    if target.is_dir() and any(target.iterdir()) and not all((target / file).is_file() for file in (SCENE_FILE, "gt.npz")):
         raise FileExistsError(f"Refusing to replace unrelated files in {dst}")
-    scene = json.loads((src / "scene.json").read_text(encoding="utf-8"))
+    scene = read_scene(src)
     n_total = int(scene["n_frames"])
     if not (0 <= first <= last < n_total):
         raise ValueError(f"Frame slice [{first}, {last}] out of bounds for {n_total} frames")
@@ -299,7 +299,7 @@ def slice_clip(src_dir: str | os.PathLike, out_dir: str | os.PathLike,
             shutil.copytree(root / "assets", stage / "assets")
         if camera_hook is None:
             _slice_images(src, stage, first, last)
-        scene_file = stage / "scene.json"
+        scene_file = stage / SCENE_FILE
         scene_file.write_text(json.dumps(scene), encoding="utf-8")
         relocate_paths(scene_file, root, target)
         if "world_version" in scene:
@@ -323,7 +323,7 @@ def relabel_clip(clip_dir: str | os.PathLike, *, formats: list[str] | None = Non
     root = clip_root_dir(clip_dir)
     views = view_dirs(root)
     valid = set(ClipConfig.__dataclass_fields__)
-    saved = json.loads((Path(views[0]) / "scene.json").read_text()).get("clip_config") or {}
+    saved = read_scene(views[0]).get("clip_config") or {}
     cfg = ClipConfig(**{k: v for k, v in saved.items() if k in valid})
     if blender_cmd is not None:
         cfg.blender_cmd = blender_cmd
@@ -334,7 +334,7 @@ def relabel_clip(clip_dir: str | os.PathLike, *, formats: list[str] | None = Non
     if cfg.overlay:
         # A prepared view can be labeled from geometry before it has RGB images.
         for view in views:
-            size = json.loads((Path(view) / "scene.json").read_text(encoding="utf-8"))["n_frames"]
+            size = read_scene(view)["n_frames"]
             available = sum((Path(view) / f"frames/rgb_{i + 1:04d}.jpg").is_file() for i in range(size))
             if available != size and (overlay or available):
                 raise FileNotFoundError(f"Overlay requires all {size} RGB frames in {view}")
@@ -354,7 +354,7 @@ class Clip:
     def __init__(self, path: str | os.PathLike):
         object.__setattr__(self, "path", Path(path))
 
-    scene_path = property(lambda self: self.path / "scene.json")
+    scene_path = property(lambda self: self.path / SCENE_FILE)
     world_path = property(lambda self: clip_root_dir(self.path) / WORLD_FILE)
     gt_path = property(lambda self: self.path / "gt.npz")
     video_path = property(lambda self: self.path / "video.mp4")

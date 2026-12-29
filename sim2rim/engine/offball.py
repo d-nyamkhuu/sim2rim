@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from .anatomy import UP, Rig, norm, smooth, unit
-from .body import _articulated_arm
+from .body import articulated_arm
 from .gait import blur, runs
 from .posture import hinge
 from .timeline import HZ, J, Replay, rng
@@ -48,7 +48,7 @@ def _arm(p, rig, side, destination, amount, *, returning=False, tucked=False):
     pole = (1.-u)*normal + u*goal_pole
     angle = np.sum(unit(p[:, w]-p[:, e])*unit(p[:, h]-p[:, w]), axis=1)
     flex = np.degrees(np.arccos(np.clip(angle, -1., 1.)))
-    solved = _articulated_arm(shoulder, target, pole, rig.arm, flex*(1.-amount)+9.*amount)
+    solved = articulated_arm(shoulder, target, pole, rig.arm, flex*(1.-amount)+9.*amount)
     for joint, track in zip((e, w, h), solved):
         p[:, joint] = np.where(u > 0., track, p[:, joint])
 
@@ -262,7 +262,7 @@ def _withdraw(p, q, rig):
             pole = unit(pole) - .65*(sweep*taper)[:, None]*UP
         bend = (unit(wrist-q[:, J[side+"_elbow"]])*unit(palm-wrist)).sum(1)
         flex = np.degrees(np.arccos(np.clip(bend, -1., 1.)))
-        solved = _articulated_arm(shoulder, target, pole, rig.arm, flex)
+        solved = articulated_arm(shoulder, target, pole, rig.arm, flex)
         active = (lift+pull+sweep)*taper > 0.
         for joint, track in zip(("elbow", "wrist", "hand"), solved):
             q[active, J[side+"_"+joint]] = track[active]
