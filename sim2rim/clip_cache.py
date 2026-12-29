@@ -6,9 +6,11 @@ from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
+from . import stage_sources
 from .clip import view_dirs
 from .core.cache import file_digest, stage_key
 from .core.paths import PKG_DIR, clip_root_dir, current_assets_dir, resolve_path, spectator_files
+from .stage_sources import source_files
 from .world import WORLD_FILE
 
 # Blender may receive an asset root override for just one concurrent job.
@@ -25,9 +27,9 @@ def _content(path):
     return _digest(path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
-def _sources(*patterns):
+def _sources(patterns):
     pkg = Path(PKG_DIR)
-    return {str(p.relative_to(pkg)): _content(p) for pattern in patterns for p in pkg.glob(pattern)}
+    return {str(p.relative_to(pkg)): _content(p) for p in source_files(pkg, patterns)}
 
 
 def _assets(value):
@@ -82,11 +84,10 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
             inputs[token] = shared_assets[token]
     keys["world"] = stage_key("world", {
         "upstream": keys, "input": scene["world_input_key"], "assets": inputs,
-        "code": _sources("core/*.py", "engine/*.py", "sim/*.py", "bridge.py", "options.py", "assets/*.py", "pipeline*.py", "world.py",
-                         "broadcast.py"),
+        "code": _sources(stage_sources.WORLD),
     })
     keys["cameras"] = stage_key("cameras", {
-        "upstream": keys["world"], "views": [_content(v / "gt.npz") for v in views], "code": _sources("camera.py"),
+        "upstream": keys["world"], "views": [_content(v / "gt.npz") for v in views], "code": _sources(stage_sources.CAMERAS),
         "scenes": scenes, "rig": json.loads((root / "multiview.json").read_text()) if len(views) > 1 else None,
     })
     keys["prepared"] = stage_key("prepared", {
@@ -94,7 +95,7 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
     })
     render_inputs = {
         "upstream": keys["prepared"], "config": fingerprint,
-        "code": _sources("render/*.py", "export/post.py"),
+        "code": _sources(stage_sources.RENDER),
     }
     if render:
         # The arena discovers prototypes at build time, outside scene.json.
@@ -111,9 +112,9 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
         if shared_assets is not None:
             shared_assets["@assets/crowd"] = inventory
     keys["render"] = stage_key("render", render_inputs)
-    keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py", "core/frames.py")})
+    keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources(stage_sources.MASTER)})
     keys["export"] = stage_key("export", {
-        "upstream": keys["master"], "formats": sorted(formats), "code": _sources("export/formats.py", "export/narration.py"),
+        "upstream": keys["master"], "formats": sorted(formats), "code": _sources(stage_sources.EXPORT),
     })
     return keys
 

@@ -19,6 +19,7 @@ from .options import SimulationRequest
 from .sim.events import EventNotFound, event_selector, matching_event, preferred_start
 from .sim.replay_events import sampled_events
 from .sim.replay_frames import sampled_frames
+from .stage_sources import SIMULATION, source_files
 
 _DEFAULT_START = object()
 _DIRECTABLE = (*rules.CORE, *rules.SETS, "tipoff")
@@ -29,21 +30,6 @@ DEFENSE_SCHEMES = (*DEFENSES, "zone")
 
 def _record(options, required, cache_dir, fps):
     """Match the actual export vocabulary, sharing the native replay across FPS and views."""
-    package = Path(__file__).parent
-    sources = [
-        Path(__file__),
-        package / "sim/events.py",
-        # Selection uses sampled events. Downstream pose stages also consume
-        # sampled frames and inherit this key from the native recording.
-        package / "sim/replay_events.py",
-        package / "sim/replay_frames.py",
-        package / "sim/replay_actions.py",
-        package / "sim/replay_kinematics.py",
-        package / "core/court.py",
-        package / "core/frames.py",
-        package / "options.py",
-        *(package / "engine").glob("*.py"),
-    ]
     key = stage_key(
         "simulation",
         {
@@ -52,7 +38,7 @@ def _record(options, required, cache_dir, fps):
             "selection_fps": fps if required else None,
             "numpy": np.__version__,
         },
-        sources=sources,
+        sources=source_files(Path(__file__).parent, SIMULATION),
     )
     cache = cache_dir or os.environ.get("SIM2RIM_CACHE_DIR")
     path = Path(cache) / "simulation" / f"{key}.npz" if cache else None
