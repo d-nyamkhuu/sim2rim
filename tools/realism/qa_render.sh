@@ -17,6 +17,10 @@ if [[ ! $first =~ ^[1-9][0-9]*$ || ! $last =~ ^[1-9][0-9]*$ ]] || (( last < firs
 fi
 caller=$PWD
 cd "$repo"
+# Prefer an activated environment, then the checkout's own.
+if [[ -n ${VIRTUAL_ENV:-} && -x $VIRTUAL_ENV/bin/python ]]; then python=$VIRTUAL_ENV/bin/python
+elif [[ -x $repo/.venv/bin/python ]]; then python=$repo/.venv/bin/python
+else python=python; fi
 jobs=()
 declare -A used
 for view in "$@"; do
@@ -26,7 +30,7 @@ for view in "$@"; do
   if [[ -n ${used[$log]+present} ]]; then log="$logs/$name-${#jobs[@]}.log"; fi
   used[$log]=1
   : > "$log"
-  python - "$view" "$first" "$last" "$log" <<'PY' &
+  "$python" - "$view" "$first" "$last" "$log" <<'PY' &
 import json, sys
 from pathlib import Path
 from sim2rim.pipeline import ClipConfig, run_blender
