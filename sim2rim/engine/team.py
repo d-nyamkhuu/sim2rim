@@ -1,5 +1,6 @@
 """Coordinated footwork goals and continuous court motion for two lineups."""
 from copy import copy
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -60,6 +61,28 @@ def opening(seed, court, kind, hand):
 def cap(vector, limit):
     norm = np.linalg.norm(vector, axis=-1)
     return vector * np.minimum(1., limit/np.maximum(norm, 1e-7))[:, None]
+
+
+@dataclass(frozen=True)
+class Moment:
+    """The action in progress and the floor at one steering step."""
+    handler: int
+    goal: np.ndarray
+    action: str
+    target: int  # pass receiver
+    focus: np.ndarray | None  # where the ball will be caught
+    chase: int  # player going to get it, or -1
+    crossing: np.ndarray | None  # XY of a falling ball shortly before the catch
+    shot_tick: int | None
+    watching: tuple | None  # players still braking after a shot, their spots and reactions
+    attack: np.ndarray
+    defense: np.ndarray
+    now: np.ndarray
+    hoop: np.ndarray
+
+    @property
+    def ball(self):
+        return self.now[self.handler]
 
 
 class Floor:
@@ -273,7 +296,7 @@ class Floor:
         lane = step[:, None]*unit(hoop-stop)
         attack, _ = sides(handler)
         high = attack[np.argmin(start[attack, 0]*np.sign(hoop[0]))]
-        # A deep shooter already gets back after their landing in _goals.
+        # A deep shooter already gets back after their landing in _retreat.
         if high != handler:
             lane[high, 0] -= np.sign(hoop[0])*np.clip((depth[high]-6.)*.9, 0., 2.)
         # Keep committed landings and active rebounders on their routes.
@@ -284,19 +307,15 @@ class Floor:
         watch = np.flatnonzero(watching)
         return watch, stop[watch], lane[watch]
 
-    def _goals(self, handler, goal, action, target, focus, chase, crossing=None, shot_tick=None,
-               watching=None):
-        t = self.t
-        attack, defense = sides(handler)
-        now = self.xy[t]
-        hoop = self.hoop(handler)
-        sign = np.sign(hoop[0])
-        ball = now[handler]
+    def _spacing(self, m):
+        """Fill the wings and lanes around the ball. Everyone else starts from their own spot."""
+        action, attack, now, hoop, ball = m.action, m.attack, m.now, m.hoop, m.ball
+        sign = np.sign(m.hoop[0])
         # Fill the wings and run both lanes in transition. A weak-side player
         # dives through the lane while the opposite wing lifts into space.
         shape = np.array([[-7.9, 0], [-5.8, 5.1], [-1.25, -6.6],
                           [-5.5, -4.9], [-1.95, 4.6]])
-        wave = 2*np.pi*(self.phase+t*self.pace/(HZ*6))
+        wave = 2*np.pi*(self.phase+self.t*self.pace/(HZ*6))
         shape[:, 0] += .77*np.cos(wave)
         shape[:, 1] += .65*np.sin(wave)
         shape[:, 0] -= max(0., distance(hoop, ball)-10.)*.75
@@ -308,101 +327,117 @@ class Floor:
             spaced = attack[(abs(now[attack, 1]) > self.half[1]-1.6)
                             & (abs(now[attack, 0]-hoop[0]) < 2.8)]
             targets[spaced] = now[spaced] + .10*(targets[spaced]-now[spaced])
-        targets[handler] = goal
-        if action in ("pass", "throw_in"):
-            targets[target] = now[target]+.22*self.velocity[target]
-        if action == "drive" and distance(hoop, ball) < 10:
-            off = attack[attack != handler]
-            cutter = off[np.argmin(now[off, 1]*np.sign(ball[1]))]
-            targets[cutter] = hoop + sign*np.array([-1.9, -1.8*np.sign(ball[1])])
-            big = off[-1]
-            if big != cutter and distance(ball, now[big]) < 4.5:
-                targets[big] = ball + 1.75*unit(hoop-ball) + [0, sign*.88]
-        self._cover(targets, handler, attack, defense, hoop, action == "drive")
-        if action in ("drive", "shoot") and self.defense in ("man", "switch"):
-            self._help(targets, handler, defense, hoop)
-        if action == "shoot":
-            self._closeout(targets, handler, defense)
-        if action == "rebound":
-            # Crash with one rebounder from each side. The others box out
-            # around them or retreat to protect the transition.
-            for team in (attack, defense):
-                nearest = team[distance(now[team], focus).argmin()]
-                targets[nearest] = focus - .29*unit(focus-now[nearest])
-                outer = team[team != nearest]
-                targets[outer] = .56*targets[outer]+.44*(focus+1.7*unit(now[outer]-focus))
-        if action == "retrieve":
-            # Clear the lane after a score. The team conceding the basket
-            # retrieves it unopposed, including behind the end line.
-            if chase == handler:
-                # After a whistle the shooter can collect the ball to
-                # reset. Defenders peel away from its return corridor.
-                lane = unit(hoop-focus)
-                normal = np.array([-lane[1], lane[0]])
-                nearby = defense[distance(now[defense], focus) < 2.8]
-                lateral = (targets[nearby]-focus) @ normal
-                side = np.copysign(1., (now[nearby]-focus) @ normal)
-                targets[nearby] += (side*np.maximum(0., 1.4-side*lateral))[:, None]*normal
-            else:
-                # Perimeter players leak out first. Delay a scorer's
-                # retreat through the landing and the first braking step.
-                retreat = 1.
-                if shot_tick is not None:
-                    depth = distance(self.xy[shot_tick, attack], hoop)
-                    wait = 12 + .25*HZ*self.phase + 4.*np.maximum(0., 6.-depth)
-                    wait[attack == handler] = .59*HZ
-                    retreat = np.clip((t-shot_tick-wait)/(.36*HZ), 0., 1.)
-                    targets[handler] = now[handler]
-                targets[attack, 0] -= 5.5*sign*retreat
-                if watching is not None:
-                    watch, spots, react = watching
-                    targets[watch] = spots + react*(targets[watch]-spots)
-        targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
-        if chase >= 0:
-            # Leave room for the forward head lean and the horizontal travel
-            # of the descending ball before the hands close at chest height.
-            descending = crossing is not None or np.all(np.abs(focus) < self.half)
-            reach = .56 if action == "retrieve" and descending else .38
-            targets[chase] = focus - reach*unit(focus-now[chase])
-        if action == "rebound" and crossing is not None:
-            # Come alongside the falling ball instead of running under its
-            # path. Keep the ball within the rebounder's forward reach.
-            nearby = np.flatnonzero(distance(now[:10], focus) < 1.6)
-            radial = targets[nearby]-focus
-            margin = np.maximum(0., .48-np.linalg.norm(radial, axis=1))
-            margin *= np.clip((.42-distance(now[nearby], focus))/.18, 0., 1.)
-            targets[nearby] += unit(radial)*margin[:, None]
-            forward = unit(focus-now[nearby])
-            gap = targets[nearby] + .14*forward - crossing
-            radius = np.linalg.norm(gap, axis=1)
-            correction = unit(gap)*np.maximum(0., .36-radius)[:, None]
-            # If a radial correction would move the player through the
-            # catch point, sidestep instead. The chaser can still plant
-            # right beside the line to save a ball before it lands.
-            too_far = distance(targets[nearby]+correction, focus) > .62
-            sidestep = (radius < .36) & (too_far | ((gap*forward).sum(axis=1) >= 0.))
-            perp = np.stack([-forward[:, 1], forward[:, 0]], axis=1)
-            offset = (perp*gap).sum(axis=1)
-            side = np.copysign(1., offset)
-            if np.all(np.abs(focus) < self.half):
-                trial = targets[nearby] + perp*(side*.36-offset)[:, None]
-                side[np.any(np.abs(trial) >= self.half, axis=1)] *= -1
-            correction[sidestep] = perp[sidestep]*(side*.36-offset)[sidestep, None]
-            targets[nearby] += correction
-            others = nearby[nearby != chase]
-            targets[others] = np.clip(targets[others], -self.half+.39, self.half-.39)
-        if action in ("rebound", "retrieve") and self.jump[t, handler] > 0.:
-            # A grounded defender can still move during the follow-through.
-            # Keep pursuit goals outside the remaining flight corridor.
-            lane = self.xy[self.locked[handler], handler]-ball
-            along = np.clip((targets[defense]-ball) @ lane / max(1e-6, lane @ lane), 0., 1.)
-            closest = ball + along[:, None]*lane
-            gap = distance(targets[defense], closest)
-            blocked = gap < CONTEST_GAP
-            offset = unit(now[defense]-closest)
-            targets[defense[blocked]] = (closest+CONTEST_GAP*offset)[blocked]
-        if action in ("inbound", "throw_in"):
-            targets[handler] = goal
+        return targets
+
+    def _drive_cuts(self, targets, m):
+        """Send a cutter to the weak side and bring the big up to screen the drive."""
+        handler, attack, now, hoop, ball = m.handler, m.attack, m.now, m.hoop, m.ball
+        sign = np.sign(m.hoop[0])
+        off = attack[attack != handler]
+        cutter = off[np.argmin(now[off, 1]*np.sign(ball[1]))]
+        targets[cutter] = hoop + sign*np.array([-1.9, -1.8*np.sign(ball[1])])
+        big = off[-1]
+        if big != cutter and distance(ball, now[big]) < 4.5:
+            targets[big] = ball + 1.75*unit(hoop-ball) + [0, sign*.88]
+
+    def _crash(self, targets, m):
+        """Send the closest player of each team to the rebound and box out around them."""
+        focus, attack, defense, now = m.focus, m.attack, m.defense, m.now
+        # Crash with one rebounder from each side. The others box out
+        # around them or retreat to protect the transition.
+        for team in (attack, defense):
+            nearest = team[distance(now[team], focus).argmin()]
+            targets[nearest] = focus - .29*unit(focus-now[nearest])
+            outer = team[team != nearest]
+            targets[outer] = .56*targets[outer]+.44*(focus+1.7*unit(now[outer]-focus))
+
+    def _retreat(self, targets, m):
+        """Clear the lane after a score, or get back on defense."""
+        handler, focus, chase, shot_tick = m.handler, m.focus, m.chase, m.shot_tick
+        watching, attack, defense, now, hoop = m.watching, m.attack, m.defense, m.now, m.hoop
+        sign = np.sign(m.hoop[0])
+        # Clear the lane after a score. The team conceding the basket
+        # retrieves it unopposed, including behind the end line.
+        if chase == handler:
+            # After a whistle the shooter can collect the ball to
+            # reset. Defenders peel away from its return corridor.
+            lane = unit(hoop-focus)
+            normal = np.array([-lane[1], lane[0]])
+            nearby = defense[distance(now[defense], focus) < 2.8]
+            lateral = (targets[nearby]-focus) @ normal
+            side = np.copysign(1., (now[nearby]-focus) @ normal)
+            targets[nearby] += (side*np.maximum(0., 1.4-side*lateral))[:, None]*normal
+        else:
+            # Perimeter players leak out first. Delay a scorer's
+            # retreat through the landing and the first braking step.
+            retreat = 1.
+            if shot_tick is not None:
+                depth = distance(self.xy[shot_tick, attack], hoop)
+                wait = 12 + .25*HZ*self.phase + 4.*np.maximum(0., 6.-depth)
+                wait[attack == handler] = .59*HZ
+                retreat = np.clip((self.t-shot_tick-wait)/(.36*HZ), 0., 1.)
+                targets[handler] = now[handler]
+            targets[attack, 0] -= 5.5*sign*retreat
+            if watching is not None:
+                watch, spots, react = watching
+                targets[watch] = spots + react*(targets[watch]-spots)
+
+    def _chase(self, targets, m):
+        """Approach the ball without running under it."""
+        action, focus, chase, crossing, now = m.action, m.focus, m.chase, m.crossing, m.now
+        # Leave room for the forward head lean and the horizontal travel
+        # of the descending ball before the hands close at chest height.
+        descending = crossing is not None or np.all(np.abs(focus) < self.half)
+        reach = .56 if action == "retrieve" and descending else .38
+        targets[chase] = focus - reach*unit(focus-now[chase])
+
+    def _clear_catch(self, targets, m):
+        """Keep everyone near the catch out from under the falling ball."""
+        focus, chase, crossing, now = m.focus, m.chase, m.crossing, m.now
+        # Come alongside the falling ball instead of running under its
+        # path. Keep the ball within the rebounder's forward reach.
+        nearby = np.flatnonzero(distance(now[:10], focus) < 1.6)
+        radial = targets[nearby]-focus
+        margin = np.maximum(0., .48-np.linalg.norm(radial, axis=1))
+        margin *= np.clip((.42-distance(now[nearby], focus))/.18, 0., 1.)
+        targets[nearby] += unit(radial)*margin[:, None]
+        forward = unit(focus-now[nearby])
+        gap = targets[nearby] + .14*forward - crossing
+        radius = np.linalg.norm(gap, axis=1)
+        correction = unit(gap)*np.maximum(0., .36-radius)[:, None]
+        # If a radial correction would move the player through the
+        # catch point, sidestep instead. The chaser can still plant
+        # right beside the line to save a ball before it lands.
+        too_far = distance(targets[nearby]+correction, focus) > .62
+        sidestep = (radius < .36) & (too_far | ((gap*forward).sum(axis=1) >= 0.))
+        perp = np.stack([-forward[:, 1], forward[:, 0]], axis=1)
+        offset = (perp*gap).sum(axis=1)
+        side = np.copysign(1., offset)
+        if np.all(np.abs(focus) < self.half):
+            trial = targets[nearby] + perp*(side*.36-offset)[:, None]
+            side[np.any(np.abs(trial) >= self.half, axis=1)] *= -1
+        correction[sidestep] = perp[sidestep]*(side*.36-offset)[sidestep, None]
+        targets[nearby] += correction
+        others = nearby[nearby != chase]
+        targets[others] = np.clip(targets[others], -self.half+.39, self.half-.39)
+
+    def _clear_landing(self, targets, m):
+        """Keep defenders out of the remaining flight corridor of an airborne shooter."""
+        handler, defense, now, ball = m.handler, m.defense, m.now, m.ball
+        # A grounded defender can still move during the follow-through.
+        # Keep pursuit goals outside the remaining flight corridor.
+        lane = self.xy[self.locked[handler], handler]-ball
+        along = np.clip((targets[defense]-ball) @ lane / max(1e-6, lane @ lane), 0., 1.)
+        closest = ball + along[:, None]*lane
+        gap = distance(targets[defense], closest)
+        blocked = gap < CONTEST_GAP
+        offset = unit(now[defense]-closest)
+        targets[defense[blocked]] = (closest+CONTEST_GAP*offset)[blocked]
+
+    def _officiate(self, targets, m):
+        """Place the lead, trail and center officials."""
+        now, ball = m.now, m.ball
+        sign = np.sign(m.hoop[0])
         x, y = self.half
         # End-line officials move along the baseline. During transition one
         # runs the sideline while the opposite baseline comes into coverage.
@@ -417,6 +452,38 @@ class Floor:
                 targets[i] = [np.sign(now[i, 0])*(x+.59), y+.6]
             elif i == lead and abs(now[i, 0]-targets[i, 0]) > .52:
                 targets[i, 1] = y+.6
+
+    def _goals(self, handler, goal, action, target, focus, chase, crossing=None, shot_tick=None,
+               watching=None):
+        """Where all 13 people head during this step, and which of them defend."""
+        attack, defense = sides(handler)
+        m = Moment(handler, goal, action, target, focus, chase, crossing, shot_tick, watching,
+                   attack, defense, self.xy[self.t], self.hoop(handler))
+        targets = self._spacing(m)
+        targets[handler] = m.goal
+        if action in ("pass", "throw_in"):
+            targets[m.target] = m.now[m.target]+.22*self.velocity[m.target]
+        if action == "drive" and distance(m.hoop, m.ball) < 10:
+            self._drive_cuts(targets, m)
+        self._cover(targets, handler, m.attack, m.defense, m.hoop, action == "drive")
+        if action in ("drive", "shoot") and self.defense in ("man", "switch"):
+            self._help(targets, handler, m.defense, m.hoop)
+        if action == "shoot":
+            self._closeout(targets, handler, m.defense)
+        if action == "rebound":
+            self._crash(targets, m)
+        if action == "retrieve":
+            self._retreat(targets, m)
+        targets[:10] = np.clip(targets[:10], -self.half+.39, self.half-.39)
+        if m.chase >= 0:
+            self._chase(targets, m)
+        if action == "rebound" and m.crossing is not None:
+            self._clear_catch(targets, m)
+        if action in ("rebound", "retrieve") and self.jump[self.t, handler] > 0.:
+            self._clear_landing(targets, m)
+        if action in ("inbound", "throw_in"):
+            targets[handler] = m.goal
+        self._officiate(targets, m)
         return targets, defense
 
     def _avoid(self, desired, fixed):
