@@ -6,10 +6,11 @@ shoes share the same vertices at seams. Topology is constant across poses.
 """
 
 from functools import lru_cache
+
 import numpy as np
 
-from .timeline import J
-from .physics import RADIUS
+from ..engine.physics import RADIUS
+from ..engine.timeline import J
 
 UP = np.array((0.0, 0.0, 1.0))
 FORWARD = np.array((1.0, 0.0, 0.0))

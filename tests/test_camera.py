@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from sim2rim.engine.camera import VIEWS, Camera, camera_track
+from sim2rim.native.camera import VIEWS, Camera, camera_track
 from tests.test_timeline import fixture
 
 

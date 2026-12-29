@@ -5,8 +5,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .dimensions import COURTS
-from .timeline import HZ, JOINTS, Replay
+from ..engine.dimensions import COURTS
+from ..engine.timeline import HZ, JOINTS, Replay
 
 # Eye directions in court coordinates, horizontal aim follows the play.
 _DIRECTIONS = {

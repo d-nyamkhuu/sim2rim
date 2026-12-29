@@ -5,9 +5,9 @@ from itertools import pairwise
 
 import numpy as np
 
+from ..engine.dimensions import board_faces
+from ..engine.physics import RADIUS
 from .camera import Camera
-from .dimensions import board_faces
-from .physics import RADIUS
 
 
 def triangulate(faces):

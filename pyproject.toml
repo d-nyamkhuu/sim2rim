@@ -40,7 +40,7 @@ version = {attr = "sim2rim.__version__"}
 # Keep the repository's shared asset tree, but namespace these files in wheels.
 packages = [
     "sim2rim", "sim2rim.assets", "sim2rim.backends", "sim2rim.core",
-    "sim2rim.engine", "sim2rim.export", "sim2rim.render", "sim2rim.sim", "sim2rim._bundled",
+    "sim2rim.engine", "sim2rim.export", "sim2rim.native", "sim2rim.render", "sim2rim.sim", "sim2rim._bundled",
     "tools", "tools.evaluation", "tools.realism", "tools.mpfb",
 ]
 package-dir = {"sim2rim._bundled" = "assets"}

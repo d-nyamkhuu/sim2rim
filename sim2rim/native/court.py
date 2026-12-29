@@ -1,12 +1,13 @@
 """Original procedural hardwood court, baskets, padded surrounds and ball."""
 
 import math
-from math import cos, sin, pi, tau
-import numpy as np
+from math import cos, pi, sin, tau
+
 import bpy
+import numpy as np
 from mathutils import Vector
 
-from .dimensions import board_faces
+from ..engine.dimensions import board_faces
 
 
 def link(name, data):

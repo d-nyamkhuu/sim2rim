@@ -6,11 +6,11 @@ from math import ceil
 
 import numpy as np
 
+from ..engine.dimensions import recorded_court
+from ..engine.timeline import HZ, JOINTS, Replay
 from .camera import VIEWS, ZERO, Camera, camera_track
-from .dimensions import recorded_court
 from .raster import Raster, ball_mesh, basket_mesh, triangulate
 from .skin import skin
-from .timeline import HZ, JOINTS, Replay
 
 FORMAT = "rim.labels/1"
 # Interior skeletal landmarks sit behind the corresponding outer skin.

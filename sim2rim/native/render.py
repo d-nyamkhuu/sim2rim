@@ -1,20 +1,22 @@
 """Render a replay with Blender 5 (bpy) and FFmpeg.
 
-python -m sim2rim.engine.render play.npz side.mp4 --device gpu --view side
-python -m sim2rim.engine.render play.npz frame.png --start 24 --preset final
+python -m sim2rim.native.render play.npz side.mp4 --device gpu --view side
+python -m sim2rim.native.render play.npz frame.png --start 24 --preset final
 """
 
 import argparse
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
+
 import numpy as np
-from .timeline import HZ, Replay
-from .dimensions import recorded_court
+
+from ..engine.dimensions import recorded_court
+from ..engine.spin import matrices, rotation_track
+from ..engine.timeline import HZ, Replay
+from .camera import VIEWS, ZERO, camera_track
 from .skin import skin
-from .spin import matrices, rotation_track
-from .camera import camera_track, VIEWS, ZERO
 
 VENUES = ("arena", "practice", "outdoor", "showcase")
 PRESETS = {
@@ -80,7 +82,7 @@ def configure(scene, preset, device):
 
 
 def player(actor, joints):
-    from .court import material, geometry
+    from .court import geometry, material
 
     team = actor["team"] % 2
     colors = {
@@ -141,6 +143,7 @@ def render(args):
     args.output.parent.mkdir(parents=True, exist_ok=True)
     import bpy
     from mathutils import Matrix
+
     from . import court
 
     bpy.ops.wm.read_factory_settings(use_empty=True)

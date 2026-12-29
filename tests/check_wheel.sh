@@ -21,11 +21,12 @@ import sys
 
 import sim2rim
 import sim2rim.engine
+import sim2rim.native.world
 from sim2rim.core.paths import ASSETS_DIR
 from sim2rim.engine.game import simulate
 
 assert find_spec("rim") is None
-for module in (sim2rim, sim2rim.engine):
+for module in (sim2rim, sim2rim.engine, sim2rim.native):
     assert Path(module.__file__).is_relative_to(sys.prefix), module
 assert find_spec("cv2") is None
 assert find_spec("scipy") is None

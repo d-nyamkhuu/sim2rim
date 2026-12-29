@@ -2,7 +2,7 @@
 
 Use **`sim2rim`** for existing production recipes, calibrated views and training labels. The motion engine lives in `sim2rim.engine` and uses [native recording and label formats](native-labels.md).
 
-Releases up to 0.3.1 shipped the engine as a separate `rim` package. Replace `import rim` with `import sim2rim.engine`, `python -m rim.game` with `python -m sim2rim.engine.game`, and `rim inspect` with `sim2rim inspect`. The distribution is now named `sim2rim`, so uninstall `rim` before installing it. Saved recordings and labels keep their `rim.replay/1` and `rim.labels/1` format names and still load. The first run after upgrading repeats cached simulations.
+Releases up to 0.3.1 shipped the engine as a separate `rim` package. Replace `import rim` with `import sim2rim.engine`, `python -m rim.game` with `python -m sim2rim.engine.game`, and `rim inspect` with `sim2rim inspect`. The distribution is now named `sim2rim`, so uninstall `rim` before installing it. Releases after 0.4.0 keep native rendering and labels in `sim2rim.native`. Replace `sim2rim.engine.render`, `world`, `export`, `camera`, `raster`, `skin`, `images` and `court` with the same names there. Saved recordings and labels keep their `rim.replay/1` and `rim.labels/1` format names and still load. The first run after upgrading repeats cached simulations.
 
 The audit compared Sim2Rim `33bf4ce` with the rewrite at `796fa81`. Targeted reruns covered fixes through `5d21817`, including camera order (`b139642`), worker caching (`6500b45`) and jump-ball labels. **Verified** means the listed workflow passed on the stated inputs. **Partial** identifies missing test coverage. See [production setup](PRODUCTION.md) for the checkout, wheel and Blender worker.
 

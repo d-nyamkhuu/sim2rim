@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from sim2rim.engine.camera import Camera
-from sim2rim.engine.raster import Raster, ball_mesh, triangulate
+from sim2rim.native.camera import Camera
+from sim2rim.native.raster import Raster, ball_mesh, triangulate
 
 
 class RasterTests(unittest.TestCase):
@@ -51,7 +51,7 @@ class RasterTests(unittest.TestCase):
 
     def test_opaque_basket_support(self):
         from sim2rim.engine.dimensions import COURTS
-        from sim2rim.engine.raster import basket_mesh
+        from sim2rim.native.raster import basket_mesh
 
         court = COURTS["nba"]
         camera = Camera(
@@ -71,7 +71,7 @@ class RasterTests(unittest.TestCase):
 
     def test_league_ball_and_board_frames(self):
         from sim2rim.engine.dimensions import board_faces, court_for
-        from sim2rim.engine.raster import basket_mesh
+        from sim2rim.native.raster import basket_mesh
         for shape in ("fan", "rect"):
             c = court_for("wnba", shape)
             sphere, _ = ball_mesh(c.ball_radius)

@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .timeline import HZ, J
+from ..engine.timeline import HZ, J
 from .world import validate
 
 FORMATS = (
