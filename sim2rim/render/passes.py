@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import bpy
 import numpy as np
@@ -350,239 +351,267 @@ def _load_view_camera(ctx, view_dir: str) -> dict:
     )
 
 
-def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str, ...]) -> list[list[dict]]:
-    """Compute per-frame 2D/3D visibility & amodal labels across one or more synchronized views.
+class _LabelGeometry:
+    """World-space geometry of every labelled object, evaluated once per frame and shared by all views."""
 
-    Evaluates `frame_set`, skinned `world_verts`, and per-frame `BVHTree`s ONCE per frame and projects/raycasts
-    across all views, avoiding 4x redundant depsgraph/skinning/BVH work in multiview clips."""
-    s, deps = bpy.context.scene, bpy.context.evaluated_depsgraph_get()
-    gt, T = ctx.gt, ctx.n_frames
-    joints = gt["joints"]
-    views = [_load_view_camera(ctx, vd) for vd in view_dirs]
+    def __init__(self, deps, people, ball, hoops, joints, publisher=None):
+        self.deps, self.people, self.ball, self.joints, self.publisher = deps, people, ball, joints, publisher
+        self.groups = {ob.name: f"person_{pe['pid']}" for pe in people for ob in pe["objs"]}
+        self.groups[ball.name] = "ball"
+        self.groups.update({ob.name: k for k, ob in hoops.items()})
+        self.skinned = {n for n in self.groups if any(m.type == "ARMATURE" for m in bpy.data.objects[n].modifiers)}
+        self._local = {n: get_verts(bpy.data.objects[n].data) for n in self.groups if n not in self.skinned}
+        self._bbox_objs = [[ob for i, ob in enumerate(pe["objs"]) if i == 0 or (
+            not ob.get("sim2rim_decal") and ob.get("sim2rim_card") not in ("eyes", "eyelashes", "eyebrows"))] for pe in people]
+        self._landmarks = [self._body_json(pe, "landmarks") for pe in people]
+        self._overrides = [self._body_json(pe, "kp_override") for pe in people]
+        self._tolerances = []
+        for landmarks in self._landmarks:
+            tol = KP_TOL.copy()
+            for name in landmarks:
+                tol[J[name]] = 0.04
+            self._tolerances.append(tol)
+        self._hoops = [(key, ob) for key, ob in hoops.items() if key.startswith(("rim", "backboard"))]
+        self._bench = [ob for ob in bpy.data.objects if ob.get("ignore_category")]
+        self._bench_samples = {}
+        for ob in self._bench:
+            if ob.data.shape_keys is None and ob.data.name not in self._bench_samples:
+                self._bench_samples[ob.data.name] = self._sample_mesh(ob.data)
+        self._static_bench, self._static_hoops = {}, {}
 
-    groups = {ob.name: f"person_{pe['pid']}" for pe in people for ob in pe["objs"]}
-    groups[ball.name] = "ball"
-    groups.update({ob.name: k for k, ob in hoops.items()})
-    skinned = {n for n in groups if any(m.type == "ARMATURE" for m in bpy.data.objects[n].modifiers)}
-    local = {n: get_verts(bpy.data.objects[n].data) for n in groups if n not in skinned}
-    person_bbox_objs = [[ob for i, ob in enumerate(pe["objs"]) if i == 0 or (
-        not ob.get("sim2rim_decal") and ob.get("sim2rim_card") not in ("eyes", "eyelashes", "eyebrows"))] for pe in people]
-    landmarks, overrides = {}, {}
-    for pe in people:
-        if pe["objs"]:
-            if "landmarks" in pe["objs"][0]:
-                landmarks[pe["pid"]] = json.loads(pe["objs"][0]["landmarks"])
-            if "kp_override" in pe["objs"][0]:
-                overrides[pe["pid"]] = json.loads(pe["objs"][0]["kp_override"])
-    person_tols = []
-    for pe in people:
-        tol = KP_TOL.copy()
-        for jn in (landmarks.get(pe["pid"]) or {}):
-            tol[J[jn]] = 0.04
-        person_tols.append(tol)
+    @staticmethod
+    def _body_json(person, name):
+        body = person["objs"][0] if person["objs"] else {}
+        return (json.loads(body[name]) or {}) if name in body else {}
 
-    bench = [ob for ob in bpy.data.objects if ob.get("ignore_category")]
-    def bench_samples(mesh):
+    @staticmethod
+    def _sample_mesh(mesh):
         verts = mesh.vertices
         return np.array([tuple(verts[int(i)].co) for i in np.linspace(0, len(verts) - 1, 16, dtype=int)])
 
-    samples = {}
-    for ob in bench:
-        if ob.data.shape_keys is None and ob.data.name not in samples:
-            samples[ob.data.name] = bench_samples(ob.data)
-    hoop_keys = [(key, ob) for key, ob in hoops.items() if key.startswith(("rim", "backboard"))]
+    def freeze_static(self):
+        """Keep the world geometry of hoops and bench figures that cannot move during a clip."""
+        for ob in self._bench:
+            if ob.animation_data is None and ob.parent is None and ob.data.shape_keys is None:
+                self._static_bench[ob.name] = self._bench_world(ob)
+        for key, ob in self._hoops:
+            if ob.animation_data is None and ob.parent is None:
+                self._static_hoops[key] = self._world_verts(ob)
+
+    def _bench_world(self, ob):
+        evaluated = ob.evaluated_get(self.deps)
+        M = np.asarray(evaluated.matrix_world)
+        local = self._bench_samples[ob.data.name] if ob.data.shape_keys is None else self._sample_mesh(evaluated.data)
+        return tuple(P @ M[:3, :3].T + M[:3, 3] for P in (np.asarray(evaluated.bound_box), local))
+
+    def _world_verts(self, ob):
+        evaluated = ob.evaluated_get(self.deps)
+        M = np.array(evaluated.matrix_world)
+        if ob.name in self.skinned:
+            P = get_verts(evaluated.to_mesh())
+            evaluated.to_mesh_clear()
+        else:
+            P = self._local[ob.name]
+        return P @ M[:3, :3].T + M[:3, 3]
+
+    def _person(self, fi, k):
+        parts = [self._world_verts(ob) for ob in self._bbox_objs[k]]
+        joints, landmarks, overrides = self.joints[fi, k].copy(), self._landmarks[k], self._overrides[k]
+        for name, vertices in landmarks.items():
+            joints[J[name]] = parts[0][vertices].mean(0)
+        for name, track in overrides.items():
+            joints[J[name]] = np.asarray(track[fi])
+        moved = {}
+        if self.publisher is not None:
+            self.publisher.record(fi, k, joints, self.deps)
+        else:
+            moved = {name: joints[J[name]].tolist() for name in (*landmarks, *overrides)}
+        return np.concatenate(parts), joints, moved, self._tolerances[k]
+
+    def evaluate(self, fi):
+        return SimpleNamespace(
+            people=[self._person(fi, k) for k in range(len(self.people))],
+            ball=self._world_verts(self.ball),
+            hoops=[(key, self._static_hoops[key] if key in self._static_hoops else self._world_verts(ob))
+                   for key, ob in self._hoops],
+            bench=[(ob, *(self._static_bench.get(ob.name) or self._bench_world(ob))) for ob in self._bench],
+        )
+
+
+class _PosePublisher:
+    """Collects the rendered pose, so the saved world matches the labels."""
+
+    def __init__(self, path, people, joints):
+        self.path, self.joints = path, joints.copy()
+        self.arms = [pe["objs"][0].find_armature() for pe in people]
+        self.rigs = [dict(pid=pe["pid"], bones=list(arm.pose.bones.keys())) for pe, arm in zip(people, self.arms)]
+        self.offsets = np.cumsum([0, *(len(rig["bones"]) for rig in self.rigs)])
+        self.matrices = np.empty((len(joints), self.offsets[-1], 3, 4), np.float32)
+
+    def record(self, fi, k, joints, deps):
+        arm = self.arms[k].evaluated_get(deps)
+        # Blender's foreach_get exposes the column-major storage of Matrix.
+        pose = np.empty((len(arm.pose.bones), 4, 4), np.float32)
+        arm.pose.bones.foreach_get("matrix", pose.ravel())
+        self.matrices[fi, self.offsets[k]:self.offsets[k + 1]] = np.asarray(arm.matrix_world)[:3] @ pose.transpose(0, 2, 1)
+        self.joints[fi, k] = joints
+
+    def save(self):
+        world = WorldTimeline.load(self.path)
+        world.set_rendered_pose(self.joints, self.rigs, self.matrices)
+        world.save(self.path)
+
+
+class _ViewLabeler:
+    """Projects one frame's geometry into one camera and ray-casts its visibility."""
+
+    def __init__(self, camera, groups, cast):
+        self.camera, self.groups, self._cast_ray = camera, groups, cast
+        self.size, self.rng = [camera["Wpx"], camera["Hpx"]], camera["rng"]
+
+    def label(self, fi, people, geometry):
+        cam = self.camera
+        self.fi, self.objects = fi, {}
+        self.K, self.R, self.t = cam["K"][fi], cam["R"][fi], cam["t"][fi]
+        self.lens = cam["lenses"][fi] if cam["lenses"] is not None else None
+        self.origin = tuple(float(x) for x in cam["cam_pos"][fi])
+        sideline = [dict(category=ob["ignore_category"], corners=corners.tolist())
+                    for ob, corners, surface in geometry.bench if self._bench_visible(ob, corners, surface)]
+        for person, (verts, joints, moved, tolerances) in zip(people, geometry.people, strict=True):
+            key = f"person_{person['pid']}"
+            self._record(key, verts, 40, joints, tolerances, person["pid"])
+            if moved:
+                self.objects[key]["kp3d"] = moved
+        self._record("ball", geometry.ball, 24)
+        for key, verts in geometry.hoops:
+            self._record(key, verts, 16)
+        return {"frame": fi, "objects": self.objects, "sideline_people": sideline}
+
+    def _project(self, X):
+        # The pinhole render is overscanned. Clip in the delivered image.
+        uv, z = project(self.K, self.R, self.t, X, self.lens)
+        return uv, z, (z > 0.05) & (uv >= 0).all(1) & (uv < self.size).all(1)
+
+    def _cast(self, point, bias=0.0):
+        return self._cast_ray(self.origin, point, bias)
+
+    def _bench_visible(self, ob, corners, surface):
+        uv, z, _ = self._project(corners)
+        if z.max() <= 0.05 or (uv.max(0) < 0).any() or (uv.min(0) >= self.size).any():
+            return False
+        for point in surface[self._project(surface)[2]]:
+            hit, _, first, _ = self._cast(point, 0.02)
+            if hit and first.name == ob.name:
+                return True
+        return False
+
+    def _record(self, key, P, n_samples, joints=None, tolerances=None, actor=0):
+        uv, z, visible = self._project(P)
+        front = z > 0.05
+        if not np.any(front):
+            self.objects[key] = dict(in_view=False)
+            return
+        uvf, inside = uv[front], visible[front]
+        x0, y0 = uvf.min(0)
+        x1, y1 = uvf.max(0)
+        record = dict(in_view=bool(np.any(inside)), bbox_amodal=[float(x0), float(y0), float(x1), float(y1)],
+                      truncation=float(1 - inside.mean()), depth=float(np.median(z[front])))
+        refine = False
+        if joints is not None:
+            record["kp_vis"], blocked = self._joint_visibility(key, joints, tolerances)
+            refine = blocked and 2 in record["kp_vis"]
+        if np.any(inside):
+            candidates = np.flatnonzero(visible)
+            probes = surface_indices(len(candidates), n_samples, self.rng, refine=refine, frame=self.fi, actor=actor)
+            record["occlusion"], record["n_samples"] = self._occlusion(key, P[candidates[probes]])
+        self.objects[key] = record
+
+    def _joint_visibility(self, key, joints, tolerances):
+        """COCO visibility per joint, and whether a different object covers any of them."""
+        _, _, inside = self._project(joints)
+        cx, cy, cz = self.origin
+        visibility, blocked = [], False
+        for i, point in enumerate(joints):
+            if not inside[i]:
+                visibility.append(0)
+                continue
+            hit, loc, ob, dist = self._cast(point)
+            if not hit:
+                visibility.append(2)
+                continue
+            group = self.groups.get(ob.name)
+            depth = dist - math.sqrt((float(loc[0]) - cx) ** 2 + (float(loc[1]) - cy) ** 2 + (float(loc[2]) - cz) ** 2)
+            own = group == key and (depth < tolerances[i] or (i == J["head_top"] and ob.get("sim2rim_card") == "hair"))
+            seen = own or (group is None and depth < 0.05)
+            visibility.append(2 if seen else 1)
+            # Do not interpret self-occlusion (a turned head, for example)
+            # as evidence that a different object covers this player.
+            blocked |= group != key and not seen
+        return visibility, blocked
+
+    def _occlusion(self, key, points):
+        """Share of surface points hidden by other objects, and how many points gave an answer."""
+        visible = occluded = 0
+        for point in points:
+            hit, loc, ob, _ = self._cast(point, -0.01)
+            if not hit:
+                visible += 1
+            elif self.groups.get(ob.name) != key:
+                occluded += 1
+            elif sum((float(loc[i]) - float(point[i])) ** 2 for i in range(3)) < 0.0009:
+                visible += 1
+        return float(occluded / max(visible + occluded, 1)), int(visible + occluded)
+
+
+def label_pass_views(ctx, people, ball, hoops, view_dirs: list[str] | tuple[str, ...]) -> list[list[dict]]:
+    """Compute per-frame 2D/3D visibility & amodal labels across one or more synchronized views.
+
+    Evaluates `frame_set`, skinned vertices, and per-frame `BVHTree`s ONCE per frame and projects/raycasts
+    across all views, avoiding 4x redundant depsgraph/skinning/BVH work in multiview clips."""
+    s, deps = bpy.context.scene, bpy.context.evaluated_depsgraph_get()
+    cameras = [_load_view_camera(ctx, vd) for vd in view_dirs]
+    joints, T, (f0, f1) = ctx.gt["joints"], ctx.n_frames, label_frame_range(ctx)
+    # A full label pass evaluates each armature only once. Partial/legacy passes
+    # keep sparse overrides in their own labels and never replace a complete world.
+    publisher = None
+    if "world_version" in ctx.cfg and (f0, f1) == (0, T) and (world := Path(ctx.clip_root) / WORLD_FILE).is_file():
+        publisher = _PosePublisher(world, people, joints)
+    geometry = _LabelGeometry(deps, people, ball, hoops, joints, publisher)
 
     hidden = [(ob, ob.hide_viewport) for ob in bpy.data.objects if is_occluder_excluded(ob, ctx.glass)]
     for ob, _ in hidden:
         ob.hide_viewport = True
-    card_srcs = card_alpha_sources([ob for pe in people for ob in pe["objs"]])
-    cards = CardAlphaTest(card_srcs, deps) if card_srcs else None
-    card_tri_map = {n: info["tri_to_poly"] for n, info in card_srcs.items() if info.get("tri_to_poly") is not None}
-
-    (f0, f1), head_top_idx = label_frame_range(ctx), J["head_top"]
-    # A full label pass evaluates each armature only once. Partial/legacy passes
-    # keep sparse overrides in their own labels and never replace a complete world.
-    publish = "world_version" in ctx.cfg and (f0, f1) == (0, T) and (Path(ctx.clip_root) / WORLD_FILE).is_file()
-    if publish:
-        arms = [pe["objs"][0].find_armature() for pe in people]
-        rigs = [dict(pid=pe["pid"], bones=list(arm.pose.bones.keys())) for pe, arm in zip(people, arms)]
-        matrices = np.empty((T, sum(len(r["bones"]) for r in rigs), 3, 4), np.float32)
-        final_joints = joints.copy()
-    out_per_view: list[list[dict]] = [[] for _ in views]
+    sources = card_alpha_sources([ob for pe in people for ob in pe["objs"]])
+    cards = CardAlphaTest(sources, deps) if sources else None
+    card_tris = {n: info["tri_to_poly"] for n, info in sources.items() if info.get("tri_to_poly") is not None}
+    records: list[list[dict]] = [[] for _ in cameras]
     try:
         s.frame_set(f0 + 1)
-        bvh_scene = _SceneRayBVH(deps, skinned=skinned, moving_names={ball.name}, card_tri_map=card_tri_map)
-        raycaster = bvh_scene if bvh_scene.ok else None
+        bvh = _SceneRayBVH(deps, skinned=geometry.skinned, moving_names={ball.name}, card_tri_map=card_tris)
+        raycaster = bvh if bvh.ok else None
 
-        # Precompute static bench world corners & sample points once (recompute per frame only if animated/parented).
-        static_bench = {}
-        for ob in bench:
-            if ob.animation_data is None and ob.parent is None and ob.data.shape_keys is None:
-                M = np.asarray(ob.evaluated_get(deps).matrix_world)
-                static_bench[ob.name] = (
-                    np.asarray(ob.bound_box) @ M[:3, :3].T + M[:3, 3],
-                    samples[ob.data.name] @ M[:3, :3].T + M[:3, 3],
-                )
-        # Precompute static hoop world verts once (hoops don't translate during a clip).
-        static_hoops = {}
-        for key, ob in hoop_keys:
-            if ob.animation_data is None and ob.parent is None:
-                M = np.asarray(ob.evaluated_get(deps).matrix_world)
-                static_hoops[key] = local[ob.name] @ M[:3, :3].T + M[:3, 3]
+        def cast(origin, point, bias):
+            return _cast_ray_to_point(s, deps, origin, point, bias, cards, raycaster=raycaster)
 
-        def world_verts(ob):
-            oe = ob.evaluated_get(deps)
-            M = np.array(oe.matrix_world)
-            if ob.name in skinned:
-                me = oe.to_mesh()
-                P = get_verts(me)
-                oe.to_mesh_clear()
-            else:
-                P = local[ob.name]
-            return P @ M[:3, :3].T + M[:3, 3]
-
+        geometry.freeze_static()
+        labelers = [_ViewLabeler(camera, geometry.groups, cast) for camera in cameras]
         for fi in range(f0, f1):
             s.frame_set(fi + 1)
             if cards is not None:
                 cards.new_frame()
             if raycaster is not None:
-                bvh_scene.update_frame(deps)
-
-            # Evaluate world geometry ONCE per frame across all views.
-            frame_people = []
-            offset = 0
-            for k, pe in enumerate(people):
-                if publish:
-                    arm = arms[k].evaluated_get(deps)
-                    count = len(arm.pose.bones)
-                    # Blender's foreach_get exposes the column-major storage of Matrix.
-                    local_pose = np.empty((count, 4, 4), np.float32)
-                    arm.pose.bones.foreach_get("matrix", local_pose.ravel())
-                    matrices[fi, offset:offset + count] = np.asarray(arm.matrix_world)[:3] @ local_pose.transpose(0, 2, 1)
-                    offset += count
-                parts = [world_verts(ob) for ob in person_bbox_objs[k]]
-                kps, kp3d = joints[fi, k].copy(), {}
-                if (lm := landmarks.get(pe["pid"])):
-                    for jn, vids in lm.items():
-                        kps[J[jn]] = parts[0][vids].mean(0)
-                        if not publish:
-                            kp3d[jn] = kps[J[jn]].tolist()
-                if (ovr := overrides.get(pe["pid"])):
-                    for jn, arr in ovr.items():
-                        kps[J[jn]] = np.asarray(arr[fi])
-                        if not publish:
-                            kp3d[jn] = kps[J[jn]].tolist()
-                if publish:
-                    final_joints[fi, k] = kps
-                frame_people.append((f"person_{pe['pid']}", np.concatenate(parts), kps, kp3d, person_tols[k]))
-
-            ball_P = world_verts(ball)
-            frame_hoops = [(key, static_hoops[key] if key in static_hoops else world_verts(ob)) for key, ob in hoop_keys]
-            frame_bench = []
-            for ob in bench:
-                if (sb := static_bench.get(ob.name)) is not None:
-                    corners, surface = sb
-                else:
-                    evaluated = ob.evaluated_get(deps)
-                    M = np.asarray(evaluated.matrix_world)
-                    corners = np.asarray(evaluated.bound_box) @ M[:3, :3].T + M[:3, 3]
-                    local_samples = bench_samples(evaluated.data) if ob.data.shape_keys is not None else samples[ob.data.name]
-                    surface = local_samples @ M[:3, :3].T + M[:3, 3]
-                frame_bench.append((ob, corners, surface))
-
-            for vi, vw in enumerate(views):
-                Wpx, Hpx = vw["Wpx"], vw["Hpx"]
-                Kf, Rf, tf = vw["K"][fi], vw["R"][fi], vw["t"][fi]
-                lenses, rng = vw["lenses"], vw["rng"]
-                origin = tuple(float(x) for x in vw["cam_pos"][fi])
-                rec = {"frame": fi, "objects": {}, "sideline_people": []}
-
-                def proj(X):
-                    # The pinhole render is overscanned. Clip in the delivered image.
-                    uv, z = project(Kf, Rf, tf, X, lenses[fi] if lenses is not None else None)
-                    return uv, z, (z > 0.05) & (uv >= 0).all(1) & (uv < [Wpx, Hpx]).all(1)
-
-                def record(key: str, P, n_samples: int, kps=None, tol=None, actor=0):
-                    uv, z, visible = proj(P)
-                    front = z > 0.05
-                    if not np.any(front):
-                        rec["objects"][key] = dict(in_view=False)
-                        return
-                    uvf, inside = uv[front], visible[front]
-                    x0, y0 = uvf.min(0)
-                    x1, y1 = uvf.max(0)
-                    d = dict(in_view=bool(np.any(inside)), bbox_amodal=[float(x0), float(y0), float(x1), float(y1)],
-                             truncation=float(1 - inside.mean()), depth=float(np.median(z[front])))
-                    blocked = False
-                    kv = []
-                    if kps is not None:
-                        _, _, kin = proj(kps)
-                        cx, cy, cz = origin
-                        for i, p in enumerate(kps):
-                            if not kin[i]:
-                                kv.append(0)
-                            else:
-                                hit, loc, hob, dist = _cast_ray_to_point(s, deps, origin, p, cards=cards, raycaster=raycaster)
-                                if not hit:
-                                    kv.append(2)
-                                else:
-                                    g = groups.get(hob.name)
-                                    dd = dist - math.sqrt((float(loc[0]) - cx) ** 2 + (float(loc[1]) - cy) ** 2 + (float(loc[2]) - cz) ** 2)
-                                    kv.append(2 if ((g == key and (dd < (0.16 if tol is None else tol[i]) or (i == head_top_idx and hob.get("sim2rim_card") == "hair")))
-                                                    or (g is None and dd < 0.05)) else 1)
-                                    # Do not interpret self-occlusion (a turned head, for example)
-                                    # as evidence that a different object covers this player.
-                                    if g != key and kv[-1] == 1:
-                                        blocked = True
-                        d["kp_vis"] = kv
-                    if np.any(inside):
-                        cand = np.flatnonzero(visible)
-                        probes = surface_indices(len(cand), n_samples, rng, refine=blocked and 2 in kv,
-                                                 frame=fi, actor=actor)
-                        vis = occ = 0
-                        for p in P[cand[probes]]:
-                            hit, loc, hob, _ = _cast_ray_to_point(s, deps, origin, p, -0.01, cards, raycaster=raycaster)
-                            if not hit:
-                                vis += 1
-                            elif groups.get(hob.name) == key:
-                                if sum((float(loc[i]) - float(p[i])) ** 2 for i in range(3)) < 0.0009:
-                                    vis += 1
-                            else:
-                                occ += 1
-                        d["occlusion"], d["n_samples"] = float(occ / max(vis + occ, 1)), int(vis + occ)
-                    rec["objects"][key] = d
-
-                for ob, corners, surface in frame_bench:
-                    uv, z, _ = proj(corners)
-                    if z.max() <= 0.05 or (uv.max(0) < 0).any() or (uv.min(0) >= [Wpx, Hpx]).any():
-                        continue
-                    for pt in surface[proj(surface)[2]]:
-                        hit, _, first, _ = _cast_ray_to_point(s, deps, origin, pt, 0.02, cards, raycaster=raycaster)
-                        if hit and first.name == ob.name:
-                            rec["sideline_people"].append(dict(category=ob["ignore_category"], corners=corners.tolist()))
-                            break
-
-                for pe, (pkey, P_all, kps, kp3d, tol) in zip(people, frame_people, strict=True):
-                    record(pkey, P_all, 40, kps=kps, tol=tol, actor=pe["pid"])
-                    if kp3d:
-                        rec["objects"][pkey]["kp3d"] = kp3d
-
-                record("ball", ball_P, 24)
-                for hkey, hP in frame_hoops:
-                    record(hkey, hP, 16)
-                out_per_view[vi].append(rec)
-
+                bvh.update_frame(deps)
+            frame = geometry.evaluate(fi)
+            for labeler, out in zip(labelers, records):
+                out.append(labeler.label(fi, people, frame))
             if fi % 50 == 0:
                 ctx.log(f"labels frame {fi}/{T}")
     finally:
-        for ob, prev_hidden in hidden:
-            ob.hide_viewport = prev_hidden
-    if publish:
-        path = Path(ctx.clip_root) / WORLD_FILE
-        world = WorldTimeline.load(path)
-        world.set_rendered_pose(final_joints, rigs, matrices)
-        world.save(path)
-    return out_per_view
+        for ob, previous in hidden:
+            ob.hide_viewport = previous
+    if publisher is not None:
+        publisher.save()
+    return records
 
 
 def label_pass(ctx, people, ball, hoops) -> list[dict]:

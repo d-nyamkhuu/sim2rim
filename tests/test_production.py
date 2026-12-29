@@ -204,7 +204,7 @@ class ProductionTest(unittest.TestCase):
 
     def test_visibility_preserves_ray_occlusions_and_maskless_records(self):
         from sim2rim.core.skeleton import J
-        from sim2rim.export.master import _person_record
+        from sim2rim.export.master import FrameMasks, _Footwork, _FrameView, _person_record
 
         joints = np.zeros((1, 1, len(J), 3))
         joints[..., 2] = 1.
@@ -214,9 +214,10 @@ class ProductionTest(unittest.TestCase):
         person = dict(pid=0, kind="player", team=0, role="PG", number=14, height=1.93)
         labels = dict(action_labels=[["idle"]], loco_labels=[["stand"]])
         rays = {"person_0": {"kp_vis": [2, 1] + [2] * (len(J) - 2)}}
-        args = (0, 0, person, gt, labels, rays, np.eye(3), np.eye(3), np.zeros(3),
-                None, np.zeros(3), 20, 20, -1, -1, -1, 0, None, None, None, None, None)
         support = np.ones((1, len(J)), dtype=bool)
         support[0, 2] = False
-        self.assertEqual(_person_record(*args)["keypoints_vis"][:4], [0, 1, 2, 2])
-        self.assertEqual(_person_record(*args, support=support)["keypoints_vis"][:4], [0, 1, 1, 2])
+        masks = FrameMasks(support, None, np.zeros(256, int), {}, None)
+        for measured, expected in ((None, [0, 1, 2, 2]), (masks, [0, 1, 1, 2])):
+            view = _FrameView(0, np.eye(3), np.eye(3), np.zeros(3), np.zeros(3), None, 20, 20, rays=rays, masks=measured)
+            record = _person_record(view, 0, person, gt, labels, _Footwork())
+            self.assertEqual(record["keypoints_vis"][:4], expected)
