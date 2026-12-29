@@ -15,6 +15,7 @@ from .core.frames import trim_people
 from .engine import rules
 from .engine.strategy import DEFENSES
 from .engine.timeline import HZ, Replay
+from .options import SimulationRequest
 from .sim.events import EventNotFound, event_selector, matching_event, preferred_start
 from .sim.replay_events import sampled_events
 from .sim.replay_frames import sampled_frames
@@ -40,6 +41,7 @@ def _record(options, required, cache_dir, fps):
         package / "sim/replay_kinematics.py",
         package / "core/court.py",
         package / "core/frames.py",
+        package / "options.py",
         *(package / "engine").glob("*.py"),
     ]
     key = stage_key(
@@ -156,50 +158,27 @@ def _request(required_event):
     return start, None if required_event == "steal" else proposal
 
 
-def simulate(
-    duration=10.0,
-    fps=30.0,
-    seed=0,
-    court="nba",
-    start=_DEFAULT_START,
-    outcomes=None,
-    weights=None,
-    defense="man",
-    warmup=0.6,
-    teams=None,
-    n_refs=3,
-    progress=None,
-    pace=1.0,
-    board_shape="rect",
-    required_event=None,
-    max_event_attempts=8,
-    environment=None,
-    *,
-    fixed_clock=True,
-    motion_catalog=None,
-    solve_contacts=False,
-    autonomous=False,
-    cache_dir=None,
-    scenario_share=0.2,
-    hand="random",
-    attack_sign=None,
-    keep_baseline=False,
-):
-    """Sample a recording. Legacy fixed_clock=False still uses native 120 Hz integration."""
-    if not isinstance(fixed_clock, bool):
+def _validate(request, teams):
+    if not isinstance(request.fixed_clock, bool):
         raise TypeError("fixed_clock must be boolean")
-    if type(n_refs) is not int or not 0 <= n_refs <= 3:
+    if type(request.n_refs) is not int or not 0 <= request.n_refs <= 3:
         raise ValueError("n_refs must be an integer from zero to three")
-    if not n_refs and required_event and event_selector(required_event)[0] == "referee_signal":
+    if not request.n_refs and request.required_event and event_selector(request.required_event)[0] == "referee_signal":
         raise EventNotFound("Referee signals require at least one visible official")
-    if not np.isfinite(fps) or fps <= 0:
+    if not np.isfinite(request.fps) or request.fps <= 0:
         raise ValueError("fps must be positive and finite")
-    if not np.isfinite(warmup) or warmup < 0:
+    if not np.isfinite(request.warmup) or request.warmup < 0:
         raise ValueError("warmup must be finite and nonnegative")
     if teams is not None and len(teams) != 2:
         raise ValueError("Supply two teams")
-    if board_shape not in ("rect", "fan"):
+    if request.board_shape not in ("rect", "fan"):
         raise ValueError("Expected rect or fan backboard")
+
+
+def _choose_play(request):
+    """Fill in the opening, outcome and defense that a required event needs."""
+    required_event = request.required_event
+    start, outcomes, defense = request.start, request.outcomes, request.defense
     # An omitted opening follows the single-game API. The pipeline passes
     # None explicitly to request a seeded choice from the available openings.
     if start is _DEFAULT_START:
@@ -216,46 +195,56 @@ def simulate(
                 first = outcomes.partition(",")[0].strip() if isinstance(outcomes, str) else outcomes[0]
                 if not (compatible(start, first) if start in rules.MOVES else first == start):
                     start = "halfcourt"
-        if outcomes is None and weights is None and proposal and start in _DIRECTABLE:
+        if outcomes is None and request.outcome_weights is None and proposal and start in _DIRECTABLE:
             outcomes = [proposal]
-    if start in (None, "random") and autonomous:
+    if start in (None, "random") and request.autonomous:
         start = "halfcourt"
     if required_event == "switch" and defense in (None, "man"):
         defense = "switch"
-    options = {
-        "start": start,
-        "seed": seed,
-        "duration": duration,
-        "court": court,
-        "board_shape": board_shape,
-        "environment": environment,
-        "n_refs": n_refs,
-        "defense": defense,
-        "pace": pace,
-        "hand": hand,
-        "attack_sign": attack_sign,
-        "outcomes": outcomes,
-        "weights": weights,
-        "max_event_attempts": max_event_attempts,
-        "scenario_share": scenario_share,
-        "autonomous": autonomous,
-    }
-    options["warmup"] = warmup
-    if required_event in (
-        "missed:free_throw",
-        "hesitation",
-        "crossover",
-        "pass:skip",
-        "backdoor_cut",
-        "switch",
-        "roll",
-        "double_team",
-    ):
+    return replace(request, start=start, outcomes=outcomes, defense=defense)
+
+
+# The engine must commit these events itself. Sampled frames confirm every other request.
+_ENGINE_EVENTS = frozenset({
+    "missed:free_throw", "hesitation", "crossover", "pass:skip", "backdoor_cut", "switch", "roll", "double_team",
+})
+
+
+def simulate(
+    duration=10.0,
+    fps=30.0,
+    seed=0,
+    court="nba",
+    start=_DEFAULT_START,
+    outcomes=None,
+    weights=None,
+    defense="man",
+    warmup=0.6,
+    teams=None,
+    n_refs=3,
+    progress=None,
+    *,
+    keep_baseline=False,
+    **options,
+):
+    """Sample a recording. `options` takes any other `SimulationRequest` field.
+
+    The named arguments keep their established positions. Legacy fixed_clock=False still uses native
+    120 Hz integration."""
+    request = SimulationRequest(
+        duration=duration, fps=fps, seed=seed, court=court, start=start,
+        outcomes=outcomes, outcome_weights=weights, defense=defense, warmup=warmup, n_refs=n_refs, **options,
+    )
+    _validate(request, teams)
+    request = _choose_play(request)
+    required_event, cache_dir = request.required_event, request.cache_dir
+    options = request.engine_options()
+    if required_event in _ENGINE_EVENTS:
         options["require_event"] = required_event
     replay = _record(options, required_event, cache_dir, fps)
 
     def publish(recording, reference=None):
-        result = sample(recording, fps, board_shape, required_event=required_event, _reference=reference)
+        result = sample(recording, fps, request.board_shape, required_event=required_event, _reference=reference)
         _roster(result, teams, n_refs)
         from .sim.game import Game
 
@@ -264,12 +253,12 @@ def simulate(
 
     baseline = None
     source = replay
-    if motion_catalog is not None or solve_contacts:
+    if request.motion_catalog is not None or request.solve_contacts:
         from .sim.motion import postprocess
 
         if keep_baseline:
             baseline = publish(replay)
-        replay = postprocess(replay, motion_catalog, solve_contacts, cache_dir)
+        replay = postprocess(replay, request.motion_catalog, request.solve_contacts, cache_dir)
     result = publish(replay, source)
     if baseline is not None:
         result["baseline"] = baseline

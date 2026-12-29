@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
+
+from .options import SimulationOptions
 
 PHASES = ("all", "prepare", "cpu-build", "render", "finish")
 QUALITY = {
@@ -18,23 +19,22 @@ ENVIRONMENTS = ["arena", "arena", "arena", "gym", "gym", "practice", "outdoor"]
 
 
 @dataclass
-class ClipConfig:
-    seed: int = 0
-    duration: float = 8.0
-    fps: float = 30.0
-    court: str | None = None
-    start: str | None = None
-    outcomes: list | None = None
-    outcome_weights: dict | None = None
-    defense: str | None = None
+class ClipConfig(SimulationOptions):
+    """Simulation settings plus camera, rendering, export and storage settings for one clip."""
+
     camera: str | None = None
-    environment: str | None = None
+    cameras: list[str] | None = None
     quality: str = "draft"
     width: int | None = None
     height: int | None = None
     samples: int | None = None
     motion_blur: bool | None = None
+    renderer: str = "cycles"
+    lens_distortion: bool = False
     render: bool = True
+    mpfb: bool = True
+    id_pass: bool = True
+    video_only: bool = False
     save_blend: bool = False
     keep_frames: bool = True
     prune_intermediates: bool = False
@@ -42,29 +42,8 @@ class ClipConfig:
     hdri_dir: str | None = None
     blender_cmd: str | None = None
     formats: list = field(default_factory=lambda: ["coco", "yolo", "mot", "tracknet", "events", "ava", "court", "crops", "play_by_play"])
-    mpfb: bool = True
-    pace: float = 1.0
-    scenario_share: float = 0.2
-    renderer: str = "cycles"
-    required_event: str | None = None
-    max_event_attempts: int = 8
-    video_only: bool = False
-    id_pass: bool = True
-    lens_distortion: bool = False
-    cameras: list[str] | None = None
-    fixed_clock: bool = True
-    motion_catalog: str | None = None
-    solve_contacts: bool = False
-    autonomous: bool = False
-    cache_dir: str | None = None
     # Set by bulk plans so per-clip labels can name their dataset split.
     split: str | None = None
-
-    def __post_init__(self):
-        if self.motion_catalog is not None:
-            self.motion_catalog = os.fspath(self.motion_catalog)
-        if self.cache_dir is not None:
-            self.cache_dir = os.fspath(self.cache_dir)
 
 
 # Fields that change *how* a clip is produced or stored but not its content; excluded from the resume fingerprint.

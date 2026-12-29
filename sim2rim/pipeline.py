@@ -303,12 +303,7 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
     clock_starts = ("buzzer_beater", "shot_clock_violation")
     requested = start or preferred_start(cfg.required_event, None)
     env_type = cfg.environment or ("arena" if requested in clock_starts else str(SeedStreams(cfg.seed)["venue"].choice(ENVIRONMENTS)))
-    res = simulate(duration=cfg.duration, fps=cfg.fps, seed=cfg.seed, court=court, start=start, outcomes=cfg.outcomes,
-                   weights=cfg.outcome_weights, defense=cfg.defense, pace=cfg.pace,
-                   board_shape=sample_board_shape(cfg.seed, env_type), environment=env_type,
-                   required_event=cfg.required_event, max_event_attempts=cfg.max_event_attempts,
-                   fixed_clock=cfg.fixed_clock, motion_catalog=cfg.motion_catalog, solve_contacts=cfg.solve_contacts,
-                   scenario_share=cfg.scenario_share, autonomous=cfg.autonomous, cache_dir=cfg.cache_dir)
+    res = simulate(**cfg.simulation_kwargs(court=court, environment=env_type, board_shape=sample_board_shape(cfg.seed, env_type)))
     start = res["replay_metadata"]["start"]
     clock_showcase = start in clock_starts
     if "selection" in res:

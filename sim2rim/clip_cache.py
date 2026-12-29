@@ -82,7 +82,7 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
             inputs[token] = shared_assets[token]
     keys["world"] = stage_key("world", {
         "upstream": keys, "input": scene["world_input_key"], "assets": inputs,
-        "code": _sources("core/*.py", "engine/*.py", "sim/*.py", "bridge.py", "assets/*.py", "pipeline*.py", "world.py",
+        "code": _sources("core/*.py", "engine/*.py", "sim/*.py", "bridge.py", "options.py", "assets/*.py", "pipeline*.py", "world.py",
                          "broadcast.py"),
     })
     keys["cameras"] = stage_key("cameras", {
