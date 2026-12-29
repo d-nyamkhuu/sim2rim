@@ -12,6 +12,7 @@ from PIL import Image
 from ..assets.gfx import parallel_map
 from ..camera import distort_pixels, floor_homography, project, warp_radial
 from ..core.court import get_court
+from ..core.frames import ARRAY_NAMES, FIELDS
 from ..core.skeleton import COCO17_IDX, HALPE26_IDX, J
 from ..sim.events import after_last_sample
 from ..sim.footwork import GatherTracker
@@ -437,11 +438,10 @@ def build_master(clip_dir, rendered: bool = True, *, inst_cache: dict | None = N
     if gt is None:
         # Legacy and manually edited simulation-only clips may provide only gt.npz.
         with np.load(os.path.join(clip_dir, "gt.npz")) as archive:
-            gt = {k: archive[k] for k in ("joints", "pos", "vel", "yaw", "airborne", "ball_pos", "ball_vel", "ball_holder",
-                  "possession", "dead", "cut", "cam_K", "cam_R", "cam_t", "cam_pos", "cam_f", "cam_sensor", "cam_shot")}
-            gt.update({k: archive[k] for k in ("foot_contact", "hand_contact", "game_clock", "shot_clock", "paused",
-                                               "guarding_pid", "held_footwork",
-                                               "contest_targets", "pass_target", "dist_coeffs") if k in archive})
+            required = [k for k in ARRAY_NAMES if FIELDS[k].since_v1]
+            required += ["cam_K", "cam_R", "cam_t", "cam_pos", "cam_f", "cam_sensor", "cam_shot"]
+            optional = [k for k in (*ARRAY_NAMES, "dist_coeffs") if k in archive]
+            gt = {k: archive[k] for k in dict.fromkeys((*required, *optional))}
     rl_path = os.path.join(clip_dir, "render_labels.json")
     rl = json.loads(Path(rl_path).read_text()) if rendered and os.path.exists(rl_path) else None
     rl_frames = {int(f.get("frame", i)): f for i, f in enumerate(rl["frames"])} if rl is not None else {}

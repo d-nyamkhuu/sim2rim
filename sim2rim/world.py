@@ -15,6 +15,7 @@ import numpy as np
 
 from .core.cache import stage_key
 from .core.court import get_court
+from .core.frames import LABEL_NAMES
 from .core.paths import clip_root_dir
 from .core.skeleton import BONES, JOINTS, J
 
@@ -22,8 +23,7 @@ WORLD_VERSION = 1
 WORLD_FILE = "world.npz"
 CAMERA_FIELDS = ("cam_K", "cam_R", "cam_t", "cam_pos", "cam_R_blender", "cam_f", "cam_sensor", "cam_shot", "dist_coeffs")
 _SCENE_FIELDS = ("seed", "start", "fps", "n_frames", "width", "height", "people_meta", "people", "teams", "ball", "hoop",
-                 "court_style", "events", "action_labels", "loco_labels", "ball_state", "score", "buzzer_remaining",
-                 "clock", "selection", "replay_metadata")
+                 "court_style", "events", *LABEL_NAMES, "clock", "selection", "replay_metadata")
 
 
 def _bone_frames(points: np.ndarray) -> np.ndarray:

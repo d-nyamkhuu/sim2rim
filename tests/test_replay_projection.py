@@ -48,7 +48,7 @@ class ReplayProjection(unittest.TestCase):
                 return result["replay_metadata"]["stage_keys"]["simulation"]
 
             original = key()
-            for module in ("replay_actions", "replay_events", "replay_frames", "replay_kinematics"):
+            for module in ("frames", "replay_actions", "replay_events", "replay_frames", "replay_kinematics"):
                 def changed(path, module=module):
                     return "changed" if path.name == f"{module}.py" else file_digest(path)
 

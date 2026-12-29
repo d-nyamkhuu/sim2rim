@@ -12,7 +12,7 @@ import numpy as np
 
 from .. import bridge
 from ..core.court import CourtSpec
-from ..core.geom import wrap_angle
+from ..core.frames import blend_frames
 from ..engine.timeline import FORMAT, sampling_grid
 from ..engine.timeline import HZ as TICK_HZ
 from ..engine.timeline import Replay as Timeline
@@ -28,29 +28,6 @@ def sample_count(duration, fps):
     if count < 1:
         raise ValueError("Duration must span at least one sample")
     return count
-
-
-def _blend(frame, following, alpha):
-    """Only interpolate continuous fields. Never anticipate a camera or scene cut."""
-    if not alpha or following["cut"]:
-        return
-    for key in ("pos", "vel", "joints", "ball_pos", "ball_vel"):
-        frame[key] += alpha * (following[key] - frame[key])
-    frame["yaw"] += alpha * wrap_angle(following["yaw"] - frame["yaw"])
-    # Normalized shortest-arc interpolation between adjacent ticks, including q -> -q.
-    q = frame["ball_quat"]
-    target = following["ball_quat"]
-    if q @ target < 0:
-        target = -target
-    q += alpha * (target - q)
-    q /= np.linalg.norm(q)
-    for key in ("shot_clock", "buzzer_remaining", "game_clock"):
-        a, b = frame.get(key), following.get(key)
-        if a is not None and b is not None and 0 <= a - b <= 1.01 / TICK_HZ:
-            frame[key] = a + alpha * (b - a)
-    a, b = frame.get("dribble_phase"), following.get("dribble_phase")
-    if a is not None and b is not None and frame["ball_holder"] == following["ball_holder"]:
-        frame["dribble_phase"] = (a + alpha * ((b - a) % 1)) % 1
 
 
 def _json_value(value):
@@ -102,7 +79,7 @@ class Replay:
                 alpha = remainder / scale if tick + 1 < len(self.frames) else 0.0
             frame = deepcopy(self.frames[tick])
             if alpha:
-                _blend(frame, self.frames[tick + 1], alpha)
+                blend_frames(frame, self.frames[tick + 1], alpha, TICK_HZ)
             frame["t"] = time
             # A cut fires once on the first available sample at or after its tick.
             # Cuts beyond the final video sample remain only in the recording.

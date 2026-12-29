@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core.court import get_court
+from ..core.frames import check_frame
 from ..engine import rules
 from ..engine.timeline import HZ, J, Replay
 from .footwork import GatherTracker
@@ -182,6 +183,7 @@ def sampled_frames(replay: Replay, sampled: dict, events: list[dict], reference:
             }
         )
         previous = tick
+    check_frame(frames[0], len(replay.actors))
     apply_event_actions(frames, events)
     refine_situational_actions(reference if reference is not None else replay, ticks, frames, events)
     return frames

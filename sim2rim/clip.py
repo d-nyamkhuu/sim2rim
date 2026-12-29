@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .core.frames import LABEL_NAMES
 from .core.paths import clip_root_dir, relocate_paths
 from .sim.events import after_last_sample
 from .sim.interactions import InteractionState
@@ -24,10 +25,7 @@ _CLIP_OUTPUTS = {
     "_PREPARED.json", "_CPU_READY.json", "_RENDERED.json", "_DONE.json",
 }
 _CLIP_OUTPUT_PREFIXES = ("_meter_", "render_labels.json.")  # per-process temp files (`_meter_<pid>.png`, `*.<pid>.tmp`)
-_PER_FRAME_SCENE_KEYS = (
-    "action_labels", "loco_labels", "ball_state", "camera_kind_per_frame",
-    "score", "display", "buzzer_remaining",
-)
+_PER_FRAME_SCENE_KEYS = (*LABEL_NAMES, "camera_kind_per_frame", "display")
 
 
 def view_dirs(clip_dir: str | os.PathLike) -> list[str]:

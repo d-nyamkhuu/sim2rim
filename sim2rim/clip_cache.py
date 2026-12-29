@@ -111,7 +111,7 @@ def clip_keys(clip_dir, fingerprint, formats, *, shared_assets=None, render=True
         if shared_assets is not None:
             shared_assets["@assets/crowd"] = inventory
     keys["render"] = stage_key("render", render_inputs)
-    keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py")})
+    keys["master"] = stage_key("master", {"upstream": keys["render"], "code": _sources("export/master.py", "core/frames.py")})
     keys["export"] = stage_key("export", {
         "upstream": keys["master"], "formats": sorted(formats), "code": _sources("export/formats.py", "export/narration.py"),
     })

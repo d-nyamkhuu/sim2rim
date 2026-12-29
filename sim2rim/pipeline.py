@@ -19,6 +19,7 @@ from .bridge import simulate
 from .camera import CAMERA_TYPES, CameraOperator, camera_arrays
 from .clip import staged_clip, view_dirs
 from .clip_cache import render_assets_dir
+from .core.frames import frame_arrays, frame_labels
 from .core.paths import portabilize_scene
 from .core.rng import SeedStreams
 from .pipeline_blender import _mpfb_cmd, run_blender
@@ -321,7 +322,7 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
     # Own stream: player looks, kits and venue must not change when a motion edit shifts the camera's draws.
     scene = randomize_scene(cfg, g, np.random.default_rng([int(cfg.seed), 994]), clip_dir, env_type)
 
-    gt = _ground_truth(frames)
+    gt = frame_arrays(frames)
     meta = dict(
         seed=cfg.seed, court=court, start=start, camera=cam_kind, fps=cfg.fps, n_frames=n,
         defense="zone" if cfg.defense == "zone" and g.defense_scheme == "zone_23" else g.defense_scheme,
@@ -331,9 +332,7 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
                     max_bounces=q["max_bounces"], view_transform="AgX"),
         people_meta=[dict(pid=p.pid, kind=p.kind, team=p.team, number=p.number, role=p.role, height=p.body.height,
                           build=p.build, hand=p.hand, left_handed=p.left_handed) for p in g.people],
-        action_labels=[f["action"] for f in frames], loco_labels=[f["loco"] for f in frames],
-        ball_state=[f["ball_state"] for f in frames], events=res["events"],
-        save_blend=cfg.save_blend, score=[list(f["score"]) for f in frames], clip_config=asdict(cfg),
+        **frame_labels(frames), events=res["events"], save_blend=cfg.save_blend, clip_config=asdict(cfg),
     )
     if "selection" in res:
         meta["selection"] = res["selection"]
@@ -351,28 +350,13 @@ def prepare_clip(cfg: ClipConfig, out_dir: str, progress=print):
     if clock_showcase:
         meta["render"]["scorebug_shot_clock"] = True
     meta.update(scene)
-    remaining = [f["buzzer_remaining"] for f in frames]
-    if any(t is not None for t in remaining):
-        meta["buzzer_remaining"], gt["buzzer_remaining"] = remaining, np.array(remaining, dtype=float)
+    if "buzzer_remaining" in meta:
+        gt["buzzer_remaining"] = np.array(meta["buzzer_remaining"], dtype=float)
 
     cameras, settings = _track_views(cfg, [cam_kind, *views[1:]], rng, res, cut_frames, W, H)
     _write_views(cfg, clip_dir, meta, gt, cameras, settings)
     progress(f"[sim2rim] sim+scene ready in {time.time() - t_start:.1f}s ({n} frames, camera={cam_kind}, env={scene['env']['type']})")
     return clip_dir
-
-
-def _ground_truth(frames):
-    gt = {k: np.stack([f[k] for f in frames]).astype(np.float32)
-          for k in ("joints", "pos", "vel", "yaw", "ball_pos", "ball_vel", "ball_quat")}
-    for k in ("airborne", "foot_contact", "hand_contact", "guarding_pid"):
-        gt[k] = np.stack([f[k] for f in frames])
-    for k in ("ball_holder", "possession", "held_footwork"):
-        gt[k] = np.array([f[k] for f in frames], np.int32)
-    for k in ("dead", "cut", "game_clock", "shot_clock", "paused"):
-        gt[k] = np.array([f[k] for f in frames])
-    gt["pass_target"] = np.array([f["pass_target"] if f["pass_target"] is not None else -1 for f in frames], np.int32)
-    gt["contest_targets"] = np.array([[pid if pid is not None else -1 for pid in f["contest_targets"]] for f in frames], np.int32)
-    return gt
 
 
 def _track_views(cfg, views, rng, res, cut_frames, width, height):

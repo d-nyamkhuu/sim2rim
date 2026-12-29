@@ -11,6 +11,7 @@ import numpy as np
 
 from .core.cache import stage_key
 from .core.court import get_court
+from .core.frames import trim_people
 from .engine import rules
 from .engine.strategy import DEFENSES
 from .engine.timeline import HZ, Replay
@@ -38,6 +39,7 @@ def _record(options, required, cache_dir, fps):
         package / "sim/replay_actions.py",
         package / "sim/replay_kinematics.py",
         package / "core/court.py",
+        package / "core/frames.py",
         *(package / "engine").glob("*.py"),
     ]
     key = stage_key(
@@ -294,22 +296,7 @@ def _roster(result, teams, n_refs):
     count = 10 + n_refs
     del result["people"][count:]
     for frame in result["frames"]:
-        for key in (
-            "joints",
-            "pos",
-            "vel",
-            "yaw",
-            "action",
-            "loco",
-            "airborne",
-            "foot_contact",
-            "hand_contact",
-            "guarding_pid",
-            "contest_targets",
-        ):
-            frame[key] = frame[key][:count]
-        if frame["ball_holder"] >= count:
-            frame.update(ball_holder=-1, ball_state="dead", held_footwork=(-1, -1, 0), held_two_foot=False)
+        trim_people(frame, count)
     for event in result["events"]:
         for key in ("player", "other"):
             if event[key] is not None and event[key] >= count:
