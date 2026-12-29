@@ -14,6 +14,8 @@ from sim2rim.engine.anatomy import norm, unit
 from sim2rim.engine.rules import simulate
 from sim2rim.engine.timeline import HZ, J
 from sim2rim.render import rig_pose as rp
+from sim2rim.render.rig_contact import _orbit_grip
+from tests.plays import rebound
 from tools.realism.audit_clip import load_rig
 
 
@@ -151,11 +153,11 @@ class ArmMotion(unittest.TestCase):
                                            race={"african": 1., "asian": 0., "caucasian": 0.}, out_dir=root)
             for start in ("stepback_three", "pump_fake_drive", "spin_move", "behind_back_drive", "halfcourt"):
                 with self.subTest(start=start):
-                    self.check_grip(start, model, 8 if start == "halfcourt" else 0)
-            # The halfcourt catch flipped the right forearm from +119 to
-            # -144 degrees at 60 fps, between the original 30 fps samples.
+                    self.check_grip(start, model)
+            # A forearm can flip between 30 fps samples, so check the
+            # halfcourt rebound at 60 fps as well.
             with self.subTest(start="halfcourt", fps=60):
-                self.check_grip("halfcourt", model, 8, fps=60)
+                self.check_grip("halfcourt", model, fps=60)
 
     @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
     def test_shooting_fingers_hold_the_cup_then_extend_and_relax(self):
@@ -229,10 +231,60 @@ class ArmMotion(unittest.TestCase):
                         turn = 2*np.arccos(np.clip(abs((q[:-1]*q[1:]).sum(1)), 0., 1.))
                         self.assertLess(np.degrees(turn).max(), 5.)
 
-    def check_grip(self, start, model, actor, fps=30):
-        # Player 8's right wrist at tick 704 in the halfcourt catch
-        # used to reach 93 degrees after the final skin clearance.
-        replay = simulate(start=start, seed=1, duration=6. if start == "halfcourt" else 3., warmup=.6, hand="right")
+    @unittest.skipUnless(humans.has_base_data(), "requires MakeHuman base data")
+    def test_rebounder_keeps_the_palm_and_fingers_on_the_ball(self):
+        # Each play once broke a different limit.
+        cases = (
+            (88, 30, "ball held against the stomach"),
+            (128, 30, "forearm at its roll limit"),
+            (135, 30, "wrist bending fast on a one-handed catch"),
+            (98, 60, "fingers leaving the ball on the release sample"),
+        )
+        with TemporaryDirectory() as root:
+            model, _ = humans.make_variant("test", muscle=.70, height=1.,
+                                           race={"african": 1., "asian": 0., "caucasian": 0.}, out_dir=root)
+            for seed, fps, reason in cases:
+                with self.subTest(seed=seed, fps=fps, reason=reason):
+                    self.check_grip("halfcourt", model, fps, seed)
+
+    def test_release_sample_stays_gripped_only_while_the_hand_touches(self):
+        radius = .12
+        ball = np.zeros((6, 3))
+        hand = np.zeros((6, 3))
+        hand[:, 0] = [.12, .12, .17, .12, .12, .12]
+        owned = np.array([False, True, True, False, False, False])
+        segment = np.zeros(6)
+        np.testing.assert_array_equal(rp._gripping(hand, ball, radius, owned, segment), [0, 1, 1, 1, 0, 0])
+        away = hand.copy()
+        away[3, 0] = .14
+        np.testing.assert_array_equal(rp._gripping(away, ball, radius, owned, segment), [0, 1, 1, 0, 0, 0])
+        segment[3:] = 1
+        np.testing.assert_array_equal(rp._gripping(hand, ball, radius, owned, segment), [0, 1, 1, 0, 0, 0])
+
+    def test_orbiting_a_grip_faces_the_ball_without_changing_its_distance(self):
+        forward, palm = np.eye(3)[:2]
+        ball = np.zeros((3, 3))
+        angle = np.radians([20., 70., 70.])
+        # Place the palm centre 14 cm out, turned away by each angle.
+        centre = -.14 * np.column_stack((np.sin(angle), np.cos(angle), np.zeros(3)))
+        wrist = centre - .07 * forward
+        start = wrist.copy()
+        axes = np.tile(forward, (3, 1)), np.tile(palm, (3, 1))
+        self.assertTrue(_orbit_grip(wrist, ball, *axes, np.array([True, True, False])))
+        np.testing.assert_array_equal(wrist[[0, 2]], start[[0, 2]])
+        moved = wrist[1] + .07 * forward
+        self.assertAlmostEqual(norm(moved), .14)
+        self.assertAlmostEqual(np.degrees(np.arccos(-moved @ palm / .14)), 30.)
+        self.assertFalse(_orbit_grip(wrist, ball, *axes, np.array([True, True, False])))
+
+    def check_grip(self, start, model, fps=30, seed=None):
+        halfcourt = start == "halfcourt"
+        # Without the final elbow swivel, the forearm of the rebounder at
+        # seed 324 rolls past -150 degrees at both frame rates.
+        seed = seed or (324 if halfcourt else 1)
+        replay = simulate(start=start, seed=seed, duration=6. if halfcourt else 3.,
+                          warmup=.6, hand="right")
+        actor = rebound(replay)[0] if halfcourt else 0
         height = replay.actors[actor]["height"]
         court = get_court("nba")
         stride = HZ // fps

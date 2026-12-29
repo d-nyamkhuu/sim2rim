@@ -42,6 +42,16 @@ __all__ = ["BONE_MAP", "HAND_EVENTS", "helper_joints", "retarget_joints", "solve
 HAND_EVENTS = ("shot", "pass", "catch", "block", "tip", "deflection")
 
 
+def _gripping(hand, ball, radius, owned, segment):
+    """Mark the samples on which a hand must stay seated on the ball.
+
+    Ownership ends on the release itself, one sample before the fingers
+    leave the ball. Keep that sample seated if the hand is still touching."""
+    distance = np.linalg.norm(hand - ball, axis=1)
+    released = np.r_[False, owned[:-1] & ~owned[1:] & (segment[:-1] == segment[1:])]
+    return (owned & (distance < 0.18)) | (released & (distance < radius + 0.005))
+
+
 def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, hand_mesh, possession, height=None):
     bones, curves, frames = arm.data.bones, {}, np.arange(len(joints))
     intent = np.ones(len(frames)) if possession is None else possession.astype(float)
@@ -68,8 +78,7 @@ def _pose_hands(arm, sol, rest, joints, J, ball, releases, fps, cuts, radius, ha
     if height is not None and hand_mesh is not None and len(hand_axes) == 2:
         # Only the hand actually carrying the ball should be pulled back
         # to its surface. The softer anticipation curve also covers free flight.
-        grip = {s: (intent == 1) & (np.linalg.norm(joints[:, J[s + "_hand"]] - ball, axis=1) < 0.18)
-                for s in hand_axes}
+        grip = {s: _gripping(joints[:, J[s + "_hand"]], ball, radius, intent == 1, segment) for s in hand_axes}
         up = _nrm(joints[:, J["head"]] - joints[:, J["neck"]])
         facing = _nrm(np.cross(joints[:, J["l_ear"]] - joints[:, J["r_ear"]], up))
         head = sol["head"][1] + height * (0.016 * up + 0.012 * facing)

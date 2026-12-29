@@ -190,6 +190,42 @@ def _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, rad
             break
 
 
+def _ease_wrist_bend(rotation, forearm, mobility, valid):
+    """Return the hand-space turns that spread a sudden wrist bend, or None if there isn't one.
+
+    Relative wrist flexion is the change of forearm axis in hand coordinates.
+    Leave travel for axial roll as the elbow comes round a gather. A forearm
+    swivel alone cannot absorb a large bend."""
+    local = np.einsum("tji,tj->ti", rotation, forearm)
+    i = np.flatnonzero(valid & (np.sum(local[1:] * local[:-1], 1) < np.cos(np.radians(44.))))
+    if not len(i):
+        return None
+    change = Rotation.from_matrix(_swing(local[i], local[i+1])).as_rotvec()
+    scale = 1 - np.radians(38) / np.linalg.norm(change, axis=1)
+    change *= (scale / (mobility[i]+mobility[i+1]))[:, None]
+    delta = np.zeros_like(forearm)
+    delta[i] -= change
+    delta[i+1] += change
+    return Rotation.from_rotvec(delta * mobility[:, None]).as_matrix()
+
+
+def _orbit_grip(wrist, ball, forward, palm, held):
+    """Slide a grip around the ball until its palm faces the centre again.
+
+    The hand keeps its orientation, so this works where the wrist or the
+    forearm has no rotation left to give. Aim well inside the trigger, as
+    clearing the body and the other hand takes back part of the slide."""
+    lever = wrist + .07 * forward - ball
+    normal = -_nrm(lever)
+    angle = np.arccos(np.clip(np.sum(normal * palm, axis=1), -1., 1.))
+    bad = np.flatnonzero(held & (angle > np.radians(45.)))
+    if not len(bad):
+        return False
+    swing = _axis_rotation(_nrm(np.cross(normal[bad], palm[bad])), angle[bad] - np.radians(30.))
+    wrist[bad] += np.einsum("tij,tj->ti", swing, lever[bad]) - lever[bad]
+    return True
+
+
 def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, blocks, head, segment, fps, height, loading):
     """Reconcile final finger surfaces and arm motion, including either side of a grip."""
     valid = segment[:-1] == segment[1:]
@@ -292,28 +328,15 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
             wrist0 = sol["hand_"+side][1]
             el, wr = _grip_ik(shoulder, elbow, wrist0, wrist)
             el = _clear_arm_bend(sol, shoulder, el, wr, head, height, valid, fps, side, forward)
-            arm = _nrm(wr-el)
-            local = np.einsum("tji,tj->ti", rotation, arm)
-            # Leave travel for axial roll as the elbow comes round a
-            # gather. A forearm swivel alone cannot absorb a large bend.
-            fast = valid & (np.sum(local[1:] * local[:-1], 1) < np.cos(np.radians(44.)))
-            if not bad.any() and not fast.any():
+            eased = _ease_wrist_bend(rotation, _nrm(wr-el), mobility, valid)
+            if not bad.any() and eased is None:
                 continue
             changed = True
             correction = _axis_rotation(_nrm(np.cross(palm[bad], toward[bad])), angle[bad] - np.radians(36.))
             old = rotation.copy()
             rotation[bad] = correction @ rotation[bad]
-            if fast.any():
-                # Relative wrist flexion is the change of forearm axis in
-                # hand coordinates. Spread it before reseating the grip.
-                i = np.flatnonzero(fast)
-                delta = np.zeros_like(arm)
-                change = Rotation.from_matrix(_swing(local[i], local[i+1])).as_rotvec()
-                scale = 1 - np.radians(38) / np.linalg.norm(change, axis=1)
-                change *= (scale / (mobility[i]+mobility[i+1]))[:, None]
-                delta[i] -= change
-                delta[i+1] += change
-                rotation[:] = rotation @ Rotation.from_rotvec(delta * mobility[:, None]).as_matrix()
+            if eased is not None:
+                rotation[:] = rotation @ eased
             _blend_turns(rotation, valid, mobility, min(np.radians(39), 2 * _HAND_TURN_RATE / fps))
             delta = rotation @ old.transpose(0, 2, 1)
             skin[:] = skin @ delta.transpose(0, 2, 1)
@@ -337,6 +360,9 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
             el = _clear_arm_bend(sol, shoulder, el, wr, head, height, valid, fps, side,
                                  forward, rotation @ axes[1])
             limited = _grip_limits(rotation, shoulder, el, wr, fwd, axes, 1 if side == "r" else -1)
+            eased = _ease_wrist_bend(limited, _nrm(wr-el), mobility, valid)
+            if eased is not None:
+                limited = limited @ eased
             limited[blocks[side]] = rotation[blocks[side]]
             if np.max(np.abs(limited - rotation)) < .004:
                 continue
@@ -354,6 +380,8 @@ def _finish_arms(sol, rest, bones, curves, mesh, hand_axes, ball, radius, held, 
             rotation[:] = limited
             forward[:] = rotation @ fwd
             palm[:] = rotation @ axes[0]
+        for side, (_, target, _, _, forward, palm) in hands.items():
+            changed |= _orbit_grip(target, ball, forward, palm, held[side] & ~blocks[side])
         if not changed:
             break
         _separate_contacts(sol, hands, reach, opposed, held, blocks, head, ball, radius, valid, fps, height)
