@@ -37,23 +37,36 @@ sim2rim = "sim2rim.__main__:main"
 version = {attr = "sim2rim.__version__"}
 
 [tool.setuptools]
-# Keep the repository's shared asset tree, but namespace these files in wheels.
+# Keep the shared asset tree and the asset setup script where they are, but namespace them in wheels.
+# The other development tools run from a checkout.
 packages = [
     "sim2rim", "sim2rim.assets", "sim2rim.backends", "sim2rim.core",
     "sim2rim.engine", "sim2rim.export", "sim2rim.native", "sim2rim.render", "sim2rim.sim", "sim2rim._bundled",
-    "tools", "tools.evaluation", "tools.realism", "tools.mpfb",
+    "sim2rim._setup",
 ]
-package-dir = {"sim2rim._bundled" = "assets"}
+package-dir = {"sim2rim._bundled" = "assets", "sim2rim._setup" = "tools/mpfb"}
 include-package-data = false
 
 [tool.setuptools.package-data]
-"tools" = ["nba_frame_review.html"]
 "sim2rim" = ["replay_viewer.html"]
 "sim2rim.assets" = ["fonts/DejaVuSans-Bold.ttf", "fonts/LICENSE"]
 "sim2rim._bundled" = ["crowd/c1_*.npz", "hdri/indoor/*.hdr", "hdri/outdoor/*.hdr"]
-"tools.evaluation" = ["nba_sources.json", "nba_players.csv"]
-"tools.mpfb" = ["setup.sh"]
+"sim2rim._setup" = ["setup.sh"]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 140
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "B", "BLE", "C4", "PIE", "PLE", "UP", "RUF100"]
+ignore = [
+    "B023",  # Local helpers read loop variables, and all run within the same iteration.
+    "B905",  # Lengths are fixed by construction.
+    "C408", "E731", "E741", "E742",  # House style: dict(...), short lambdas, single letter coordinates.
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Blender runs these by path, so they add the checkout to sys.path before importing it.
+"sim2rim/render/blender_main.py" = ["E402"]
+"tests/check_*.py" = ["E402"]
+"tools/*.py" = ["E402"]

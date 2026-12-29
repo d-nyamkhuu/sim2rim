@@ -213,7 +213,7 @@ class Replay:
     def load(cls, path: str | Path) -> Replay:
         """Read a v1 replay without executing pickle payloads."""
         with np.load(path, allow_pickle=False) as archive:
-            if not set((*_ARRAYS, "metadata")).issubset(archive.files):
+            if not {*_ARRAYS, "metadata"}.issubset(archive.files):
                 raise ValueError("Incomplete replay archive")
             header = json.loads(archive["metadata"].item())
             if (not isinstance(header, dict) or header.get("format") != FORMAT

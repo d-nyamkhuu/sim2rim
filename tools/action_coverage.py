@@ -40,7 +40,7 @@ def run(request):
     try:
         record = simulate(**request)
         return dict(request=request, seed=record["replay_metadata"]["seed"], **observe(record))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - reported per request
         return dict(request=request, error=f"{type(exc).__name__}: {exc}")
 
 

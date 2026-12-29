@@ -53,7 +53,7 @@ def phases(jump, arcs, shots):
                                     (after, 16, 50)):
             depth = smooth(distance/peak)*smooth((end-distance)/(end-peak))
             compression = np.maximum(compression, depth)
-    for tick, kind, hand in shots:
+    for tick, kind, _hand in shots:
         if kind in ("set_shot", "free_throw"):
             dt = tick-t
             push = np.maximum(push, smooth((30-dt)/28)*smooth((dt+26)/18))
@@ -159,7 +159,7 @@ def elevation(rig, jump, depth, gait, shots):
                 blend = smooth((ticks-start)/max(1, end-start))
                 push = lowered[ticks]+blend*(push-lowered[ticks])
             lowered[ticks] = push
-    for tick, kind, hand in shots:
+    for tick, kind, _hand in shots:
         if kind not in ("set_shot", "free_throw"):
             continue
         dt = t-tick

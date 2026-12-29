@@ -1,12 +1,10 @@
-"""Engine check of the game-phase scenarios (no rendering): python tools/scenario_check.py [seeds] [duration]"""
+"""Engine check of the game-phase scenarios (no rendering): python -m tools.scenario_check [seeds] [duration]"""
 
-import os
 import sys
 from collections import Counter
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sim2rim.bridge import simulate
 from sim2rim.core.skeleton import J
 

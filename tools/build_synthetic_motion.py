@@ -439,7 +439,7 @@ def dribble(cross):
         held = m.contact[:, k]
         # Roll the wrist down on the push and open it before the return.
         flexion = np.zeros(len(f))
-        for a, b, c, d, e in beats:
+        for a, b, c, _d, _e in beats:
             if held[b]:
                 flexion += ease(f, a, b + 4) * (1 - ease(f, b + 4, c + 7))
         m.directions[:, k] = blend(np.array([0.97, -0.24 * s, -0.06]), np.array([0.53, -0.21 * s, -0.82]), flexion)

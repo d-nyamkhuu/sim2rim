@@ -278,7 +278,7 @@ class Floor:
             targets[target] = now[target]+.22*self.velocity[target]
         if action == "drive" and distance(hoop, ball) < 10:
             off = attack[attack != handler]
-            cutter = off[np.argmin((now[off, 1]*np.sign(ball[1])))]
+            cutter = off[np.argmin(now[off, 1]*np.sign(ball[1]))]
             targets[cutter] = hoop + sign*np.array([-1.9, -1.8*np.sign(ball[1])])
             big = off[-1]
             if big != cutter and distance(ball, now[big]) < 4.5:

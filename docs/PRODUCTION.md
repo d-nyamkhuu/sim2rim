@@ -53,7 +53,8 @@ with `--no-mpfb`.
 Run `uv build` in the checkout, then copy the wheel under `dist/` to the worker.
 In a fresh environment, run `python -m pip install './sim2rim-0.4.0-py3-none-any.whl[production]'`
 from the directory containing it. This installs the `sim2rim` command, the viewer, fonts,
-evaluation labels, 60 crowd meshes and nine environment maps. To render, set
+60 crowd meshes, nine environment maps and the asset setup script. The scripts in
+`tools/` run from a checkout. To render, set
 `SIM2RIM_ASSETS_DIR` to a writable copy of the complete shared assets tree before
 starting the worker. Alternatively, initialize a new directory from the installed
 wheel and download the body data directly on that machine.
@@ -61,7 +62,7 @@ wheel and download the body data directly on that machine.
 ```sh
 export SIM2RIM_ASSETS_DIR="$HOME/sim2rim-assets"
 pkg=$(python -c 'from pathlib import Path; import sim2rim; print(Path(sim2rim.__file__).parent)')
-bash "$pkg/../tools/mpfb/setup.sh"
+bash "$pkg/_setup/setup.sh"
 ```
 
 The local Blender and FFmpeg requirements still apply. For an installation check,

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -104,7 +104,7 @@ def human_variant(rng, female=False, race="mixed", kind="player", role="SF", ble
     return path
 
 
-@lru_cache(maxsize=None)
+@cache
 def _warn_substitute(wanted, used):
     """Tell the user once per body. The seed gives another player on a worker that has it."""
     print(f"sim2rim: body {wanted} is not in the library and cannot be baked here, using {used}. "

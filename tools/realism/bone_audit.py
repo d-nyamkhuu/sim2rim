@@ -1,12 +1,10 @@
 """Measure gaps, stretch, twist and bend between anatomical segments from export_bones.py."""
 
 import argparse
-import sys
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.realism.rig_data import rotation
 
 PAR = {

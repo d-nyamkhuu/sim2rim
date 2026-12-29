@@ -1,15 +1,12 @@
 """Count abrupt pelvis-relative joint movements by gait, takeoff or landing and body part."""
 
 import argparse
-import sys
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from pathlib import Path
 from statistics import median
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sim2rim import simulate
 from sim2rim.core.skeleton import J, JOINTS
 

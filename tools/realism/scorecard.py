@@ -1,8 +1,8 @@
 """Realism scorecard: every sim action scored on joint-level gates (no Blender).
 
-    python tools/realism/scorecard.py                       # default job set -> out/_dev/realism/scorecard.{json,md}
-    python tools/realism/scorecard.py --seeds 6 --out out/_dev/realism/new --compare out/_dev/realism/scorecard.json
-    python tools/realism/scorecard.py --only euro_step,layup   # only print these actions
+    python -m tools.realism.scorecard                       # default job set -> out/_dev/realism/scorecard.{json,md}
+    python -m tools.realism.scorecard --seeds 6 --out out/_dev/realism/new --compare out/_dev/realism/scorecard.json
+    python -m tools.realism.scorecard --only euro_step,layup   # only print these actions
 
 Each worker runs one simulation and returns per (frame, player) metric rows; the parent groups them by the
 player's action label and checks the gates below. All maths is vectorised over [frames, players].
@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import time
 from functools import lru_cache, partial
 from multiprocessing import get_context
@@ -22,8 +21,6 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
 
 from sim2rim.bridge import START_MODES, simulate
 from sim2rim.scorecard import GATES, GRIP, ROM_JOINT_DEG, ROM_POSE_RATIO, aggregate, check, frame_metrics

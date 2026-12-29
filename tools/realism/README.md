@@ -5,9 +5,9 @@ Use the production dependencies and run these commands at the checkout root. All
 ## Batch action scorecard
 
 ```sh
-python tools/realism/scorecard.py --workers 4 --out out/base
-python tools/realism/scorecard.py --compare out/base.json --only layup,euro_step --out out/new
-python tools/realism/scorecard.py --starts halfcourt euro_step --seeds 2 --dur 4 --workers 1 --out out/quick
+python -m tools.realism.scorecard --workers 4 --out out/base
+python -m tools.realism.scorecard --compare out/base.json --only layup,euro_step --out out/new
+python -m tools.realism.scorecard --starts halfcourt euro_step --seeds 2 --dur 4 --workers 1 --out out/quick
 ```
 
 The default batch samples openings and targeted events at 30 fps. The same gate definitions drive the [offline replay inspector](../../docs/FIXED_REPLAY.md), which examines 120 Hz samples. Short runs can miss requested events. Inspect the JSON fields `unmatched` and `errors`. The Markdown table bolds gate failures and shows changes from the previous report. Filtering with `--only` retains all actions in JSON. With explicit starts each opening runs once per seed, starting at zero.
@@ -17,10 +17,10 @@ The default batch samples openings and targeted events at 30 fps. The same gate 
 Build an envelope from local NPZ files containing one canonical `joints` array per file, shaped (frames, 29, 3). Use a separate output folder. To keep variants in the same held-out fold supply `--groups groups.csv` with columns `clip,variant_group`, using file stems as clip IDs. The reference requires two populated folds and variation across limbs. A synthetic library is useful to test the workflow. Its coverage describes that library only.
 
 ```sh
-python tools/realism/rom_check.py build out/tracks --out out/reference.npz
-python tools/realism/rom_check.py clip out/game --pids 0,2 --frames 10-30 --reference out/reference.npz
-python tools/realism/rom_check.py sims --reference out/reference.npz --workers 4 --json out/flags.json
-python tools/realism/scorecard.py --reference out/reference.npz --out out/scored
+python -m tools.realism.rom_check build out/tracks --out out/reference.npz
+python -m tools.realism.rom_check clip out/game --pids 0,2 --frames 10-30 --reference out/reference.npz
+python -m tools.realism.rom_check sims --reference out/reference.npz --workers 4 --json out/flags.json
+python -m tools.realism.scorecard --reference out/reference.npz --out out/scored
 ```
 
 Without an explicit path, the tools look for `out/_dev/rom/ref_s33.npz`. The scorecard skips both ROM gates when this file is absent. No reference data ships with the tools. The pose check uses the 99.9th percentile of held-out nearest-neighbor distances. Angle checks use directions with at least 150 reference samples. Joint flags start at more than 5 degrees beyond the reference range. The scorecard reports the most extreme runs with player and frame indices. A prepared clip can also include a local `bodies.npz` archive for forearm twist checks.
@@ -56,8 +56,8 @@ Use new output paths and increasing zero-based frame numbers. Omit `--pids` for 
 ### Joint alignment and pitch
 
 ```sh
-python tools/realism/bone_audit.py out/game/bones.npz --out out/joints.npz
-python tools/realism/pelvis_tilt.py . out/game out/game/bodies.npz
+python -m tools.realism.bone_audit out/game/bones.npz --out out/joints.npz
+python -m tools.realism.pelvis_tilt . out/game out/game/bodies.npz
 ```
 
 The bone audit compares the observed child head with the point carried by its anatomical parent. Rows ending in `@` skip one segment. Each result array contains player, frame, local gap x/y/z and total gap in cm, stretch ratio, twist and bend in degrees. Use `--out` with a new NPZ path for named numeric arrays. The original default `bones_audit.npy` stores a Python dictionary for compatibility.
@@ -67,8 +67,8 @@ The pitch report fits the rest mesh to each sampled body region. Positive pitch 
 ### Surface contact
 
 ```sh
-python tools/realism/ball_mesh_check.py out/game out/game/bodies.npz --min-cm 0.5
-python tools/realism/mesh_collisions.py out/game out/game/bodies.npz --min-cm 1 --json out/contacts.json
+python -m tools.realism.ball_mesh_check out/game out/game/bodies.npz --min-cm 0.5
+python -m tools.realism.mesh_collisions out/game out/game/bodies.npz --min-cm 1 --json out/contacts.json
 ```
 
 The ball check groups arm vertices by dominant bone and uses the court's rendered ball radius in metres. Override it with `--radius` to inspect a different size. In Python, `tools.realism.ball_mesh_check.hand_steps(path, pid, "r")` returns ending frame numbers and hand rotation changes in degrees relative to the forearm. Changes span consecutive exported samples, which may be more than one video frame apart.
@@ -78,8 +78,8 @@ The broader collision check tests sampled vertices against the ball and the conv
 ## Finishing moves
 
 ```sh
-python tools/realism/finish_probe.py --seeds 2 --json out/finishes.json
-python tools/realism/finish_probe.py --kinds layup,euro_step --seeds 2 --gate out/finishes.json
+python -m tools.realism.finish_probe --seeds 2 --json out/finishes.json
+python -m tools.realism.finish_probe --kinds layup,euro_step --seeds 2 --gate out/finishes.json
 ```
 
 Each requested seed runs a 30 fps shot search with up to three attempts.
@@ -124,7 +124,7 @@ in degrees.
 ## Sudden joint movement
 
 ```sh
-python tools/realism/pop_probe.py --seeds 2
+python -m tools.realism.pop_probe --seeds 2
 ```
 
 Each seed runs a halfcourt and transition clip at 30 fps. Half as many
@@ -172,7 +172,7 @@ the held-out ROM reference.
 ```sh
 python -I tools/realism/clip_similarity.py . out/tracks out/similarity.json
 python -I tools/realism/group_clips.py out/similarity.json out/groups.csv
-python tools/realism/rom_check.py build out/tracks --groups out/groups.csv --out out/grouped.npz
+python -m tools.realism.rom_check build out/tracks --groups out/groups.csv --out out/grouped.npz
 ```
 
 Similarity compares 15 landmarks after removing horizontal translation,

@@ -1,5 +1,5 @@
 """Contact sheet: 4 frames (10/35/60/85 %) of every rendered clip under a directory, one row per clip.
-python tools/contact_sheet.py out/samples out/samples/contact_sheet.jpg"""
+python -m tools.contact_sheet out/samples out/samples/contact_sheet.jpg"""
 
 import os
 import sys
@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 
 root, out = sys.argv[1], sys.argv[2]
 clips = []
-for dp, dn, fn in os.walk(root):
+for dp, _dn, _fn in os.walk(root):
     if os.path.isdir(os.path.join(dp, "frames")) and os.path.exists(os.path.join(dp, "scene.json")):
         clips.append(dp)
 clips.sort()

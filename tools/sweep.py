@@ -8,7 +8,6 @@ from multiprocessing import Pool
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sim2rim.bridge import OUTCOMES, simulate
 from sim2rim.core.skeleton import J
 from sim2rim.sim.events import event_selector, matching_event

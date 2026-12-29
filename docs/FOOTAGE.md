@@ -24,7 +24,7 @@ Create a study JSON file beside your clips. Each render directory must contain a
 ```
 
 ```sh
-python tools/review_nba_frames.py study.json --out out/shooter
+python -m tools.review_nba_frames study.json --out out/shooter
 ```
 
 The first visible shot sets each render's anchor and player. To align any other event, including a clip without a shot, use e.g. `"updated": {"path":"after","frame":34,"player":0}` and set `release` to the corresponding source frame. The updated render must match the source cadence. The optional `rate` defaults to the updated frame rate. The optional inclusive source window defaults to the full aligned updated clip. The previous render uses the nearest frame by elapsed time. Outside its range the tile and measurements are absent.
@@ -36,7 +36,7 @@ Optional `knots` give the source close-up center as frame, x, y triples. The too
 For this command add `"defender": 1, "off_ball": 2, "tracks": "tracks.json", "court": "court.json"` to the play. Both renders must cover the entire track window at source cadence. The track rows set the window and crop centers instead of `first`, `last` and `knots`.
 
 ```sh
-python tools/review_offball_frames.py study.json --out out/offball
+python -m tools.review_offball_frames study.json --out out/offball
 ```
 
 Use one row per contiguous source frame, with its presentation timestamp in seconds. Actors are ordered defender first and off-ball player second. A single row looks like

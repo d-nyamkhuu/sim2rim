@@ -9,13 +9,11 @@ usage: python mesh_collisions.py <clip_dir> <bodies.npz> [--min-cm 1.0] [--frame
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
 from scipy.spatial import ConvexHull
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.realism.rig_data import validate
 
 GROUPS = {

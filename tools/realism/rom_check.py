@@ -23,15 +23,12 @@ import csv
 import glob
 import json
 import os
-import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 from scipy.spatial import cKDTree
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-sys.path.insert(0, ROOT)
 from sim2rim.core.skeleton import J
 from tools.realism.rig_data import joint_tracks, validate
 
@@ -211,7 +208,7 @@ def cone_excess(cones, limb, feat):
     c1 = _wrap(R[conds[1]]) if conds[1] in CIRC else R[conds[1]]
     j = np.clip(np.round((c1 - g1[0]) / STEP), 0, len(g1) - 1).astype(int)
     out = {}
-    for ch, (mu, lo, hi, n) in cones[limb].items():
+    for ch, (mu, lo, hi, _n) in cones[limb].items():
         val = R[ch]
         if ch == "sh_rot":  # the cell's definition, not the query's
             val = np.where(g0[i] < ROT_SPLIT, R["_rot_low"], R["_rot_high"])
@@ -642,7 +639,7 @@ def check_sims(seeds, dur, out_json, reference=REF, workers=4):
         sel = sorted((t for t in top if t[0] == kind), key=lambda t: -t[1])
         seen, n = set(), 0
         print(f"\nworst {kind} flags (one per action / joint / side):")
-        for _, sc, a, job, pid, f in sel:
+        for _, _sc, a, job, pid, f in sel:
             key = (a, f["limb"], f["angle"], f["side"])
             if key in seen:
                 continue

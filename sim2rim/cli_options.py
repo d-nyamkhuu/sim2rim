@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import MISSING, dataclass, field, fields, replace
-from typing import Callable
+from collections.abc import Callable
 
 from .bridge import DEFENSE_SCHEMES, START_MODES
 from .camera import CAMERA_TYPES

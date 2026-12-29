@@ -9,7 +9,6 @@ from statistics import median
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sim2rim import simulate
 from sim2rim.core.skeleton import J
 from sim2rim.sim.diagnostics import planted_speed

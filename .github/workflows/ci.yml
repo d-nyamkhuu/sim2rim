@@ -27,7 +27,7 @@ jobs:
       - name: Install the locked production and development dependencies
         run: uv sync --locked
       - name: Check syntax and undefined names
-        run: uv run --locked ruff check --select E9,F63,F7,F82 sim2rim tests tools examples
+        run: uv run --locked ruff check sim2rim tests tools examples
       - name: Exercise the command line without Blender
         run: |
           uv run --locked sim2rim --help

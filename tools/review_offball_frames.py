@@ -1,14 +1,11 @@
 """Review a defender and an off-ball player with local registered tracks. See docs/FOOTAGE.md."""
 
 import json
-import sys
-from pathlib import Path
 from typing import ClassVar
 
 import numpy as np
 from PIL import ImageDraw
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.review_nba_frames import LABEL, J, crop, index, main
 
 

@@ -26,6 +26,7 @@ from sim2rim.core.paths import ASSETS_DIR
 from sim2rim.engine.game import simulate
 
 assert find_spec("rim") is None
+assert find_spec("tools") is None
 for module in (sim2rim, sim2rim.engine, sim2rim.native):
     assert Path(module.__file__).is_relative_to(sys.prefix), module
 assert find_spec("cv2") is None
@@ -39,7 +40,7 @@ assert len(list(assets.glob("crowd/c1_*.npz"))) == 60
 PY
 # An offline failure must leave the setup retryable in the same asset directory.
 pkg=$(python -c 'from pathlib import Path; import sim2rim; print(Path(sim2rim.__file__).parent)')
-setup="$pkg/../tools/mpfb/setup.sh"
+setup="$pkg/_setup/setup.sh"
 mkdir offline
 printf '#!/bin/sh\necho attempted >> attempts\nexit 1\n' >offline/curl
 chmod +x offline/curl
@@ -56,19 +57,14 @@ sim2rim list
 python -m sim2rim simulate --out clip --duration 0.25 --fps 24 --seed 1 --env outdoor
 sim2rim verify clip
 sim2rim replay --out replay --duration 0.1 --seed 1
-python -m tools.motion_catalog --help
 python - <<'PY'
 import json
 from pathlib import Path
 from sim2rim.core.paths import resolve_scene_paths
-from tools.evaluation import transfer
-from tools.realism import pose_audit
 
 root = Path("clip")
 scene = json.loads((root / "scene.json").read_text())
 assert scene["env"]["hdri"].startswith("@assets/hdri/outdoor/")
 assert Path(resolve_scene_paths(scene, root)["env"]["hdri"]).is_file()
 assert Path("replay/index.html").is_file()
-assert (transfer.HERE / "nba_players.csv").is_file()
-assert (transfer.HERE / "nba_sources.json").is_file()
 PY

@@ -1,10 +1,10 @@
 """Deterministic Scenario Gallery builder, verifier, and publisher for all 37 clips.
 
 Stages:
-  .venv/bin/python tools/build_scenario_gallery.py search
-  .venv/bin/python tools/build_scenario_gallery.py render
-  .venv/bin/python tools/build_scenario_gallery.py publish
-  .venv/bin/python tools/build_scenario_gallery.py all
+  .venv/bin/python -m tools.build_scenario_gallery search
+  .venv/bin/python -m tools.build_scenario_gallery render
+  .venv/bin/python -m tools.build_scenario_gallery publish
+  .venv/bin/python -m tools.build_scenario_gallery all
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
@@ -23,7 +22,6 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
 
 from sim2rim.bridge import OUTCOMES, simulate
 from sim2rim.broadcast import display_timeline

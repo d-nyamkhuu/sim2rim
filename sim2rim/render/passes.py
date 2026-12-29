@@ -120,7 +120,7 @@ class _SceneRayBVH:
                     x0, y0, z0, x1, y1, z1 = _world_aabb(oe, np.asarray(M, dtype=np.float64))
                     self._static.append((x0, y0, z0, x1, y1, z1, bvh, M, inv_M, inv_R, ob, t2p))
             self.ok = True
-        except Exception as exc:  # pragma: no cover - defensive fallback inside Blender
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive fallback inside Blender
             print(f"[sim2rim] BVH raycaster unavailable ({exc!r}); using scene.ray_cast", flush=True)
             self.ok = False
 

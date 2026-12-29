@@ -1,16 +1,14 @@
 """Look-dev loop: render pinned stills of four scenes locally and tile them into a contact sheet.
-    python tools/lookdev.py <tag> [--set main|final] [--gpus auto|0,1] [--frames 45] [--w 1280 --h 720 --samples 64]
+    python -m tools.lookdev <tag> [--set main|final] [--gpus auto|0,1] [--frames 45] [--w 1280 --h 720 --samples 64]
 Output: out/_dev/lookdev/<tag>/<scene>/frames/*.jpg and out/_dev/lookdev/<tag>.jpg"""
 
 import argparse
 import glob
 import json
 import os
-import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PIL import Image, ImageDraw
 
 from sim2rim.backends.local import LocalBackend, parse_gpus

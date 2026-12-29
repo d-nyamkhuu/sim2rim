@@ -1,16 +1,14 @@
 """Motion quality metrics over a batch of engine runs (no rendering):
 foot skate (horizontal speed of grounded ankles), hip collapse, min pairwise pelvis distance.
-python tools/motion_metrics.py [n_seeds] [pace]
-python tools/motion_metrics.py --showcases 0 2 15
-python tools/motion_metrics.py --tactics 15"""
+python -m tools.motion_metrics [n_seeds] [pace]
+python -m tools.motion_metrics --showcases 0 2 15
+python -m tools.motion_metrics --tactics 15"""
 
 import json
 import sys
-from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import itertools
 
 from sim2rim.bridge import simulate

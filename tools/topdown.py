@@ -8,7 +8,6 @@ import tempfile
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import matplotlib
 
 matplotlib.use("Agg")
@@ -45,7 +44,7 @@ step = 1
 for i, fr in enumerate(frames[::step]):
     fig = plt.figure(figsize=(12, 9))
     ax = fig.add_axes([0.03, 0.38, 0.94, 0.6])
-    for name, pts, closed, dashed in lines:
+    for _name, pts, closed, _dashed in lines:
         P = np.vstack([pts, pts[:1]]) if closed else pts
         ax.plot(P[:, 0], P[:, 1], "k-", lw=0.6)
     for k, p in enumerate(fr["pos"]):

@@ -33,7 +33,7 @@ os.makedirs(OUT, exist_ok=True)
 mod = "bl_ext.user_default.mpfb"
 if mod not in bpy.context.preferences.addons:
     bpy.ops.preferences.addon_enable(module=mod)
-from bl_ext.user_default.mpfb.services.humanservice import HumanService  # noqa: E402
+from bl_ext.user_default.mpfb.services.humanservice import HumanService
 
 SUITS_M = ["male_casualsuit02", "male_casualsuit03", "male_casualsuit04", "male_casualsuit05",
            "male_casualsuit06", "male_elegantsuit01"]
@@ -333,7 +333,7 @@ def preview(models, path):
     for o in list(bpy.data.objects):
         bpy.data.objects.remove(o)
     sc = bpy.context.scene
-    for k, (V, F, C, M) in enumerate(models):
+    for k, (V, F, C, _M) in enumerate(models):
         me = bpy.data.meshes.new(f"c{k}")
         me.from_pydata(V.tolist(), [], F.tolist())
         ca = me.color_attributes.new("Col", "BYTE_COLOR", "CORNER")

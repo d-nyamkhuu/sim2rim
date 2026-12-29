@@ -1,4 +1,4 @@
-"""Floor surface look-dev sheets (no Blender):  .venv/bin/python tools/asset_sheet_floors.py [--pipeline]
+"""Floor surface look-dev sheets (no Blender):  .venv/bin/python -m tools.asset_sheet_floors [--pipeline]
 
 Writes to out/_dev/assets_floors/ :
   closeup_<group>.png   1:1 crops (4 x 3 m at 100 px/m) of every surface type, final texture (paint, lines, wear),
@@ -19,7 +19,6 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from sim2rim.assets import floors
 from sim2rim.assets import textures as tx
 from sim2rim.core.court import get_court

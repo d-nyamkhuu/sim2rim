@@ -496,7 +496,7 @@ def _write_shards(root, splits, manifest_rows, shard_size, formats, video_only):
         coco_shards: dict[str, list[str]] = {"instances_keypoints.json": [], "court_keypoints.json": []}
         yolo_shards: dict[str, list[str]] = {"detect": [], "pose": [], "court": []}
         yolo_yaml: dict[str, str | None] = {"detect": None, "pose": None, "court": None}
-        coco_off = {name: (0, 0) for name in coco_shards}
+        coco_off = dict.fromkeys(coco_shards, (0, 0))
 
         for si in range(n_shards):
             chunk = items[si * shard_size:(si + 1) * shard_size]

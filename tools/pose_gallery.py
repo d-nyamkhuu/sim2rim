@@ -1,10 +1,10 @@
 """Pose gallery: every v3 catalog action on the real skinned body, as one contact sheet.
 
-1) python tools/pose_gallery.py prep <template_clip> <out_dir> [person_index]
+1) python -m tools.pose_gallery prep <template_clip> <out_dir> [person_index]
       builds <out_dir>/clip (scene.json + gt.npz with ONE person running through all actions, in catalog order) and <out_dir>/frames.json (which frames to shoot)
 2) blender -b --factory-startup -P tools/pose_gallery.py -- render <out_dir>
       Workbench stills of those frames (front-3/4 and side) -> <out_dir>/shots/*.png
-3) python tools/pose_gallery.py sheet <out_dir>      -> <out_dir>/gallery.jpg
+3) python -m tools.pose_gallery sheet <out_dir>      -> <out_dir>/gallery.jpg
 """
 
 import json
@@ -76,7 +76,7 @@ if mode == "prep":
             d = [float(np.linalg.norm(j[J[f"{q}_hand"]] - Bp[fr - 1])) - 0.12 for q in "lr"]
             print(f"  {nm:22s} hand-to-ball-surface {d[0]:+.2f} / {d[1]:+.2f} m")
         if nm.startswith("stand"):
-            for q, sg in (("l", 1), ("r", -1)):
+            for q, _sg in (("l", 1), ("r", -1)):
                 w = j[J[f"{q}_wrist"]] - j[J["pelvis"]]
                 print(
                     f"  stand {q} wrist: lateral {abs(w[1]):.2f} m (hip half-width {abs(j[J[q + '_hip']][1] - j[J['pelvis']][1]):.2f}, shoulder {abs(j[J[q + '_shoulder']][1] - j[J['pelvis']][1]):.2f})"

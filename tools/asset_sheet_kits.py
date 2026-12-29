@@ -1,6 +1,6 @@
 """Contact sheet of the 2D kit decals (sim2rim.kits): several fictional teams x players, on the shirt colour.
 
-Usage: .venv/bin/python tools/asset_sheet_kits.py [out.jpg] [n_seeds] [--fallback-font]
+Usage: .venv/bin/python -m tools.asset_sheet_kits [out.jpg] [n_seeds] [--fallback-font]
 Each row is one team: front decals, back decals, shorts mark; the last row shows referee patches.
 """
 
@@ -10,7 +10,6 @@ import sys
 import numpy as np
 from PIL import Image, ImageDraw
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from sim2rim.assets import gfx, kits
 from sim2rim.assets import textures as tx
 from sim2rim.pipeline import TEAM_COLORS
@@ -35,7 +34,7 @@ for seed in range(n_seeds):
         des = kits.team_design(rng, kit, avoid=prev)
         prev = des
         cells = []
-        for j, n in enumerate(NUMS[:3]):
+        for n in NUMS[:3]:
             cells.append(kits.front_decal(n, des))
         for j, n in enumerate(NUMS):
             cells.append(kits.back_decal(n, kits.player_name(np.random.default_rng([seed, 996, j])), des))

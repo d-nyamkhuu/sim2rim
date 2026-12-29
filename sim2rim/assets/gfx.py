@@ -34,7 +34,7 @@ def load_font(size: int):
     try:
         import matplotlib
         return ImageFont.truetype(os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf", "DejaVuSans-Bold.ttf"), size)
-    except Exception:
+    except Exception:  # noqa: BLE001 - any broken font install falls back
         _warn_default_font()
         try:
             return ImageFont.load_default(size)
@@ -52,7 +52,7 @@ def _warn_default_font() -> None:
 def embolden_width(f, px: int) -> int:
     try:
         name = " ".join(str(x) for x in f.getname()).lower()
-    except Exception:
+    except Exception:  # noqa: BLE001 - unnamed fonts count as regular
         return 0
     return 0 if any(k in name for k in ("bold", "black", "heavy")) else max(1, int(round(px * 0.03)))
 

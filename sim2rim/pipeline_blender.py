@@ -64,7 +64,7 @@ def blender_command(cfg):
 
 _DAEMON_SENTINEL = "__SIM2RIM_DONE__ "
 _DAEMON_LOCK = threading.Lock()
-_DAEMON_WORKERS: dict[tuple, "BlenderDaemon"] = {}
+_DAEMON_WORKERS: dict[tuple, BlenderDaemon] = {}
 
 
 class BlenderDaemon:
@@ -156,7 +156,7 @@ class BlenderDaemon:
                 proc.stdin.flush()
                 proc.stdin.close()
             proc.wait(timeout=5)
-        except Exception:
+        except Exception:  # noqa: BLE001 - a daemon that cannot quit is killed
             proc.kill()
 
 

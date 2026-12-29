@@ -1,6 +1,6 @@
 """Contact sheets for sim2rim/logos.py (fictional team logos, wordmarks, sponsor boards, banners, court logos).
 
-    .venv/bin/python tools/asset_sheet_logos.py [--out out/_dev/assets_logos] [--seed 0] [--builtin-font]
+    .venv/bin/python -m tools.asset_sheet_logos [--out out/_dev/assets_logos] [--seed 0] [--builtin-font]
 
 Writes sheet_logos.jpg, sheet_families.jpg, sheet_wordmarks.jpg, sheet_boards.jpg, sheet_banners.jpg, sheet_courts.jpg.
 --builtin-font forces PIL's built-in face (what the cloud containers have) and adds a _builtin suffix.
@@ -8,13 +8,11 @@ Writes sheet_logos.jpg, sheet_families.jpg, sheet_wordmarks.jpg, sheet_boards.jp
 
 import argparse
 import os
-import sys
 import time
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sim2rim.assets import gfx
 from sim2rim.assets import logos as lg
 from sim2rim.assets import textures as tx

@@ -33,7 +33,7 @@ class Requests(unittest.TestCase):
             self.assertEqual(sample_outcome(s, a), sample_outcome(s, b))
         self.assertEqual(sample_outcome(1, {"block": 1e308}), "block")
         for bad in (
-            {name: 0.0 for name in OUTCOMES},
+            dict.fromkeys(OUTCOMES, 0.0),
             {"oops": 1},
             {"block": float("inf")},
             {"block": -1},

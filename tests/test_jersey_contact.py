@@ -25,7 +25,7 @@ class JerseyContactTests(unittest.TestCase):
             with self.subTest(overlap=overlap):
                 a, b = panel(1, -overlap, 23), panel(-1, -overlap, 28)
                 da, db = _compression(a, b, axis)
-                for (v, t), delta, sign in ((a, da, 1), (b, db, -1)):
+                for (v, _t), delta, sign in ((a, da, 1), (b, db, -1)):
                     np.testing.assert_array_equal(delta[np.abs(v[:, 1]) > 0.19], 0)
                     np.testing.assert_array_equal(delta[:, 1:], 0)
                     self.assertTrue(np.all(delta[:, 0] * sign >= 0))

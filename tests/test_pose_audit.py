@@ -115,8 +115,8 @@ class TestPoseAudit(unittest.TestCase):
         knee = hip * 0.5
         if flex:
             knee[3:, 0] = 0.3
-        pose = {key: (None, hip, knee) for key in ("pelvis", "spine_03", "head", "thigh_l", "thigh_r")}
-        pose.update({key: (None, ankle, None) for key in ("foot_l", "foot_r")})
+        pose = dict.fromkeys(("pelvis", "spine_03", "head", "thigh_l", "thigh_r"), (None, hip, knee))
+        pose.update(dict.fromkeys(("foot_l", "foot_r"), (None, ankle, None)))
         audit._feet(pose, {"l": sole, "r": sole}, 30.0, links, 2.0, put)
         return result
 

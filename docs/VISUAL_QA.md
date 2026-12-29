@@ -30,13 +30,13 @@ contacts, cloth motion and final geometry checks.
 ## Inspect motion without Blender
 
 ```sh
-python tools/topdown.py --start halfcourt --outcomes make_three --dur 6 --out out/three.mp4
-python tools/sweep.py 0,1 15
-python tools/scenario_check.py 1 6
-python tools/motion_metrics.py 1 1.5
-python tools/motion_metrics.py --showcases 1
-python tools/motion_metrics.py --tactics 1
-python tools/motion_metrics.py --officiating 1
+python -m tools.topdown --start halfcourt --outcomes make_three --dur 6 --out out/three.mp4
+python -m tools.sweep 0,1 15
+python -m tools.scenario_check 1 6
+python -m tools.motion_metrics 1 1.5
+python -m tools.motion_metrics --showcases 1
+python -m tools.motion_metrics --tactics 1
+python -m tools.motion_metrics --officiating 1
 ```
 
 The sweep checks five opening modes against 23 possession outcomes per seed.
@@ -67,8 +67,8 @@ a local video and inspect shooter, defender and off-ball motion frame by frame.
 ## Review the scenario gallery
 
 ```sh
-python tools/build_scenario_gallery.py search
-python tools/build_scenario_gallery.py all --clips inbound
+python -m tools.build_scenario_gallery search
+python -m tools.build_scenario_gallery all --clips inbound
 ```
 
 Search runs on CPU. It selects event sequences, checks camera framing and
@@ -84,11 +84,11 @@ to the local directory.
 
 ```sh
 python tests/smoke_render.py out/smoke
-python tools/lookdev.py first --set main --only outdoor --frames 1 --duration 0.1 --samples 1 --w 320 --h 180
-python tools/contact_sheet.py out/smoke out/rendered.jpg
-python tools/asset_sheet_kits.py
-python tools/asset_sheet_floors.py
-python tools/asset_sheet_logos.py
+python -m tools.lookdev first --set main --only outdoor --frames 1 --duration 0.1 --samples 1 --w 320 --h 180
+python -m tools.contact_sheet out/smoke out/rendered.jpg
+python -m tools.asset_sheet_kits
+python -m tools.asset_sheet_floors
+python -m tools.asset_sheet_logos
 ```
 
 The smoke check renders one frame, opens the saved scene in Blender, and
@@ -98,9 +98,9 @@ and visibility labels. Look development uses one-based frame numbers.
 ## Inspect skinned actors
 
 ```sh
-python tools/pose_gallery.py prep out/smoke out/poses 0
+python -m tools.pose_gallery prep out/smoke out/poses 0
 GALLERY_ONLY=layup blender -b --factory-startup -P tools/pose_gallery.py -- render out/poses
-GALLERY_ONLY=layup python tools/pose_gallery.py sheet out/poses
+GALLERY_ONLY=layup python -m tools.pose_gallery sheet out/poses
 blender -b --factory-startup -P tools/portrait.py -- out/smoke 1 out/portraits 0 --mode kit
 blender -b --factory-startup -P tools/debug_human.py -- out/smoke 0 1 out/person.png
 blender -b --factory-startup -P tools/arm_stretch.py -- out/smoke

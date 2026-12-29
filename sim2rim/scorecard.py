@@ -37,24 +37,9 @@ R_BALL = 0.12
 # finger roll, hook), only a palm on top is wrong. "top": picking the ball up, only under is wrong. "skip": dribbling.
 # Anything else is a two-hand hold or a push from behind: both extremes are wrong.
 GRIP = {
-    **{
-        a: "under"
-        for a in (
-            "jump_shot",
-            "set_shot",
-            "free_throw",
-            "pump_fake",
-            "hook_shot",
-            "finger_roll",
-            "reverse_layup",
-            "layup",
-            "floater",
-            "tip_in",
-            "pass_bounce",
-        )
-    },
+    **dict.fromkeys(("jump_shot", "set_shot", "free_throw", "pump_fake", "hook_shot", "finger_roll", "reverse_layup", "layup", "floater", "tip_in", "pass_bounce"), "under"),
     "pickup": "top",
-    **{a: "skip" for a in ("dribble", "dribble_protect", "behind_back", "hesitation", "spin_move")},
+    **dict.fromkeys(("dribble", "dribble_protect", "behind_back", "hesitation", "spin_move"), "skip"),
 }
 # gates that do not apply to an action by design
 EXEMPT = {"charge_fall": {"trunk_back", "skate", "slip"}}

@@ -57,7 +57,7 @@ def _manifest(path):
     path = Path(path)
     path = path / "manifest.json" if path.is_dir() else path
     if not path.is_file():
-        raise FileNotFoundError(f"No v3 catalog at {path}. Build it with python -m tools.motion_catalog")
+        raise FileNotFoundError(f"No v3 catalog at {path}. Build it in a checkout with python -m tools.motion_catalog")
     raw = path.read_bytes()
     data = json.loads(raw)
     if (data.get("version"), data.get("source"), data.get("fps"), data.get("units")) != (3, "synthetic", 120, "m"):

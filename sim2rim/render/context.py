@@ -79,7 +79,7 @@ class RenderContext:
     @classmethod
     def from_dir(cls, clip_dir: str, *, stage: str = "all", view_dirs: list[str] | None = None,
                  frame_start: int | None = None, frame_end: int | None = None,
-                 load_blend: str | None = None, root: str = ROOT) -> "RenderContext":
+                 load_blend: str | None = None, root: str = ROOT) -> RenderContext:
         validate_stage(stage)
         views = [os.path.abspath(v) for v in view_dirs] if view_dirs else [os.path.abspath(clip_dir)]
         clip = views[0]
@@ -92,7 +92,7 @@ class RenderContext:
                    load_blend=os.path.abspath(load_blend) if load_blend else None, root=root)
 
     @classmethod
-    def from_argv(cls, argv: list[str]) -> "RenderContext":
+    def from_argv(cls, argv: list[str]) -> RenderContext:
         args = argv[argv.index("--") + 1:] if "--" in argv else list(argv)
         opt = lambda flag, default=None: args[args.index(flag) + 1] if flag in args else default
         raw_v = opt("--views")
@@ -135,5 +135,5 @@ class RenderContext:
         if hasattr(self.gt, "close"):
             try:
                 self.gt.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 - closing must not hide the render result
                 pass

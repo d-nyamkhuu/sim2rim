@@ -17,4 +17,4 @@ mkdir "$out" || { echo "Choose a fresh SAMPLES_OUT directory." >&2; exit 1; }
 for clip in "$out/a_broadcast_arena" "$out/b_director_gym" "$out/dataset_n3/clips/clip_000"{300,301,302}; do
   "$PY" -m sim2rim verify "$clip"
 done
-"$PY" tools/contact_sheet.py "$out" "$out/contact_sheet.jpg"
+"$PY" -m tools.contact_sheet "$out" "$out/contact_sheet.jpg"

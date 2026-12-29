@@ -63,7 +63,7 @@ Jt = ctx.gt["joints"][:, 0]
 pts = {n: Jt[:, J[n]] for n in J}
 pts.update(helper_joints(Jt, J))
 ae = arm.evaluated_get(dg)
-for bn, (h, t, r) in BONE_MAP.items():
+for bn, (h, t, _r) in BONE_MAP.items():
     pb = ae.pose.bones[bn]
     M = ae.matrix_world
     hd = np.array(M @ pb.head)
@@ -109,7 +109,7 @@ cam = bpy.data.objects.new("c", camd)
 sc.collection.objects.link(cam)
 sc.camera = cam
 imgs = []
-for i, ang in enumerate([int(x) for x in os.environ.get("DBG_ANGS", "0,90,180").split(",")]):
+for _i, ang in enumerate([int(x) for x in os.environ.get("DBG_ANGS", "0,90,180").split(",")]):
     a = math.radians(ang)
     d = np.array([fwd[0] * math.cos(a) - fwd[1] * math.sin(a), fwd[0] * math.sin(a) + fwd[1] * math.cos(a), 0])
     pos = c + d * float(os.environ.get("DBG_DIST", "3.2")) + np.array([0, 0, 0.1])

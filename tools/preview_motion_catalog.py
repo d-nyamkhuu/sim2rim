@@ -65,7 +65,7 @@ def body(im, d, i, angle, center, scale):
         for x in (-0.21, 0.32):
             line(im, xy([x, -0.25, 0.45]), xy([x, 0.25, 0.45]), muted, 4)
     j = d["joints"][i]
-    for k, side in enumerate("lr"):
+    for side in "lr":
         ankle = j[J[side + "_ankle"]]
         cv.ellipse(im, xy([*ankle[:2], 0]), (33, 6), 0, 0, 360, (20, 14, 10), -1, cv.LINE_AA)
     p = proj(j)

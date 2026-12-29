@@ -1,12 +1,10 @@
 """Compare pitch of rendered pelvis, lumbar and chest regions with simulated trunk lean."""
 
 import argparse
-import sys
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sim2rim.core.skeleton import J
 from tools.realism.rig_data import joint_tracks, rotation, validate
 

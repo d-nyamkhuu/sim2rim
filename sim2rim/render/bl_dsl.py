@@ -72,7 +72,7 @@ class ShaderGraph:
         self.output = next((n for n in self.nodes if n.type == "OUTPUT_MATERIAL"), None)
 
     @classmethod
-    def new(cls, name: str) -> "ShaderGraph":
+    def new(cls, name: str) -> ShaderGraph:
         return cls(bpy.data.materials.new(name))
 
     def link(self, src, dst):
