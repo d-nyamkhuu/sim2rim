@@ -4,102 +4,11 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
+from . import game, gestures, moves, signature, staging, whistles
 from .timeline import rng
-
-CORE = ("halfcourt", "jump_ball", "inbound", "transition", "free_throw")
-PHASES = ("pregame_warmup", "tipoff", "timeout", "break", "period_end", "game_end")
-SETS = (
-    "pnr",
-    "dho",
-    "pindown",
-    "horns_split",
-    "post_iso",
-    "drive_kick",
-    "zone_offense",
-    "fullcourt_press",
+from .vocabulary import (
+    CALLS, CORE, DEFAULT_WEIGHTS, EXTRA_FINISHES, MOVES, OUTCOMES, PHASES, SETS, STARTS, Infeasible,
 )
-MOVES = (
-    "onehand_dunk",
-    "finger_roll",
-    "reverse_layup",
-    "euro_step",
-    "pump_fake_drive",
-    "spin_move",
-    "behind_back_drive",
-    "stepback_three",
-    "running_bank",
-    "outlet_break",
-)
-CALLS = (
-    "buzzer_beater",
-    "toe_on_line",
-    "shot_clock_violation",
-    "goaltending",
-    "moving_screen",
-    "double_dribble",
-    "three_seconds",
-    "backcourt_violation",
-    "tov_charge",
-)
-STARTS = CORE + PHASES + SETS + MOVES + CALLS
-
-OUTCOMES = (
-    "make_jumper",
-    "miss_jumper",
-    "make_three",
-    "miss_three",
-    "make_layup",
-    "miss_layup",
-    "make_floater",
-    "miss_floater",
-    "make_hook",
-    "dunk",
-    "alley_oop",
-    "putback",
-    "block",
-    "steal_pass",
-    "steal_dribble",
-    "deflection",
-    "tov_bad_pass_oob",
-    "tov_travel",
-    "tov_charge",
-    "tov_step_out",
-    "foul_shooting",
-    "foul_reach",
-    "and_one",
-)
-
-
-# Available to directed plays without changing the public weighted distribution.
-EXTRA_FINISHES = ("miss_hook", "alley_oop_layup")
-
-
-# Relative frequencies for the public director. Overrides are sparse patches.
-DEFAULT_WEIGHTS = {
-    "make_jumper": 0.10,
-    "miss_jumper": 0.12,
-    "make_three": 0.08,
-    "miss_three": 0.12,
-    "make_layup": 0.08,
-    "miss_layup": 0.05,
-    "make_floater": 0.025,
-    "miss_floater": 0.02,
-    "make_hook": 0.015,
-    "dunk": 0.05,
-    "alley_oop": 0.01,
-    "putback": 0.015,
-    "block": 0.06,
-    "steal_pass": 0.05,
-    "steal_dribble": 0.04,
-    "deflection": 0.02,
-    "tov_bad_pass_oob": 0.03,
-    "tov_travel": 0.02,
-    "tov_charge": 0.02,
-    "tov_step_out": 0.015,
-    "foul_shooting": 0.04,
-    "foul_reach": 0.02,
-    "and_one": 0.015,
-}
 
 
 def _random_start(seed, share):
@@ -235,21 +144,11 @@ def search(run, seed: int, required, limit: int):
     raise EventSearchError(attempts)
 
 
-class Infeasible(ValueError):
-    """A valid request failed for one draw of motion or play parameters."""
-
-
 def _direct(game, start, outcome):
     """Run only the requested portion. Autonomous reads take over afterwards."""
-    from . import staging
-
     if start in MOVES:
-        from . import signature
-
         return signature.opening(game, start, outcome)
     if start in CALLS:
-        from . import whistles
-
         return whistles.opening(game, start, outcome)
     if outcome in (*OUTCOMES[6:], *EXTRA_FINISHES) and start in (*SETS, *CORE[:-1], "tipoff"):
         # Run the requested opening before aiming the finish from the resulting
@@ -258,11 +157,7 @@ def _direct(game, start, outcome):
         if game.t >= game.end:
             return
         if outcome in (*OUTCOMES[6:13], *EXTRA_FINISHES):
-            from . import signature
-
             return signature.opening(game, "halfcourt", outcome)
-        from . import whistles
-
         return whistles.opening(game, "halfcourt", outcome)
     return staging.opening(game, start, outcome)
 
@@ -355,8 +250,6 @@ def simulate(
     opening the first request goes to the next live possession. Requests
     never lengthen the recording. To insist an action fits the clip use require_event.
     """
-    from . import game, gestures, moves
-
     if type(n_refs) is not int or not 0 <= n_refs <= 3:
         raise ValueError("n_refs must be an integer from zero to three")
     if not 0 <= scenario_share <= 1:
@@ -438,9 +331,7 @@ def simulate(
                 and "missed:free_throw" in required
                 and result is None
             ):
-                from .staging import free_throw
-
-                free_throw(state, make=False)
+                staging.free_throw(state, make=False)
             else:
                 _direct(state, name, result)
             state.meta["defense"] = state.floor.defense

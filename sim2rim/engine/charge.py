@@ -4,6 +4,7 @@ import numpy as np
 
 from .anatomy import UP, Rig, limb, smooth, unit
 from .body import clear_ball
+from .choreography import route
 from .posture import hinge
 from .timeline import HZ, J
 
@@ -21,8 +22,6 @@ def recoil(game, tick, defender, driver):
     floor.facing[span, defender] = -away
     floor.locked[defender] = tick + DURATION
     game.event("action", defender, tick, kind="charge_fall", other=driver, end_tick=tick + DURATION)
-    from .staging import route
-
     route(game, driver, 124, game.xy[driver] - 0.52 * away, origin)
 
 

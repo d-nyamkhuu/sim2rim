@@ -7,7 +7,7 @@ import numpy as np
 from . import shooting
 from .physics import GRAVITY, NBA, aim, bounce_aim, flight, shot
 from .routes import curve, headings, right, unit
-from .rules import MOVES, Infeasible
+from .vocabulary import MOVES, Infeasible
 from .strategy import sides
 from .timeline import HZ
 

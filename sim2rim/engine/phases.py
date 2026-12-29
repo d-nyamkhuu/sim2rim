@@ -3,7 +3,7 @@
 import numpy as np
 
 from .routes import curve, headings, unit
-from .rules import Infeasible
+from .vocabulary import Infeasible
 from .timeline import HZ, rng
 
 

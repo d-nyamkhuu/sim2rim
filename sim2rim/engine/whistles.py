@@ -3,10 +3,10 @@
 import numpy as np
 
 from . import charge, official, shooting
-from .physics import GRAVITY, aim, ballistic, flight
+from .choreography import formation, route, stopped_shot
+from .physics import GRAVITY, aim, ballistic, bounce_aim, flight
 from .routes import unit
-from .rules import CALLS, OUTCOMES, Infeasible
-from .staging import formation, route, stopped_shot
+from .vocabulary import CALLS, OUTCOMES, Infeasible
 from .strategy import sides
 from .timeline import HZ
 
@@ -198,8 +198,6 @@ def _steal(g, reason):
     g.advance(send + 33, origin, "pass", target=mate)
     target = g.grip(defender, g.t, 0.43, 0.0, 0.68)
     if reason == "steal_dribble":
-        from .physics import bounce_aim
-
         v = bounce_aim(g.ball[send], target, 33, court=g.court)
         g.event("dribble", actor, send, velocity=v.tolist())
         g.owner[send : g.t] = actor

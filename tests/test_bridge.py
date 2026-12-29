@@ -442,7 +442,7 @@ class ProductionBridge(unittest.TestCase):
     def test_missed_long_set_shot_keeps_release_value(self):
         from sim2rim.bridge import sample
         from sim2rim.engine.game import simulate as play
-        from sim2rim.engine.staging import formation
+        from sim2rim.engine.choreography import formation
         from sim2rim.sim.events import event_selector, matching_event
 
         def opening(game):

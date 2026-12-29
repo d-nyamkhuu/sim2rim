@@ -16,7 +16,7 @@ from .gait import blur, runs
 from .play import plan, request
 from .possession import propose
 from .official import out_bounce, shot_points
-from .rules import Infeasible
+from .vocabulary import Infeasible
 from .routes import SCENARIOS, right, routes, unit
 from .strategy import DEFENSES, distance, evaluate, pass_timing, shot_ticks, sides
 from .team import CONTEST_GAP, Floor, lineup, opening as formation

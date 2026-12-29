@@ -4,6 +4,7 @@ import numpy as np
 
 from .gait import runs
 from .timeline import HZ, J
+from .vocabulary import Infeasible
 
 
 def out_of_bounds(xy, court):
@@ -132,14 +133,10 @@ def shot_points(game, release, actor, kind, flight):
     joints, feet = game.footwork(actor, [shot], flight)
     support = np.flatnonzero(feet[: release + 1].any(axis=1))
     if not len(support):
-        from .rules import Infeasible
-
         raise Infeasible("Cannot locate last plant before release")
     tick = support[-1]
     shoes = joints[tick, [J["l_toe"], J["r_toe"], J["l_heel"], J["r_heel"]]]
     contact = shoes[np.tile(feet[tick], 2) & (shoes[:, 2] < 0.025)]
     if not len(contact):
-        from .rules import Infeasible
-
         raise Infeasible("Supporting sole absent at release")
     return 3 if all(game.court.three_line_distance(p, sign) > 0 for p in contact) else 2

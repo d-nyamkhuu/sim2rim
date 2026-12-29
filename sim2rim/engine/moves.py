@@ -1,8 +1,8 @@
 """In-play moves with explicit passing lanes, cuts, and changes of guard."""
 import numpy as np
 
+from .choreography import formation, route
 from .routes import right, unit
-from .staging import formation, route
 from .strategy import pass_timing
 from .timeline import HZ, rng
 

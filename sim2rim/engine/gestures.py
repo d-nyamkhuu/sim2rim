@@ -2,9 +2,10 @@
 
 import numpy as np
 
+from . import charge
 from .anatomy import UP, Rig, limb, smooth, unit
 from .posture import hinge
-from .rules import Infeasible
+from .vocabulary import Infeasible
 from .timeline import J
 
 _SIGNALS = {
@@ -148,9 +149,7 @@ def apply(r, *, n_refs=3):
         if event["type"] in ("whistle", "inbound") or (event["type"] == "score" and event["points"] == 3):
             _signal(r, event, n_refs)
         elif event["type"] == "action" and event.get("kind") == "charge_fall":
-            from .charge import pose
-
-            pose(r, event)
+            charge.pose(r, event)
         elif event["type"] == "action" and event.get("kind") == "hands_on_knees":
             _rest(r, event)
         elif event["type"] == "handshake":

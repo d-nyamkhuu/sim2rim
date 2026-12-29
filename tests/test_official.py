@@ -90,7 +90,7 @@ class Officials(unittest.TestCase):
 
     def test_takeoff_feet_control_ruling(self):
         from sim2rim.engine.game import Game
-        from sim2rim.engine.staging import route
+        from sim2rim.engine.choreography import route
 
         for sign in (-1, 1):
             for offset, expected in ((0.16, 2), (0.33, 3)):
