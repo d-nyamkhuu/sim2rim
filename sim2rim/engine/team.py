@@ -102,6 +102,41 @@ class Floor:
         self.closeout = None
         self.helper = None
 
+    def place(self, actor, xy):
+        """Move one player's starting spot before the first action."""
+        self.xy[0, actor] = xy
+
+    def reserve(self, actor, start, stop, xy, facing, jump=None, *, lock=True):
+        """Write a route through stop, inclusive. A locked route has right of way over steering."""
+        span = slice(start, stop+1)
+        self.xy[span, actor] = xy
+        self.facing[span, actor] = facing
+        if jump is not None:
+            self.jump[span, actor] = jump
+        if lock:
+            self.locked[actor] = stop
+
+    def leap(self, actor, height):
+        """Set one player's height above the floor from the first tick."""
+        self.jump[:len(height), actor] = height
+
+    def set_stance(self, start, stop, stance, actor=slice(None)):
+        """Override how low players crouch up to, but not including, stop."""
+        self.defend[start:stop, actor] = stance
+
+    def set_defense(self, coverage):
+        """Change the coverage from the next step on."""
+        self.defense = coverage
+
+    def hold_marks(self, until):
+        """Suspend automatic switches until a tick."""
+        self.next_switch_tick = until
+
+    def trade_marks(self, one, two):
+        a, b = one//2, two//2
+        self.marks[[a, b]] = self.marks[[b, a]]
+        return int(2*self.marks[a]), int(2*self.marks[b])
+
     def hoop(self, handler):
         return np.array(self.court.rim[:2])*(1-2*(handler%2))
 

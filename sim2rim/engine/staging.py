@@ -5,7 +5,7 @@ import numpy as np
 from . import phases
 from .choreography import formation, route, stopped_shot
 from .moves import set_play
-from .physics import GRAVITY, aim, ballistic
+from .physics import GRAVITY, aim
 from .routes import unit
 from .vocabulary import PHASES, SETS, Infeasible
 from .strategy import shot_ticks
@@ -18,7 +18,7 @@ def _phase(game, start):
         for j in range(1, 10):
             target = np.array([9.0, 0.0]) * (1 - 2 * (j % 2))
             if j % 2:
-                game.floor.xy[0, j] = -game.floor.xy[0, j - 1]
+                game.floor.place(j, -game.floor.xy[0, j - 1])
             route(
                 game,
                 j,
@@ -33,12 +33,7 @@ def _phase(game, start):
                 game.hold(
                     min(100, game.end - game.t), goal=np.array([8.0, -2.0]), paused=True
                 )
-        for e in game.events:
-            if e["type"] == "score":
-                e.update(type="practice_basket")
-                for key in ("score", "outcome", "points"):
-                    e.pop(key, None)
-        game.score = [0, 0]
+        game.void_scores()
         return
     phases.opening(game, start)
 
@@ -63,31 +58,27 @@ def _tip(game, start):
     game.hold(toss - game.t, paused=True)
     game.advance(tip, xy[10], "inbound", paused=True)
     game.advance(catch, xy[10], "inbound")
-    game.shot_clock = game.reset_clock
+    game.set_clock(shot=game.reset_clock)
     for j, air in ((8, 89), (9, 76)):
         dt = (np.arange(catch + 1) - tip + air / 2) / HZ
-        game.floor.jump[: catch + 1, j] = np.maximum(
-            0.0, 0.5 * GRAVITY * dt * (air / HZ - dt)
-        )
+        game.floor.leap(j, np.maximum(0.0, 0.5 * GRAVITY * dt * (air / HZ - dt)))
     reach = game.actors[8]["height"] * 1.08 + game.floor.jump[tip, 8]
     target = np.array([-0.14, -0.12, reach])
     goal = np.r_[xy[0] + unit(-xy[0]) * 0.46, 1.41]
     launch = np.array([0.0, -0.18, 1.75])
     arm = np.linspace(0.0, 1.0, 17)[:, None]
-    game.ball[toss - 16 : toss + 1] += arm * (launch - game.ball[toss])
-    game.owner[toss:catch] = -1
-    game.hands[toss + 1 : catch] = False
+    game.nudge(toss - 16, arm * (launch - game.ball[toss]))
+    game.possess(toss, catch)
+    game.withdraw(toss + 1, catch)
     for a, b, p, q, action, who in (
         (toss, tip, launch, target, "pass", 10),
         (tip, catch, target, goal, "tip", 8),
     ):
         v = aim(p, q, b - a)
-        game.ball[a : b + 1] = ballistic(p, v, np.arange(b - a + 1))
+        game.fly(p, v, a, b)
         game.event(action, actor=who, tick=a, kind="jump_ball", velocity=v.tolist())
-    game.hands[tip, 8, 1] = True
-    game.targets[tip, 8, 1] = target + [0.0, -0.06, -0.104]
+    game.touch(tip, 8, 1, target + [0.0, -0.06, -0.104])
     game.give(0)
-    game.hands[catch, 0] = True
     game.event("catch", actor=0)
     game.event("possession", team=0, number=0)
 
@@ -141,8 +132,7 @@ def finish(game, outcome, *, set_shot=False):
         lead = 1.20 if kind == "layup" else 0.50
         formation(game, p0=goal, p1=goal + [lead, -1.35])
         if kind == "layup":
-            game.floor.velocity[0] = velocity
-            game.actors[0]["velocity"] = velocity.tolist()
+            game.start_moving(0, velocity)
     else:
         here = game.floor.xy[game.floor.t, game.handler]
         # A steering goal alone can be missed under defensive pressure.

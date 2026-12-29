@@ -4,7 +4,7 @@ import numpy as np
 
 from . import charge, official, shooting
 from .choreography import formation, route, stopped_shot
-from .physics import GRAVITY, aim, ballistic, bounce_aim, flight
+from .physics import GRAVITY, aim, bounce_aim, flight
 from .routes import unit
 from .vocabulary import CALLS, OUTCOMES, Infeasible
 from .strategy import sides
@@ -19,31 +19,16 @@ def _whistle(game, reason, actor, tick, *, foul=False, **details):
     game.event("whistle", 10, tick, kind=reason)
 
 
-def _stop_clock(game, tick):
-    """Split the action at the whistle without losing its lineup or target."""
-    i = max(i for i, c in enumerate(game.clocks) if c["tick"] <= tick)
-    state = game.clocks[i].copy()
-    elapsed = 0 if state["paused"] else (tick - state["tick"]) / HZ
-    game.game_clock = max(0.0, state["game"] - elapsed)
-    game.shot_clock = max(0.0, state["shot"] - elapsed)
-    if tick > state["tick"]:
-        i += 1
-        state["tick"] = tick
-        game.clocks.insert(i, state)
-    for c in game.clocks[i:]:
-        c.update(game=game.game_clock, shot=game.shot_clock, paused=True)
-
-
 def _turnover(game, reason, actor, tick, **details):
     offensive = reason in ("tov_charge", "moving_screen")
     _whistle(game, reason, actor, tick, foul=offensive, **details)
     game.event("turnover", actor, tick, kind="offensive_foul" if offensive else reason)
-    _stop_clock(game, tick)
+    game.stop_clock(tick)
     if game.t < game.end:
         wait = tick + charge.DURATION - game.t if reason == "tov_charge" else 30
         game.hold(wait, paused=True)
         if reason == "tov_charge":
-            game.floor.defend[tick : game.t + 1, details["opponent"]] = 0.
+            game.floor.set_stance(tick, game.t + 1, 0., details["opponent"])
         if game.t >= game.end:
             return
         game.inbound(team=1 - game.handler % 2, sideline=True)
@@ -54,7 +39,7 @@ def _violation(g, reason):
     t = g.t
     evidence = {}
     if reason == "shot_clock_violation":
-        g.shot_clock = 1.5
+        g.set_clock(shot=1.5)
         g.hold(180)
         if g.shot_clock > 0:
             raise Infeasible("Shot clock still running")
@@ -74,7 +59,7 @@ def _violation(g, reason):
         g.drive(g.xy[actor] + [1.0, 0], cycles=1)
         tick = next(e["tick"] for e in reversed(g.events) if e["type"] == "dribble")
         # Ball remains in the player's hands through the push preparation.
-        g.clocks[-1]["action"] = "hold"
+        g.relabel_action("hold")
     elif reason == "three_seconds":
         actor = 8
         player = np.array([g.court.rim[0] - 1.0, 1.1])
@@ -200,18 +185,18 @@ def _steal(g, reason):
     if reason == "steal_dribble":
         v = bounce_aim(g.ball[send], target, 33, court=g.court)
         g.event("dribble", actor, send, velocity=v.tolist())
-        g.owner[send : g.t] = actor
+        g.possess(send, g.t, actor)
     else:
-        g.owner[send : g.t] = -1
+        g.possess(send, g.t)
         v = aim(g.ball[send], target, 33)
         g.event("pass", actor, send, target=mate, kind="chest", velocity=v.tolist())
-    g._trace(flight(g.ball[send], v, 33, court=g.court), send, g.t)
+    g.follow(flight(g.ball[send], v, 33, court=g.court), send, g.t)
     if reason == "deflection":
         touch = g.t
-        g.hands[touch, defender, g.primary] = True
+        g.touch(touch, defender, g.primary)
         g.advance(touch + 47, g.xy[actor], "pass", target=mate)
         v = aim(target, g.grip(mate, g.t), 47)
-        g._trace(flight(target, v, 47, court=g.court), touch, g.t)
+        g.follow(flight(target, v, 47, court=g.court), touch, g.t)
         g.event("tip", defender, touch, velocity=v.tolist(), outcome=reason)
         g.give(mate)
     else:
@@ -245,8 +230,8 @@ def _bad_pass(g):
     if out is None:
         raise Infeasible("Unresolved boundary pass")
     g.advance(launch + out, g.xy[actor], "pass", target=mate)
-    g._trace(trace, launch, g.t)
-    g.owner[launch : g.t + 1] = -1
+    g.follow(trace, launch, g.t)
+    g.possess(launch, g.t + 1)
     g.event("out_of_bounds")
     _whistle(g, "tov_bad_pass_oob", actor, g.t)
     g.event("turnover", kind="tov_bad_pass_oob")
@@ -254,13 +239,13 @@ def _bad_pass(g):
         return
     # Bridge dead time after the ball leaves play with an explicit edit.
     g.advance(g.t + 1, g.xy[actor], "hold", paused=True)
-    g.meta.setdefault("cuts", []).append(g.t)
+    g.cut()
     defenders = sides(actor)[1]
     receiver = int(
         defenders[np.linalg.norm(g.xy[defenders] - aim_at[:2], axis=1).argmin()]
     )
     g.give(receiver)
-    g.ball[g.t] = g.grip(receiver, g.t)
+    g.place(g.t, g.grip(receiver, g.t))
     g.event("restart", kind="dead_ball")
     g.inbound(1 - team, sideline=True)
 
@@ -301,7 +286,7 @@ def _shooting_foul(g, reason):
     _whistle(
         g, foul, defender, at, foul=True, victim=actor, gap=gap, closing_speed=speed
     )
-    _stop_clock(g, at)
+    g.stop_clock(at)
     if reason == "foul_reach":
         if g.t < g.end:
             g.inbound(team=actor % 2, sideline=True)
@@ -329,13 +314,13 @@ def _shooting_foul(g, reason):
 def _edge(g, reason):
     if reason == "buzzer_beater":
         tick = round(69 / np.sqrt(g.pace)) + round(0.20 * HZ)
-        g.game_clock = tick / HZ
+        g.set_clock(game=tick / HZ)
         g.shot("three", make=True, restart=False, period_end=True)
         release = next(e for e in g.events if e["type"] == "release")
         score = next(e for e in g.events if e["type"] == "score")
         if not release["tick"] < tick < score["tick"]:
             raise Infeasible("Shot outside buzzer window")
-        _stop_clock(g, tick)
+        g.stop_clock(tick)
         margin = (tick - release["tick"]) / HZ
         release.update(buzzer_remaining=margin, released_before_buzzer=margin > 0)
         g.event("buzzer", actor=-1, tick=tick, kind="period_end")
@@ -357,14 +342,14 @@ def _edge(g, reason):
         send, catch = 22, 57
         route(g, 0, catch + round(69 / np.sqrt(g.pace)) - 23, [x, 0])
         route(g, 2, catch, xy[2], xy[0])
-        g.ball[0] = g.grip(2, 0)
+        g.place(0, g.grip(2, 0))
         g.advance(send, xy[2], "pass", target=0)
         g.carry(0, 0.46)
         g.advance(catch, xy[2], "pass", target=0)
         v = aim(g.ball[send], g.grip(0, catch), catch - send)
         g.event("pass", 2, send, kind="chest", target=0, velocity=v.tolist())
-        g.ball[send : catch + 1] = ballistic(g.ball[send], v, np.arange(catch - send + 1))
-        g.owner[send:catch] = -1
+        g.fly(g.ball[send], v, send, catch)
+        g.possess(send, catch)
         g.give(0)
         g.event("catch")
         g.shot("jumper", make=True)
@@ -392,37 +377,29 @@ def _swat(g):
     route(g, 1, touch + 60, g.xy[1], goal[:2])
     air = round(np.sqrt(8 * (goal[2] - 1.08 * g.actors[1]["height"]) / GRAVITY) * HZ)
     elapsed = np.arange(touch + 61) - touch
-    g.floor.jump[: touch + 61, 1] = np.maximum(
-        0.0, 0.5 * GRAVITY * ((air / 2) ** 2 - elapsed**2) / HZ**2
-    )
+    g.floor.leap(1, np.maximum(0.0, 0.5 * GRAVITY * ((air / 2) ** 2 - elapsed**2) / HZ**2))
     g.event("gather")
     g.advance(launch, g.xy[0], "shoot")
     shooting.gather(g, 0, launch, "set_shot")
     v = aim(g.ball[launch], goal, touch - launch)
-    shooting.push(g.ball, launch, v, g.targets[:, 0])
+    g.push(0, launch, v)
     g.event("release", kind="jumper", velocity=v.tolist())
     g.advance(touch, g.xy[0], "shoot")
-    g.owner[launch] = -1
-    g.ball[launch : touch + 1] = ballistic(
-        g.ball[launch], v, np.arange(touch - launch + 1)
-    )
+    g.possess(launch, launch + 1)
+    g.fly(g.ball[launch], v, launch, touch)
     if not official.goaltending(g.ball[touch - 1], g.ball[touch], rim, g.court.ball_radius):
         raise Infeasible("No descending attempt above basket")
-    g.hands[touch, 1, 1] = True
-    g.targets[touch, 1, 1] = goal + [0.0, 0.07, -0.098]
+    g.touch(touch, 1, 1, goal + [0.0, 0.07, -0.098])
     _whistle(
         g, "goaltending", 1, touch, other=g.handler,
         ball_vz=float(v[2] - GRAVITY * (touch - launch) / HZ),
     )
-    g.score[0] += 2
-    g.event(
-        "score", kind="jumper", team=0, points=2, score=g.score.copy(), awarded=True
-    )
+    g.event("score", kind="jumper", team=0, points=2, score=g.add_points(0, 2), awarded=True)
     # The ball never passed through the hoop. Continue the swat to a real catch.
     focus = g.xy[0] + 0.56 * unit(goal[:2] - g.xy[0])
     g.advance(touch + 56, g.xy[0], "retrieve", paused=True, focus=focus, chase=0)
     v = aim(goal, g.grip(0, g.t), 56)
-    g.ball[touch : g.t + 1] = ballistic(goal, v, np.arange(57))
+    g.fly(goal, v, touch, g.t)
     g.event("tip", 1, touch, velocity=v.tolist())
     g.give(0)
     g.event("catch")

@@ -106,7 +106,7 @@ def gather(game, start, release, kind):
     """Place the ball and establish both grips before aiming a live shot."""
     actor = game.handler
     span = slice(start, release+1)
-    game.owner[start+1:release+1] = actor
+    game.possess(start+1, release+1, actor)
     lift(game.ball[span], game.hands[span, actor], game.targets[span, actor],
          game.floor.xy[span, actor], game.floor.facing[span, actor],
          game.floor.jump[span, actor], game.actors[actor]["height"],

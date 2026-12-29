@@ -12,7 +12,18 @@ def local_imports(tree):
             yield from [node.module] if node.module else [alias.name for alias in node.names]
 
 
-class EngineImportTests(unittest.TestCase):
+def assigned(tree):
+    """Attribute chains that a syntax tree writes to, such as `game.floor.xy`."""
+    for node in ast.walk(tree):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AugAssign) else []
+        for target in targets:
+            while isinstance(target, ast.Subscript):
+                target = target.value
+            if isinstance(target, ast.Attribute):
+                yield ast.unparse(target)
+
+
+class EngineStructureTests(unittest.TestCase):
     """Plays build on the game and shared routes, never the reverse."""
 
     def setUp(self):
@@ -34,6 +45,12 @@ class EngineImportTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     self.assertEqual(list(local_imports(node)), [], f"{name}.{node.name}")
+
+    def test_plays_change_the_game_through_its_methods(self):
+        for name, tree in self.trees.items():
+            if name not in ("game", "team", "tracks"):
+                writes = [chain for chain in assigned(tree) if chain.split(".")[0] in ("g", "game", "floor")]
+                self.assertEqual(writes, [], name)
 
 
 if __name__ == "__main__":

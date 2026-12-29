@@ -16,11 +16,9 @@ def recoil(game, tick, defender, driver):
     floor = game.floor
     origin = floor.xy[tick, defender].copy()
     away = unit(origin - floor.xy[tick, driver], fallback=np.array([1.0, 0.0]))
-    span = slice(tick, tick + DURATION + 1)
     dt = np.arange(DURATION + 1) / HZ
-    floor.xy[span, defender] = origin + 0.76 * smooth(dt[:, None] / 0.76) * away
-    floor.facing[span, defender] = -away
-    floor.locked[defender] = tick + DURATION
+    slide = origin + 0.76 * smooth(dt[:, None] / 0.76) * away
+    floor.reserve(defender, tick, tick + DURATION, slide, -away)
     game.event("action", defender, tick, kind="charge_fall", other=driver, end_tick=tick + DURATION)
     route(game, driver, 124, game.xy[driver] - 0.52 * away, origin)
 

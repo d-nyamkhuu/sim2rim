@@ -10,12 +10,10 @@ def route(game, actor, ticks, to, look=None, *, velocity=(0, 0)):
     """Reserve one player's floor route during a choreographed interaction."""
     floor = game.floor
     t = floor.t
-    sl = slice(t, t + ticks + 1)
     start = floor.xy[t, actor]
     xy = curve(
         np.arange(ticks + 1), [(0, start, floor.velocity[actor]), (ticks, to, velocity)]
     )
-    floor.xy[sl, actor] = xy
     target = np.asarray(look) if look is not None else game.rim()[:2]
     # Author a starting direction at tick zero. Once the game has moved,
     # respect the committed heading and turn along the shortest angular path.
@@ -32,8 +30,7 @@ def route(game, actor, ticks, to, look=None, *, velocity=(0, 0)):
             if valid[i]
             else yaw[i - 1]
         )
-    floor.facing[sl, actor] = np.column_stack((np.cos(yaw), np.sin(yaw)))
-    floor.locked[actor] = t + ticks
+    floor.reserve(actor, t, t + ticks, xy, np.column_stack((np.cos(yaw), np.sin(yaw))))
 
 
 def formation(game, **changes):
@@ -48,8 +45,8 @@ def stopped_shot(game, kind, *, restart=True):
     old_len = len(game.clocks)
     clock, shot = game.game_clock, game.shot_clock
     game.shot(kind, make=True, restart=restart)
-    for entry in game.clocks[old_len:]:
-        entry.update(game=clock, shot=shot, paused=True)
-    game.game_clock = clock
-    if not restart:
-        game.shot_clock = shot
+    remaining = game.shot_clock
+    game.set_clock(game=clock, shot=shot)
+    game.freeze_clock(old_len)
+    if restart:
+        game.set_clock(shot=remaining)

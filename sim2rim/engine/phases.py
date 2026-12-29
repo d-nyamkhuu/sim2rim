@@ -27,9 +27,7 @@ def _walk(g, actor, stop, goal, look, wait=0):
         travel = unit(destination - x)
         basis.extend([(t + 30, travel), (stop - 33, travel)])
     basis.append((stop, face))
-    g.floor.xy[ticks, actor] = curve(ticks, knots)
-    g.floor.facing[ticks, actor] = headings(ticks, basis)
-    g.floor.locked[actor] = stop
+    g.floor.reserve(actor, t, stop, curve(ticks, knots), headings(ticks, basis))
 
 
 def _bench_frame(g, xy):
@@ -77,7 +75,7 @@ def _wait(g, stop, paused=True):
     _clear_paths(g.floor.xy[t : stop + 1, :11])
     g.hold(stop - t, paused=paused)
     if paused:
-        g.floor.defend[t : stop + 1] = 0.0
+        g.floor.set_stance(t, stop + 1, 0.0)
 
 
 def _take_ball(g, disperse=False):
@@ -95,7 +93,7 @@ def _take_ball(g, disperse=False):
     _walk(g, 10, g.t + length, g.xy[10], g.xy[who])
     at = g.t
     g.pass_to(10, inbound=True)
-    g.floor.defend[at : g.t + 1] = 0.0
+    g.floor.set_stance(at, g.t + 1, 0.0)
 
 
 def _gather(g, until, stagger=False):
@@ -111,9 +109,7 @@ def _gather(g, until, stagger=False):
         arrive = until - early
         _walk(g, actor, arrive, spot, center, delay)
         if early:
-            g.floor.xy[arrive : until + 1, actor] = spot
-            g.floor.facing[arrive : until + 1, actor] = g.floor.facing[arrive, actor]
-            g.floor.locked[actor] = until
+            g.floor.reserve(actor, arrive, until, spot, g.floor.facing[arrive, actor])
     _walk(g, 10, until, _bench_frame(g, [0.0, g.court.width / 2 + 0.25]), [0.0, 0.0])
     _wait(g, until)
 
@@ -146,8 +142,7 @@ def _return(g, team):
     g.pass_to(team, inbound=True)
     g.event("inbound", team, target=team + 2, sideline=True)
     g.pass_to(team + 2, inbound=True)
-    g.drives = g.passes = 0
-    g.previous = -1
+    g.reset_touches()
     g.event("possession", team=team, number=g.possession)
 
 
@@ -217,7 +212,7 @@ def _recess(g, start):
         actor = 2 * int(resting.integers(1, 5)) + team
         start_tick = begin + int(resting.integers(2, 25))
         stop_tick = until - int(resting.integers(3, 17))
-        g.floor.defend[start_tick:stop_tick, actor] = 0.76
+        g.floor.set_stance(start_tick, stop_tick, 0.76, actor)
         g.event("action", actor, start_tick, kind="hands_on_knees", end_tick=stop_tick)
     if g.t < g.end:
         g.event("timeout_end" if start == "timeout" else "period_start", actor=-1, team=0)
@@ -232,12 +227,12 @@ def _buzzer(g, start):
     xy[10] = [0.0, -5.4]
     g.set_start(xy, 0)
     ticks = 2 * (15 + round(47.0 / np.sqrt(g.pace)))
-    g.game_clock = ticks / HZ
+    g.set_clock(game=ticks / HZ)
     for actor in range(11):
         dest = xy[actor] + ([1.0, 0.0] if not actor else [0.0, 0.0])
         _walk(g, actor, ticks, dest, [0.0, 0.0])
     g.drive(xy[0] + [1.0, 0.0], 2)
-    g.game_clock = 0.0
+    g.set_clock(game=0.0)
     g.event("buzzer", actor=-1, kind=start)
     g.event("whistle", actor=10, kind=start)
     g.event(start, actor=-1, buzzer=True)

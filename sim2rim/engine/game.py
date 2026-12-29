@@ -21,6 +21,7 @@ from .routes import SCENARIOS, right, routes, unit
 from .strategy import DEFENSES, distance, evaluate, pass_timing, shot_ticks, sides
 from .team import CONTEST_GAP, Floor, lineup, opening as formation
 from .timeline import HZ, JOINTS, Replay, rng
+from .tracks import BallTrack
 
 
 def _ease(t):
@@ -47,8 +48,12 @@ def _roll_grip(ball, active, targets, radius=physics.RADIUS):
     return ball[:, None] + offsets
 
 
-class Game:
-    """Mutable planning window, published as a single sampled Replay."""
+class Game(BallTrack):
+    """Mutable planning window, published as a single sampled Replay.
+
+    Plays call these methods instead of writing to the state. Only the modules that
+    define `Game`, `BallTrack` and `Floor` assign to it.
+    """
 
     def __init__(self, scenario, seed, duration, pace, hand, defense, court, *, warmup=0.,
                  board_shape="rect", environment=None):
@@ -90,10 +95,7 @@ class Game:
                          environment=environment, ball_radius=self.court.ball_radius)
         self.style = rng(seed, "strides").uniform([0., .95], [1., 1.06], (13, 2))
         n = self.end + 1 + 20*HZ  # finish the last planned action before cropping
-        self.ball = np.zeros((n, 3))
-        self.owner = np.full(n, -1, np.int16)
-        self.hands = np.zeros((n, 13, 2), bool)
-        self.targets = np.full((n, 13, 2, 3), np.nan)
+        super().__init__(n)
         self.actors = lineup(seed, hand=hand)
         self.floor = Floor(n, self.court, seed, defense, pace, formation(seed, self.court, scenario, hand))
         if scenario == "live":
@@ -174,6 +176,11 @@ class Game:
         self.hands[0, handler] = True
         self.events[:] = [e for e in self.events if e["type"] != "possession"]
         self.event("possession", team=handler%2, number=self.possession)
+
+    def start_moving(self, actor, velocity):
+        """Open with a player already in motion."""
+        self.floor.velocity[actor] = velocity
+        self.actors[actor]["velocity"] = velocity.tolist()
 
     def event(self, type, actor=None, tick=None, **kw):
         event = dict(type=type, actor=int(self.handler if actor is None else actor),
@@ -259,13 +266,65 @@ class Game:
             self.shot_clock = self.reset_clock
             self.floor.marks = np.argsort(self.floor.marks)
             self.possession += 1
-            self.drives = self.passes = 0
-            self.previous = -1
+            self.reset_touches()
             self.event("possession", team=actor%2, number=self.possession)
         else:
             self.previous = previous
 
-    def _trace(self, trace, start, stop):
+    def reset_touches(self):
+        """Forget the drives and passes that shape the next read."""
+        self.drives = self.passes = 0
+        self.previous = -1
+
+    def second_chance(self, shot):
+        """Keep the possession after an offensive rebound with a fresh shot clock."""
+        self.shot_clock = shot
+        self.drives = self.passes = 0
+
+    def set_clock(self, *, game=None, shot=None):
+        self.game_clock = self.game_clock if game is None else game
+        self.shot_clock = self.shot_clock if shot is None else shot
+
+    def freeze_clock(self, first):
+        """Charge no time to the actions from index first onward."""
+        for entry in self.clocks[first:]:
+            entry.update(game=self.game_clock, shot=self.shot_clock, paused=True)
+
+    def stop_clock(self, tick):
+        """Split the action at the whistle without losing its lineup or target."""
+        i = max(i for i, c in enumerate(self.clocks) if c["tick"] <= tick)
+        state = self.clocks[i].copy()
+        elapsed = 0 if state["paused"] else (tick - state["tick"]) / HZ
+        self.set_clock(game=max(0.0, state["game"] - elapsed), shot=max(0.0, state["shot"] - elapsed))
+        if tick > state["tick"]:
+            i += 1
+            state["tick"] = tick
+            self.clocks.insert(i, state)
+        self.freeze_clock(i)
+
+    def relabel_action(self, action):
+        """Correct what the current action turned out to be."""
+        self.clocks[-1]["action"] = action
+
+    def cut(self):
+        """Mark an edit in the footage at the current tick."""
+        self.meta.setdefault("cuts", []).append(self.t)
+
+    def add_points(self, team, points):
+        self.score[team] += points
+        return self.score.copy()
+
+    def void_scores(self):
+        """Count the baskets so far as practice."""
+        for e in self.events:
+            if e["type"] == "score":
+                e.update(type="practice_basket")
+                for key in ("score", "outcome", "points"):
+                    e.pop(key, None)
+        self.score = [0, 0]
+
+    def follow(self, trace, start, stop):
+        """Commit a simulated flight and its contacts, attributed to the handler."""
         self.ball[start:stop+1] = trace.positions[:stop+1-start]
         for raw in trace.events:
             e = dict(raw, tick=int(raw["tick"]+start), actor=self.handler)
@@ -330,7 +389,7 @@ class Game:
                 target = self._protect_return(send, end, target, hip)
             v = physics.bounce_aim(self.ball[send], target, end-send, court=self.court)
             trace = physics.flight(self.ball[send], v, end-send, court=self.court)
-            self._trace(trace, send, end)
+            self.follow(trace, send, end)
             self.owner[start:end+1] = actor
             self.hands[end, actor, self.primary] = True
             self.targets[end, actor, self.primary] = target+[0., 0., self.court.ball_radius]
@@ -340,6 +399,26 @@ class Game:
                 self.dribbles.append((start, send, end, release, bounce))
             self.event("receive", tick=end)
         self.drives += 1
+
+    def bounce(self, start, send, stop, trace, velocity, hand, receiver, offset):
+        """Commit one planned dribble, from the push at send to the return at stop."""
+        actor = self.handler
+        self.place(send, trace.positions)
+        self.possess(start, stop+1, actor)
+        self.withdraw(start, stop+1, actor)
+        self.touch(slice(start, send+1), actor, hand)
+        self.touch(stop, actor, receiver)
+        self.press(slice(start+1, send+1), actor, hand, offset)
+        self.press(stop, actor, receiver, offset)
+        release = self.event("dribble", actor, send, velocity=velocity.tolist())
+        for event in trace.events:
+            payload = event.copy()
+            if "contact_tick" in payload:
+                payload["contact_tick"] += send
+            self.event(payload.pop("type"), actor, send+payload.pop("tick"), **payload)
+        if len(trace.events) == 1 and trace.events[0]["type"] == "bounce":
+            self.dribbles.append((start, send, stop, release, self.events[-1]))
+        self.event("receive", actor, stop)
 
     def tuck(self, start, send, ahead, across):
         actor = self.handler
@@ -478,7 +557,7 @@ class Game:
         if steal:
             end = steal[1]
         self.advance(end, origin, "pass", paused=inbound, target=target)
-        self._trace(trace, send, end)
+        self.follow(trace, send, end)
         self.owner[send:end] = -1
         self.event("pass", tick=send, target=int(target), velocity=v.tolist(), bounce=bounce,
                    kind="onehand" if onehand else "bounce" if bounce else "skip" if skip else "lob" if release[2] > .9 else "chest",
@@ -660,7 +739,7 @@ class Game:
             if required is not None or fallback is None:
                 raise Infeasible("No admissible launch within 20 shot attempts")
             feasible = fallback
-        shooting.push(self.ball, release, feasible, self.targets[:, actor])
+        self.push(actor, release, feasible)
         self.finish_shot(release, feasible, kind, required, restart=restart, period_end=period_end)
 
     def finish_shot(self, release, velocity, kind, make=None, restart=True, *, period_end=False):
@@ -681,9 +760,8 @@ class Game:
         contact = next((e["tick"] for e in trace.events if e["type"] in ("rim_hit", "board_hit", "bounce")), 0)
         result = score["tick"] if score else contact
         if score:
-            self.score[shooter%2] += points
             self.event("score", tick=release+result, kind=kind, points=points,
-                       team=shooter%2, score=self.score.copy(), outcome="make_"+outcome)
+                       team=shooter%2, score=self.add_points(shooter%2, points), outcome="make_"+outcome)
         else:
             self.event("miss", tick=release+result, kind=kind, outcome="miss_"+outcome)
         # Predict an attainable intercept after a bounce if necessary. Only
@@ -761,7 +839,7 @@ class Game:
             # No supported hand contact. Never teleport the loose ball to a
             # player or report a rebound that was not actually secured.
             raise Infeasible("Loose ball could not be recovered within the pursuit window")
-        self._trace(trace, release, self.t)
+        self.follow(trace, release, self.t)
         if expired:
             self._control(catch)  # Dead-ball handling does not start a new possession.
         self.give(catch)
@@ -777,8 +855,7 @@ class Game:
             rim_contact = any(e["type"] == "rim_hit" and e["tick"] <= self.t-release
                               for e in trace.events)
             if catch%2 == shooter%2 and rim_contact:
-                self.shot_clock = self.court.offensive_rebound_clock(self.xy[catch, 0] * hoop[0] >= 0.)
-                self.passes = self.drives = 0
+                self.second_chance(self.court.offensive_rebound_clock(self.xy[catch, 0] * hoop[0] >= 0.))
 
     def play(self, opening=None):
         last_called = -1

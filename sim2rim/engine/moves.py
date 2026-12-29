@@ -10,12 +10,9 @@ EVENTS = ("hesitation", "crossover", "backdoor_cut", "pass:skip", "double_team",
 
 
 def _exchange(g, one, two):
-    marks = g.floor.marks
-    g.floor.next_switch_tick = g.t+round(.75*HZ)
-    a, b = one//2, two//2
-    marks[[a, b]] = marks[[b, a]]
-    g.event("switch", actor=one, other=two, target=int(2*marks[a]),
-            other_target=int(2*marks[b]))
+    g.floor.hold_marks(g.t+round(.75*HZ))
+    target, other_target = g.floor.trade_marks(one, two)
+    g.event("switch", actor=one, other=two, target=target, other_target=other_target)
 
 
 def _pindown(g, exchange):
@@ -25,7 +22,7 @@ def _pindown(g, exchange):
     route(g, 8, 112, [7.4, 3.65], [10.1, 4.8])
     route(g, 2, 160, [5.65, 4.7], [4.5, .2])
     if exchange:
-        g.floor.next_switch_tick = 77
+        g.floor.hold_marks(77)
         route(g, 3, 77, [8.32, 3.86], [7.4, 4.7])
         route(g, 9, 77, [7., 2.64], [7.4, 4.7])
     g.hold(77)
@@ -112,7 +109,7 @@ def _screen_coverage(g):
 def _roll(g):
     formation(g, p0=(5., 0.), p1=(6.1, .48), p8=(6.8, 1.55), p6=(7.7, -2.1),
               p2=(7., 5.), p3=(7.7, 4.1), p9=(7.94, 1.12))
-    g.floor.next_switch_tick = 92
+    g.floor.hold_marks(92)
     route(g, 8, 92, [6.05, 1.42], [5., 0.])
     coverage = _screen_coverage(g)
     if coverage == "drop":
@@ -183,22 +180,20 @@ def _handoff(game):
     # the receiver in the native clock throughout that reach.
     game.advance(94, game.xy[0], "pass", target=2)
     game.carry(78)
-    game.ball[78:95] += np.linspace(0.0, 1.0, 17)[:, None] * np.array(
-        [0.0, 0.09, 0.0]
-    )
+    game.nudge(78, np.linspace(0.0, 1.0, 17)[:, None] * np.array([0.0, 0.09, 0.0]))
     game.event("pass", kind="handoff", target=2)
-    game.owner[94] = -1
+    game.possess(94, 95)
     game.advance(95, game.xy[0], "pass", target=2)
-    game.ball[95] = game.ball[94]
+    game.place(95, game.ball[94])
     game.give(2)
     game.event("catch")
     game.event("handoff", kind="dho")
     # The players face each other, so their right hands reach opposite
     # hemispheres. Withdraw the passer's guide hand before the receiver
     # arrives. Let the receiver secure the near side after the exchange.
-    game.hands[68:95, 0, 0] = False
+    game.withdraw(68, 95, 0, 0)
     game.hold(21)
-    game.hands[95:116, 2, 0] = False
+    game.withdraw(95, 116, 2, 0)
 
 
 def set_play(game, start):
@@ -216,11 +211,11 @@ def set_play(game, start):
         game.drive(np.array([8.4, 0.75]), cycles=3)
         game.pass_to(4, onehand=True)
     elif start == "zone_offense":
-        game.floor.defense = "zone_23"
+        game.floor.set_defense("zone_23")
         game.pass_to(2)
         game.pass_to(6)
     elif start == "fullcourt_press":
-        game.floor.defense = "press"
+        game.floor.set_defense("press")
         game.set_start(
             game.floor.xy[0] - np.array([[15.0, 0.0]] * 10 + [[0.0, 0.0]] * 3), 0
         )
