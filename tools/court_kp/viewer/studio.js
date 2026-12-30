@@ -219,7 +219,7 @@ function redrawPreview(selected) {
   ctx.drawImage(displayFrame, 0, 0, width, height);
   const sx = width / displayFrame.width;
   const sy = height / displayFrame.height;
-  if ($('court-overlay').checked && courtCalibrationState(result) === 'Locked') {
+  if ($('court-overlay').checked && result.ok && result.H) {
     drawProjectedCourtLines(ctx, result, $('league').value, sx, sy, displayFrame.width, displayFrame.height);
   }
   if (showPlayerBoxes) {
@@ -359,7 +359,7 @@ async function captureTab() {
   button.disabled = true;
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { displaySurface: 'browser', frameRate: { ideal: 30 } },
+      video: { displaySurface: 'browser', frameRate: { ideal: 60 } },
       audio: false,
       monitorTypeSurfaces: 'exclude',
       selfBrowserSurface: 'exclude',
@@ -470,7 +470,7 @@ async function processFrames() {
         context.clearRect(0, 0, width, height);
         context.drawImage(media(), 0, 0);
       }
-      const fullFrame = review || still || video.paused || $('court-overlay').checked;
+      const fullFrame = review || still || video.paused;
       const cadence = fullFrame ? 1 : (backend.extBallGpuIO?.hasRoi ? 4 : 3);
       const frame = await backend.processFrame(useFrozenFrame ? displayFrame : workFrame, $('league').value, true, cadence, true, time);
       if (token !== revision || draftCrop || !frame) continue;
@@ -949,3 +949,7 @@ const layout = new ResizeObserver(() => {
 });
 for (const element of [court, $('media-stage'), $('coverage')]) layout.observe(element);
 updateSourceUI();
+
+if (new URLSearchParams(window.location.search).get('autoprofile') === '1') {
+  import('./autoprofile.js').then(({ runAutoProfile }) => runAutoProfile()).catch(console.error);
+}

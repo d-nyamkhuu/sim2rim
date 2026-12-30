@@ -6,7 +6,8 @@
       "h": 384,
       "label": "Sim2Rim-Omni v8 640×384 FP16",
       "is_omni": true,
-      "ball_step_url": "./models/omni_v8_640_ball_step_fp16.onnx"
+      "ball_step_url": "./models/omni_v8_640_ball_step_fp16.onnx",
+      "court_det_url": "./models/omni_v8_640_court_det_fp16.onnx"
     },
     {
       "url": "./models/omni_v2_640_full_fp32.onnx",
@@ -18,5 +19,15 @@
     }
   ],
   "yolo_models": [],
-  "ball_models": []
+  "ball_models": [
+    {
+      "url": "./models/monotrack_nba_fp16.onnx",
+      "w": 512,
+      "h": 288,
+      "label": "MonoTrack-NBA 512×288 FP16 (Fast ROI)",
+      "roi_url": "./models/monotrack_nba_roi224_fp16.onnx",
+      "roi_w": 224,
+      "roi_h": 144
+    }
+  ]
 }

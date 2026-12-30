@@ -93,6 +93,7 @@ export function createDiagnostics(panel) {
     row('Analysis rate', fps(analysisRate));
     row('Source cadence', fps(1 / sourceFrameSeconds));
     row('Frame time avg / p95', sorted.length ? `${ms(average)} / ${ms(p95)}` : dash);
+    row('Throughput capacity', Number.isFinite(average) && average > 0 ? fps(1000 / average) : dash);
     row('Preprocessing', ms(stageTimes.courtPreMs));
     row('Court network', ms(stageTimes.courtOnnxMs));
     row('Camera calibration', ms(stageTimes.calibMs));

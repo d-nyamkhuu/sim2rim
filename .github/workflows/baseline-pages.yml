@@ -32,7 +32,7 @@ jobs:
           gh release download baseline-models-v1 --dir _site/models \
             --pattern '*.onnx' --pattern 'DINOv3-LICENSE.md'
           test -s _site/models/DINOv3-LICENSE.md
-          jq -er '.court_models[] | .url, .ball_step_url' _site/api/models > /tmp/baseline-assets
+          jq -er '(.court_models[] | .url, .ball_step_url, (.court_det_url // empty)), (.ball_models[]? | .url, (.roi_url // empty))' _site/api/models > /tmp/baseline-assets
           while IFS= read -r asset; do
             test -s "_site/$asset"
           done < /tmp/baseline-assets

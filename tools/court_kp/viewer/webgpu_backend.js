@@ -1226,6 +1226,7 @@ export class WebGPUBackend {
     this.extBallRoiW = 224;
     this.extBallRoiH = 144;
     this.extBallRoiMissStreak = 0;
+    this.extBallFullMissStreak = 0;
     this.extBallGpuIO = null;
     this.extBallCaptured = false;
     this.extBallForceCpuPre = false;
@@ -1248,6 +1249,7 @@ export class WebGPUBackend {
     this.lastVideoTimeSec = -1;
     this.lastExtBallOut = null;
     this.extBallRoiMissStreak = 0;
+    this.extBallFullMissStreak = 0;
     this.lastExtBallDiag = null;
     this.omniFeat1Cpu = null;
     this.omniFeat2Cpu = null;
@@ -3107,6 +3109,7 @@ export class WebGPUBackend {
           this.extBallRoiW = meta.ext_ball_roi_w || 224;
           this.extBallRoiH = meta.ext_ball_roi_h || 144;
           this.extBallRoiMissStreak = 0;
+          this.extBallFullMissStreak = 0;
           if (ebInit.provider === 'webgpu' && meta.ext_ball_roi_url) {
             try {
               const roiInit = await createFastSession(meta.ext_ball_roi_url, 'ExtBall-ROI', false, true);
@@ -3404,6 +3407,7 @@ export class WebGPUBackend {
     this.lastVideoTimeSec = -1;
     this.lastExtBallOut = null;
     this.extBallRoiMissStreak = 0;
+    this.extBallFullMissStreak = 0;
     this.lastExtBallDiag = null;
     if (this.omniFeat1Cpu) this.omniFeat1Cpu.fill(0);
     if (this.omniFeat2Cpu) this.omniFeat2Cpu.fill(0);
@@ -3444,6 +3448,7 @@ export class WebGPUBackend {
     this.lastVideoTimeSec = -1;
     this.lastExtBallOut = null;
     this.extBallRoiMissStreak = 0;
+    this.extBallFullMissStreak = 0;
     this.lastExtBallDiag = null;
     if (this.omniFeat1Cpu) this.omniFeat1Cpu.fill(0);
     if (this.omniFeat2Cpu) this.omniFeat2Cpu.fill(0);
@@ -5514,8 +5519,16 @@ export class WebGPUBackend {
       if (hasExtBall) {
         const curVidT = capturedVidT;
         const sameVidFrame = Boolean(this.lastExtBallOut && isSameDecodedFrame(this.lastExtBallVidTime, this.lastExtBallVidFrameId));
+        // When ball has been absent across >=3 consecutive full-frame scans, run full 512x288 acquire on alternating
+        // BallStep frames (still ~15-20 Hz full-court re-acquisition, while keeping GPU throughput >40 FPS on occluded scenes!)
+        const throttleAcquire = Boolean(!sameVidFrame && this.extBallGpuIO?.hasRoi && (this.extBallFullMissStreak || 0) >= 3 && (idx % 2 === 1));
         if (sameVidFrame) {
           extOut = this.lastExtBallOut;
+        } else if (throttleAcquire && usedExtGpuPre && this.extBallGpuIO) {
+          this.extBallGpuIO.pushFrameOnly();
+          this.lastExtBallVidTime = curVidT;
+          this.lastExtBallVidFrameId = capturedVidFrameId;
+          extOut = { bxy: new Float32Array(2), bvp: new Float32Array([1, 0, 0, 0]), topK: new Float32Array(0), topScore: 0, p1: 0, p2: 0, usedSlice: 2, usedRoi: false };
         } else {
           // Use fast 224x144 native-scale ROI (~10.5ms, 0.00px medErr!) whenever ball is recently locked (<2 consecutive misses)
           let roiHint = null;
@@ -5533,8 +5546,12 @@ export class WebGPUBackend {
           // Tolerate 1 brief occlusion miss inside the huge 560x360px 720p ROI window; fall back to full 512x288 on 2 consecutive misses!
           if ((extOut.topScore || 0) >= 0.28) {
             this.extBallRoiMissStreak = 0;
+            this.extBallFullMissStreak = 0;
+          } else if (extOut.usedRoi) {
+            this.extBallRoiMissStreak = (this.extBallRoiMissStreak || 0) + 1;
           } else {
-            this.extBallRoiMissStreak = extOut.usedRoi ? ((this.extBallRoiMissStreak || 0) + 1) : 2;
+            this.extBallRoiMissStreak = 2;
+            this.extBallFullMissStreak = (this.extBallFullMissStreak || 0) + 1;
           }
           this.lastExtBallVidTime = curVidT;
           this.lastExtBallVidFrameId = capturedVidFrameId;
