@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, wait
 import glob
 import json
+import logging
 import math
 import os
 import tempfile
@@ -54,13 +55,68 @@ def look_params(seed: int, camera: str = "") -> dict:
     )
     if p["softness"] < 0.99:
         p["softness"] = float(r.uniform(0.88, 0.99) if broadcast else r.uniform(0.80, 0.99))
+    p["bug_logo"] = bool(r.random() < 0.78)
+    p["bug_orange_ball_team"] = int(r.choice([0, 1])) if r.random() < 0.12 else -1
     return p
+
+
+_BADGE_CACHE: dict[tuple, Image.Image] = {}
+
+
+def _scorebug_badge(team_info: dict, col: tuple[int, int, int], size: int,
+                    orange_ball: bool) -> Image.Image:
+    """Return a crisp `size x size` RGBA circular team logo or orange basketball icon (no unlabelled text)."""
+    logo_path = team_info.get("logo") if isinstance(team_info, dict) else None
+    file_sig = None
+    if not orange_ball and logo_path and isinstance(logo_path, str):
+        try:
+            st = os.stat(logo_path)
+            if os.path.isfile(logo_path):
+                file_sig = (logo_path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            file_sig = None
+    key = (file_sig, tuple(col), int(size), bool(orange_ball))
+    if (cached := _BADGE_CACHE.get(key)) is not None:
+        return cached
+    if len(_BADGE_CACHE) > 256:
+        _BADGE_CACHE.clear()
+    from ..assets import logos as lg
+    should_cache = True
+    if orange_ball:
+        # Realistic NBA broadcast orange basketball/sunburst badge (teaches ball detectors to ignore scorebug icons).
+        motif = "sunburst_ball" if (sum(col) % 2 == 0) else "ball_orange"
+        ball_col = (0.93, 0.42, 0.08) if (col[0] % 2 == 0) else (0.88, 0.36, 0.07)
+        flare_col = (0.98, 0.74, 0.14) if motif == "sunburst_ball" else (0.96, 0.96, 0.96)
+        badge = lg.draw_emblem("circle", motif, size, ball_col, flare_col, outline2=(0.12, 0.10, 0.10))
+    elif file_sig is not None:
+        try:
+            with Image.open(logo_path) as src:
+                im = src.convert("RGBA")
+                bbox = im.getbbox()
+                if bbox is not None:
+                    im = im.crop(bbox)
+                badge = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                scale = min(max(1, size - 2) / max(1, im.width), max(1, size - 2) / max(1, im.height))
+                nw, nh = max(1, int(round(im.width * scale))), max(1, int(round(im.height * scale)))
+                resized = im.resize((nw, nh), Image.LANCZOS)
+                badge.alpha_composite(resized, ((size - nw) // 2, (size - nh) // 2))
+        except Exception as exc:
+            logging.warning("Failed to load scorebug logo %s: %s", logo_path, exc)
+            file_sig = None
+            should_cache = False
+    if not orange_ball and file_sig is None:
+        fill = tuple(c / 255.0 for c in col)
+        motif = "star" if (sum(col) % 2 == 0) else "hex"
+        badge = lg.draw_emblem("circle", motif, size, fill, (0.96, 0.96, 0.96))
+    if should_cache:
+        _BADGE_CACHE[key] = badge
+    return badge
 
 
 def scorebug(size, p, cfg, *, return_fields: bool = False):
     """Fictional broadcast score bug (RGBA layer) + its rectangle `(x0, y0, x1, y1)` (+ OCR fields)."""
     w, h = size
-    teams = {t.get("team", i): t for i, t in enumerate(cfg.get("teams", []))}
+    teams = {int(t.get("team", i)): t for i, t in enumerate(cfg.get("teams", []))}
     names = [teams.get(t, {}).get("abbr", name) for t, name in enumerate(("HME", "AWY"))]
     period = p.get("period_text", f"Q{p['bug_period']}")
     bw, bh, m = int(w * 0.125), int(h * 0.14), int(w * 0.02)
@@ -112,22 +168,75 @@ def scorebug(size, p, cfg, *, return_fields: bool = False):
         return lay, rect, fields
 
     cols = team_display_colors(cfg)
+    show_logo = bool(p.get("bug_logo", False))
+    orange_team = int(p.get("bug_orange_ball_team", -1))
     if p.get("bug_style") == "strip":
         bw, bh = int(w * 0.30), int(h * 0.055)
-        x0, y0, seg, f1 = [int(w * 0.35), int(w * 0.62), m][p["bug_corner"] % 3], h - bh - int(h * 0.05), bw // 5, font(int(bh * 0.62))
+        x0, y0, seg, f1 = [int(w * 0.35), int(w * 0.62), m][p["bug_corner"] % 3], h - bh - int(h * 0.05), bw // 5, font(max(1, int(bh * 0.62)))
+        f_clk, clk_str = font(max(1, int(bh * 0.42))), f"{period} {p['bug_clock']}"
+        if show_logo and bh >= 12:
+            ico = min(max(6, int(bh * 0.76)), max(6, bh - 2))
+            ico_pad = max(1, int(bh * 0.12))
+            ico_slot = ico + 2 * ico_pad
+            max_strip_w = max(1, w - 2 * m)
+            f_scale = 1.0
+            for _ in range(6):
+                f1_s = font(max(1, int(bh * 0.62 * f_scale)))
+                f_clk_s = font(max(1, int(bh * 0.42 * f_scale)))
+                abbr_w = int(math.ceil(max(f1_s.getlength(names[0]), f1_s.getlength(names[1]))))
+                score_w = int(math.ceil(max(f1_s.getlength("99"), f1_s.getlength(str(p["bug_scores"][0])), f1_s.getlength(str(p["bug_scores"][1])))))
+                seg_l = max(seg, ico_slot + abbr_w + 8)
+                seg_s = max(seg, score_w + 14)
+                team_w = seg_l + seg_s
+                # Reserve a fixed clock width so right-clamped strips never jitter as digits change.
+                clk_w = max(seg, int(math.ceil(max(f_clk_s.getlength("OT 12:00"), f_clk_s.getlength(clk_str)) + 12)))
+                if 2 * team_w + clk_w <= max_strip_w or f_scale <= 0.56:
+                    break
+                f_scale *= 0.88
+            x0 = max(m, min(w - m - (2 * team_w + clk_w), x0))
+            for t in (0, 1):
+                xa = int(x0 + t * team_w)
+                panel([xa, y0, xa + team_w - 2, y0 + bh], fill=cols[t] + (240,))
+                badge = _scorebug_badge(teams.get(t, {}), cols[t], ico, t == orange_team)
+                lay.alpha_composite(badge, (int(xa + ico_pad), int(y0 + max(0, (bh - ico) // 2))))
+                text_field(prefixes[t] + "_abbr", (xa + ico_slot + 2, y0 + bh * 0.12), names[t], f1_s, (255, 255, 255, 255))
+                panel([xa + seg_l + 2, y0 + 2, xa + team_w - 4, y0 + bh - 2], fill=(245, 245, 245, 245))
+                text_field(prefixes[t] + "_score", (xa + seg_l + 6, y0 + bh * 0.12), str(p["bug_scores"][t]), f1_s, (15, 15, 15, 255))
+            clk_x = int(x0 + 2 * team_w)
+            clk_end = min(w - 2, clk_x + clk_w)
+            panel([clk_x, y0, clk_end, y0 + bh], fill=(20, 20, 24, 240))
+            text_field("period", (clk_x + 6, y0 + bh * 0.22), clk_str, f_clk_s, (255, 255, 255, 255), prefix=period + " ")
+            return result()
         for t in (0, 1):
             xa = x0 + t * 2 * seg
             panel([xa, y0, xa + 2 * seg - 2, y0 + bh], fill=cols[t] + (240,))
             text_field(prefixes[t] + "_abbr", (xa + 5, y0 + bh * 0.12), names[t], f1, (255, 255, 255, 255))
             panel([xa + seg + 2, y0 + 2, xa + 2 * seg - 4, y0 + bh - 2], fill=(245, 245, 245, 245))
             text_field(prefixes[t] + "_score", (xa + seg + 6, y0 + bh * 0.12), str(p["bug_scores"][t]), f1, (15, 15, 15, 255))
-        f_clk, clk_str = font(int(bh * 0.42)), f"{period} {p['bug_clock']}"
         clk_end = min(w - 2, max(x0 + bw, int(math.ceil(x0 + 4 * seg + 6 + f_clk.getlength(clk_str) + 6))))
         panel([x0 + 4 * seg, y0, clk_end, y0 + bh], fill=(20, 20, 24, 240))
         text_field("period", (x0 + 4 * seg + 6, y0 + bh * 0.22), clk_str, f_clk, (255, 255, 255, 255), prefix=period + " ")
         return result()
 
     rh = int(bh * 0.4)
+    if show_logo and rh >= 12:
+        row_h = max(1, rh - 2)
+        ico = min(max(6, int(row_h * 0.76)), max(6, row_h - 2))
+        ico_pad = max(1, int(row_h * 0.12))
+        ico_slot = ico + 2 * ico_pad
+        bw_eff = min(max(1, w - 2 * m), bw + ico_slot)
+        x0 = int(m if p["bug_corner"] in (0, 2) else max(m, w - m - bw_eff))
+        for t in (0, 1):
+            y = int(y0 + t * rh)
+            panel([x0, y, x0 + bw_eff, y + rh - 2], fill=cols[t] + (235,))
+            badge = _scorebug_badge(teams.get(t, {}), cols[t], ico, t == orange_team)
+            lay.alpha_composite(badge, (int(x0 + ico_pad), int(y + max(0, (row_h - ico) // 2))))
+            text_field(prefixes[t] + "_abbr", (x0 + ico_slot + 4, y + rh * 0.12), names[t], font(max(1, int(rh * 0.42))), (255, 255, 255, 255))
+            text_field(prefixes[t] + "_score", (x0 + ico_slot + bw * 0.62, y + rh * 0.05), str(p["bug_scores"][t]), font(max(1, int(rh * 0.7))), (255, 255, 255, 255))
+        panel([x0, y0 + 2 * rh, x0 + bw_eff, y0 + bh], fill=(235, 235, 235, 235))
+        text_field("period", (x0 + 6, y0 + 2 * rh + 1), f"{period}  {p['bug_clock']}",
+                   font(max(1, int((bh - 2 * rh) * 0.7))), (20, 20, 20, 255), prefix=period + "  ")
+        return result()
     for t in (0, 1):
         y = y0 + t * rh
         panel([x0, y, x0 + bw, y + rh - 2], fill=cols[t] + (235,))

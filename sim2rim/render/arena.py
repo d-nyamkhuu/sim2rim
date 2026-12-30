@@ -134,10 +134,20 @@ def _scorers_table(col, width, depth, height, y, mat, *, x=0):
     add_box("scorers_fascia", (width, 0.05, height - 0.055), (x, y - depth / 2 + 0.025, (height - 0.055) / 2), mat, col)
 
 
-def _chairs_people(col, pos, yaw, m_chair, protos, rng, fill, tag, crowd: CrowdController | None = None):
+def _chairs_people(col, pos, yaw, m_chair, protos, rng, fill, tag, crowd: CrowdController | None = None,
+                   *, stand_frac: float = 0.0, stand_mask: np.ndarray | None = None):
     _chairs(f"chairs_{tag}", pos, yaw, m_chair, m_chair, col)
     occ = rng.random(len(pos)) < fill
-    return spawn(col, protos, pos[occ], np.full(int(occ.sum()), yaw), rng, stand_frac=0.0, tag=f"sp_{tag}", lively=True, crowd=crowd)
+    if stand_frac <= 0.0 or stand_mask is None:
+        return spawn(col, protos, pos[occ], np.full(int(occ.sum()), yaw), rng, stand_frac=stand_frac, tag=f"sp_{tag}", lively=True, crowd=crowd)
+    ok_stand = occ & np.asarray(stand_mask, dtype=bool)
+    only_sit = occ & ~ok_stand
+    n = 0
+    if only_sit.any():
+        n += spawn(col, protos, pos[only_sit], np.full(int(only_sit.sum()), yaw), rng, stand_frac=0.0, tag=f"sp_{tag}", lively=True, crowd=crowd)
+    if ok_stand.any():
+        n += spawn(col, protos, pos[ok_stand], np.full(int(ok_stand.sum()), yaw), rng, stand_frac=stand_frac, tag=f"sp_{tag}s", lively=True, crowd=crowd)
+    return n
 
 
 def bench_staff(col, protos, rng, c, y_front, x_sides=(-1, 1), x0=5.0, x1=11.5, sgn=1, crowd=None, sight=None):
@@ -187,11 +197,20 @@ def courtside(col, env, c, protos, rng, cp, team_cols, crowd: CrowdController):
             n += bench_staff(col, protos, rng, c, y_t - sgn * 0.30, sgn=sgn, crowd=crowd, sight=sight)
         else:
             xs = np.arange(-L + 0.9, L - 0.8, 0.60)
-            for r, d in enumerate((2.90, 3.85)):
+            # Match real NBA broadcast courtside distance (2.10..2.85m from near sideline)
+            # and allow standing fans only where full camera sightlines clear 2.0m height.
+            cs_rng = np.random.default_rng(int(rng.integers(1 << 30)))
+            cs0_d = float(cs_rng.uniform(2.10, 2.85)) if cs_rng.random() < 0.60 else 2.90
+            cam_elevated = bool(len(cp) and np.all(cp[:, 2] >= 5.5))
+            cs_stand = 0.07 if cam_elevated else 0.0
+            stand_sight = Sightlines(nm, L, W, cp) if cs_stand > 0.0 else None
+            for r, d in enumerate((cs0_d, cs0_d + 0.95)):
                 if not r and np.any((cp[:, 2] < 4.0) & (-cp[:, 1] >= W + 4.2)):
                     continue  # Single courtside row below a low tripod in the stands.
                 keep = sight.clear(-xs, d - 0.66, 1.45)
-                n += _chairs_people(col, sight.P(-xs[keep], d, 0), yaw_face, m_chair, protos, rng, 0.92, f"cs{r}", crowd)
+                smask = stand_sight.clear(-xs[keep], d - 0.66, 2.0) if stand_sight is not None else None
+                n += _chairs_people(col, sight.P(-xs[keep], d, 0), yaw_face, m_chair, protos, rng, 0.92, f"cs{r}", crowd,
+                                    stand_frac=cs_stand, stand_mask=smask)
     for sgn in (1, -1):
         sight = Sightlines("right" if sgn > 0 else "left", L, W, cp)
         ys = np.concatenate([np.arange(-W + 0.8, -2.6, 0.6), np.arange(2.6, W - 0.7, 0.6)])

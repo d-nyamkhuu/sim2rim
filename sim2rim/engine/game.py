@@ -89,6 +89,9 @@ class Game(BallTrack):
         self.dribbles = []
         self.reads, self.aims = rng(seed, "reads"), rng(seed, "aims")
         self.moves = rng(seed, "ball_handling")
+        self.hold_rng = rng(seed, "triple_threat")
+        self._held_since_touch = False
+        self._touch_dribbled = False
         self.meta = dict(scenario=scenario, source="game", seed=seed, court=court,
                          rim=list(self.court.rim), defense=defense, hand=hand, pace=requested_pace,
                          effective_pace=pace, warmup_ticks=self.preroll, board_shape=board_shape,
@@ -170,6 +173,8 @@ class Game(BallTrack):
         self._control(handler)
         self.floor.facing[0] = unit(self.xy[handler]-self.xy)
         self.floor.facing[0, handler] = unit(self.rim()[:2]-self.xy[handler])
+        self._held_since_touch = False
+        self._touch_dribbled = False
         self.ball[0] = self.grip(handler, 0)
         self.owner[0] = handler
         self.hands[0] = False
@@ -250,15 +255,17 @@ class Game(BallTrack):
                 self.ball[ticks] = trial
                 break
 
-    def hold(self, ticks, goal=None, paused=False):
+    def hold(self, ticks, goal=None, paused=False, *, ahead=.39, across=0., height=.68):
         start = self.t
         dest = self.xy[self.handler] if goal is None else goal
         self.advance(start+ticks, dest, "hold", paused)
-        self.carry(start)
+        self.carry(start, ahead=ahead, across=across, height=height)
 
     def give(self, actor):
         previous = self.handler
         self._control(actor)
+        self._held_since_touch = False
+        self._touch_dribbled = False
         self.owner[self.t] = actor
         self.hands[self.t] = False
         self.hands[self.t, actor] = True
@@ -399,6 +406,7 @@ class Game(BallTrack):
                 self.dribbles.append((start, send, end, release, bounce))
             self.event("receive", tick=end)
         self.drives += 1
+        self._touch_dribbled = True
 
     def bounce(self, start, send, stop, trace, velocity, hand, receiver, offset):
         """Commit one planned dribble, from the push at send to the return at stop."""
@@ -874,9 +882,30 @@ class Game(BallTrack):
                                self.floor.fatigue, self.reads,
                                passes=self.passes, previous=self.previous, drives=self.drives,
                                pace=self.pace)
-            self.decisions.append(dict(tick=self.t, actor=i, choices=[v.record() for v in options]))
             read = options[0]
+            record = dict(tick=self.t, actor=i, choices=[v.record() for v in options],
+                          executed=read.action)
+            self.decisions.append(record)
+            if (read.action in ("drive", "pass") and self.passes >= 1
+                    and not self._touch_dribbled and not self._held_since_touch
+                    and self.floor.locked[i] <= self.t
+                    and distance(hoop, here) > max(5.5, self.court.arc - 1.2)
+                    and self.hold_rng.random() < 0.38):
+                # Stationary perimeter triple-threat hold (1.0-2.3s) after catching a pass,
+                # with ball tucked near waist/hip while teammates run off-ball spacing/screens.
+                hold_s = float(self.hold_rng.uniform(1.0, 2.3))
+                hold_ticks = int(round(hold_s * HZ))
+                if (self.end - self.t > hold_ticks + int(0.5 * HZ)
+                        and min(self.shot_clock, self.game_clock) > hold_s + 4.0):
+                    across = float(self.hold_rng.uniform(0.05, 0.14) * self.hold_rng.choice([-1.0, 1.0]))
+                    ahead = float(self.hold_rng.uniform(0.33, 0.39))
+                    height = float(self.hold_rng.uniform(0.56, 0.67))
+                    self._held_since_touch = True
+                    record.update(executed="hold", hold_ticks=hold_ticks)
+                    self.hold(hold_ticks, ahead=ahead, across=across, height=height)
+                    continue
             if read.action == "drive":
+                self._touch_dribbled = True
                 offset = np.asarray(read.goal)-here
                 lateral = self.side*(offset @ right(unit(hoop-here)))
                 attack = self.drives == 0 and min(self.shot_clock, self.game_clock) > 3.

@@ -24,8 +24,8 @@ All recipes share: `--duration 30 --fps 30 --width 1280 --height 720 --pace 1.0 
 | **A. `sv_eevee_draft`** *(main backbone)* | 50% | 600 | 1 | **600 (5.0 h)** | EEVEE `draft` (12 spp) | `--no-id-pass` | `4` | `480 / 60 / 60` | `10000` / `110000` / `210000` |
 | **B. `mv_eevee_draft`** *(4-cam sync)* | 30% | 90 | 4 | **360 (3.0 h)** | EEVEE `draft` (12 spp) | `--no-id-pass` | `4` | `72 / 9 / 9` | `20000` / `120000` / `220000` |
 | **C. `sv_eevee_glossy`** *(reflections + seg)* | 10% | 120 | 1 | **120 (1.0 h)** | EEVEE `default` (20 spp + RT) | **ON** (`seg` masks) | `4` | `96 / 12 / 12` | `30000` / `130000` / `230000` |
-| **D. `sv_cycles_photo`** *(photorealistic)* | 10% | 120 | 1 | **120 (1.0 h)** | Cycles `draft` (12 spp OptiX) | `--no-id-pass` | `5` | `84 / 18 / 18` | `40000` / `140000` / `240000` |
-| **Total** | **100%** | **930** *(7.75h unique)* | — | **1,200 (10.0 h)** | 90% EEVEE / 10% Cycles | 10% exact masks | `4–5` | **948 / 126 / 126 views** (79 / 10.5 / 10.5%) | Disjoint |
+| **D. `sv_cycles_photo`** *(photorealistic + seg)* | 10% | 120 | 1 | **120 (1.0 h)** | Cycles `draft` (12 spp OptiX) | **ON** (`seg` masks) | `5` | `84 / 18 / 18` | `40000` / `140000` / `240000` |
+| **Total** | **100%** | **930** *(7.75h unique)* | — | **1,200 (10.0 h)** | 90% EEVEE / 10% Cycles | 20% exact masks | `4–5` | **948 / 126 / 126 views** (79 / 10.5 / 10.5%) | Disjoint |
 
 ### Stratification Settings
 
@@ -41,10 +41,10 @@ All recipes share: `--duration 30 --fps 30 --width 1280 --height 720 --pace 1.0 
   - **C:** `arena=0.75,gym=0.25` (indoor glossy hardwood where raytraced reflections matter most)
 - **Courts & Events:**
   - `--court-mix nba=0.70,ncaa=0.15,fiba=0.15`
-  - `--event-mix dunk=0.08,block=0.08,steal=0.08,three_pointer=0.12` (36% rare-event boosted, 64% natural game flow)
+  - `--event-mix dunk=0.08,block=0.08,steal=0.08,make_three=0.12` (36% rare-event boosted, 64% natural game flow)
 - **Tasks:**
-  - **A, B, D:** `--tasks detect,pose,track,court,events,action`
-  - **C:** `--tasks detect,pose,seg,track,court,events,action`
+  - **A, B:** `--tasks detect,pose,track,court,events,action`
+  - **C, D:** `--tasks detect,pose,seg,track,court,events,action`
 
 ---
 
@@ -66,8 +66,8 @@ gs://<BUCKET>/hoops_10h_720p/
 | Stage | Contents | Volume | Peak Retention |
 | :--- | :--- | ---: | :--- |
 | **`cpu_ready/`** | 930 compressed `scene.blend` (~85 MB ea @ 900f) + `gt.npz` + `render_labels.json` | **~85 GB** | Delete per clip once rendered |
-| **`rendered/`** | `frames/rgb_*.jpg` (~80–120 KB/f @ 720p) + Recipe C `frames_id/` (~2.5 GB) | **~100 GB total** *(~15–20 GB peak if rolled in batches)* | Delete after Step 3 `finish` |
-| **Final `hf/`** | 1,200 720p MP4s (~24 GB) + `annotations/*.tar.gz` (~28 GB) + Recipe C `masks/*.tar` (~2.5 GB) + Parquet | **~55 GB** | Uploaded to Hugging Face Hub |
+| **`rendered/`** | `frames/rgb_*.jpg` (~80–120 KB/f @ 720p) + Recipes C & D `frames_id/` (~5.0 GB) | **~103 GB total** *(~15–20 GB peak if rolled in batches)* | Delete after Step 3 `finish` |
+| **Final `hf/`** | 1,200 720p MP4s (~24 GB) + `annotations/*.tar.gz` (~28 GB) + Recipes C & D `masks/*.tar` (~5.0 GB) + Parquet | **~57.5 GB** | Uploaded to Hugging Face Hub |
 
 ---
 
@@ -105,7 +105,7 @@ sim2rim bulk --out "$WORK/sv_eevee_draft" \
   --renderer eevee --quality draft --no-id-pass \
   --camera-mix broadcast_main=0.45,broadcast_left=0.18,broadcast_right=0.18,broadcast_opposite=0.12,broadcast_high=0.07 \
   --env-mix arena=0.60,gym=0.25,outdoor=0.15 --court-mix nba=0.70,ncaa=0.15,fiba=0.15 \
-  --event-mix dunk=0.08,block=0.08,steal=0.08,three_pointer=0.12 \
+  --event-mix dunk=0.08,block=0.08,steal=0.08,make_three=0.12 \
   --tasks detect,pose,track,court,events,action --hf-export --drop-frames --shard-size 100 \
   --phase prepare --workers 24
 sim2rim bulk --out "$WORK/sv_eevee_draft" --spec "$WORK/sv_eevee_draft/bulk_spec.json" \
@@ -118,7 +118,7 @@ sim2rim bulk --out "$WORK/mv_eevee_draft" \
   --renderer eevee --quality draft --no-id-pass \
   --cameras broadcast_left,broadcast_main,broadcast_right,broadcast_opposite \
   --env-mix arena=0.60,gym=0.25,outdoor=0.15 --court-mix nba=0.70,ncaa=0.15,fiba=0.15 \
-  --event-mix dunk=0.08,block=0.08,steal=0.08,three_pointer=0.12 \
+  --event-mix dunk=0.08,block=0.08,steal=0.08,make_three=0.12 \
   --tasks detect,pose,track,court,events,action --hf-export --drop-frames --shard-size 100 \
   --phase prepare --workers 24
 sim2rim bulk --out "$WORK/mv_eevee_draft" --spec "$WORK/mv_eevee_draft/bulk_spec.json" \
@@ -131,21 +131,21 @@ sim2rim bulk --out "$WORK/sv_eevee_glossy" \
   --renderer eevee --quality default \
   --camera-mix broadcast_main=0.50,broadcast_left=0.20,broadcast_right=0.20,broadcast_opposite=0.10 \
   --env-mix arena=0.75,gym=0.25 --court-mix nba=0.70,ncaa=0.15,fiba=0.15 \
-  --event-mix dunk=0.08,block=0.08,steal=0.08,three_pointer=0.12 \
+  --event-mix dunk=0.08,block=0.08,steal=0.08,make_three=0.12 \
   --tasks detect,pose,seg,track,court,events,action --hf-export --drop-frames --shard-size 100 \
   --phase prepare --workers 24
 sim2rim bulk --out "$WORK/sv_eevee_glossy" --spec "$WORK/sv_eevee_glossy/bulk_spec.json" \
   --phase cpu-build --workers 16
 
-# 5. Recipe D: sv_cycles_photo (120 plays = 1.0h, OptiX path-traced)
+# 5. Recipe D: sv_cycles_photo (120 plays = 1.0h, OptiX path-traced + ID masks)
 sim2rim bulk --out "$WORK/sv_cycles_photo" \
   --splits train=40000:84,val=140000:18,test=240000:18 \
   --duration 30 --fps 30 --width 1280 --height 720 --pace 1.0 --scenario-share 0.0 \
-  --renderer cycles --quality draft --no-id-pass \
+  --renderer cycles --quality draft \
   --camera-mix broadcast_main=0.50,broadcast_left=0.15,broadcast_right=0.15,broadcast_opposite=0.10,baseline_low=0.05,courtside_handheld=0.05 \
   --env-mix arena=0.60,gym=0.25,outdoor=0.15 --court-mix nba=0.70,ncaa=0.15,fiba=0.15 \
-  --event-mix dunk=0.08,block=0.08,steal=0.08,three_pointer=0.12 \
-  --tasks detect,pose,track,court,events,action --hf-export --drop-frames --shard-size 100 \
+  --event-mix dunk=0.08,block=0.08,steal=0.08,make_three=0.12 \
+  --tasks detect,pose,seg,track,court,events,action --hf-export --drop-frames --shard-size 100 \
   --phase prepare --workers 24
 sim2rim bulk --out "$WORK/sv_cycles_photo" --spec "$WORK/sv_cycles_photo/bulk_spec.json" \
   --phase cpu-build --workers 16
@@ -248,7 +248,7 @@ Teardown checklist:
 | **Step 2: Colab L4 — Recipe A** (`sv_eevee_draft`, 540k f) | `--workers 4` (~244 ms/f avg = `4.1 fps`) | ~37–39 L4 hrs (~190 CU) | **~$19–$20** |
 | **Step 2: Colab L4 — Recipe B** (`mv_eevee_draft`, 324k f) | `--workers 4` (~240 ms/f avg = `4.2 fps`) | ~21–23 L4 hrs (~110 CU) | **~$11–$12** |
 | **Step 2: Colab L4 — Recipe C** (`sv_eevee_glossy` + ID, 108k f) | `--workers 4` (~320 ms/f avg = `3.1 fps`) | ~9–11 L4 hrs (~50 CU) | **~$5–$6** |
-| **Step 2: Colab L4 — Recipe D** (`sv_cycles_photo`, 108k f) | `--workers 5` (~330 ms/f avg = `3.0 fps`) | ~10–11 L4 hrs (~52 CU) | **~$5–$6** |
+| **Step 2: Colab L4 — Recipe D** (`sv_cycles_photo` + ID, 108k f) | `--workers 5` (~385 ms/f avg = `2.6 fps`) | ~11.5–12.5 L4 hrs (~60 CU) | **~$6–$7** |
 | **GCS Bucket Storage + Colab Transfer** | `us-central1` Standard (~150 GB peak, clip-tarred) | 1–2 weeks + ~85 GB transfer | **~$1–$4** |
 | **Hugging Face Hub Upload** | GCP Standard Tier egress (~55 GB @ $0.085/GB) | ~20–30 min | **~$4.70** *(or $0 from Colab)* |
 | **Grand Total (All-In)** | **~77–84 L4 hrs (~400 CU) + ~7.5h Spot CPU** | **~1.2 days wall-clock (4× L4)** | **~$50–$58** |

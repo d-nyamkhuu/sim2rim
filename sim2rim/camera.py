@@ -6,6 +6,7 @@ OpenCV extrinsics X_cam = R_cv @ X_world + t_cv; Blender rotation columns = [rig
 from __future__ import annotations
 
 import math
+import zlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -45,16 +46,64 @@ def intrinsics(f_mm, sensor_w_mm, width, height):
 
 
 def sample_distortion(cam, seed):
-    """A fixed lens per shot. The radial polynomial stays monotone over the sensor."""
-    rng = np.random.default_rng([seed, 1706])
-    wide_kinds = ("courtside_handheld", "bleacher_phone", "baseline_low", "tactical_wide")
-    coeffs, lens = [], None
-    for i, kind in enumerate(cam["kind"]):
-        if i == 0 or cam["shot_id"][i] != cam["shot_id"][i - 1]:
-            k1 = rng.uniform(-0.18, -0.05) if kind in wide_kinds else rng.uniform(-0.06, -0.01)
-            lens = [k1, rng.uniform(0.6, 1.0) * k1 ** 2, 0.0, 0.0, 0.0]
-        coeffs.append(lens)
-    return np.asarray(coeffs)
+    """Per-frame radial distortion ``[k1, k2, 0, 0, 0]`` with a fixed image-space lens strength per shot.
+
+    Each shot draws a seeded, FOV-independent radial coefficient ``kappa`` (first-order fractional shift
+    at the horizontal border ``x = +/- W/2``; with ``k2`` the net border shift is ``kappa + q*kappa^2``)
+    and ratio ``q = k2 / k1^2``, then scales ``k1[t] = kappa / r_edge[t]^2`` and ``k2[t] = q * k1[t]^2``
+    per frame so zooming shots keep realistic, bounded edge bow and modest barrel overscan across every
+    focal length. Because ``q >= 0.55 > 9/20`` for barrel (``k1 < 0``) and ``k2 >= 0`` for pincushion
+    (``k1 >= 0``), the radial polynomial is globally strictly monotone everywhere on the sensor.
+    """
+    wide_kinds = frozenset({"courtside_handheld", "bleacher_phone", "baseline_low", "tactical_wide", "skycam"})
+    kinds = cam["kind"]
+    shot_ids = cam["shot_id"]
+    Ks = cam.get("K")
+    n = len(kinds)
+    coeffs = np.zeros((n, 5), dtype=np.float64)
+    if n == 0:
+        return coeffs
+
+    # Seed per view kind so synchronized multi-view cameras draw independent lenses.
+    view_salt = zlib.crc32(str(kinds[0]).encode("utf-8")) & 0xFFFFFFFF
+    rng = np.random.default_rng([seed, 1706, view_salt])
+
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and shot_ids[j] == shot_ids[i]:
+            j += 1
+        kind = kinds[i]
+        # Classify wide vs telephoto from the shot's opening focal length (causal & clip-length independent).
+        if Ks is not None and len(Ks) > i:
+            k_start = np.asarray(Ks[i], dtype=np.float64)
+            r_edge_start = float(k_start[0, 2] / max(k_start[0, 0], 1.0))
+            is_wide = (kind in wide_kinds) or (r_edge_start > 0.45)
+        else:
+            is_wide = kind in wide_kinds
+
+        if is_wide:
+            # Wide / mobile / courtside / short-focal lenses: predominantly barrel, occasionally rectilinear
+            kappa = float(rng.uniform(-0.11, -0.015) if rng.random() < 0.90 else rng.uniform(-0.015, 0.015))
+        else:
+            # Telephoto broadcast box lenses: predominantly positive pincushion (+0.5%..+7.5% real NBA bow)
+            # with a 25% mix of mild barrel / near-rectilinear for wider arena/FIBA lenses.
+            kappa = float(rng.uniform(0.005, 0.075) if rng.random() < 0.75 else rng.uniform(-0.045, 0.005))
+
+        q = float(rng.uniform(0.55, 0.95)) if kappa < 0.0 else float(rng.uniform(0.0, 0.25))
+
+        for t in range(i, j):
+            if Ks is not None and len(Ks) > t:
+                Kt = np.asarray(Ks[t], dtype=np.float64)
+                r_edge = float(Kt[0, 2] / max(Kt[0, 0], 1.0))
+            else:
+                r_edge = 0.65 if is_wide else 0.25
+            inv_r2 = 1.0 / max(r_edge * r_edge, 1e-4)
+            k1 = kappa * inv_r2
+            k2 = q * k1 * k1
+            coeffs[t] = [k1, k2, 0.0, 0.0, 0.0]
+        i = j
+    return coeffs
 
 
 def distort_pixels(K, uv, coeffs):

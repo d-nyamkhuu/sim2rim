@@ -17,9 +17,10 @@ from .gfx import luminance, smooth_noise
 
 F32 = np.float32
 WOOD_SPECIES = {
-    "maple": ((0.85, 0.70, 0.50), 4.0), "blonde": ((0.89, 0.78, 0.60), 2.0), "honey": ((0.78, 0.52, 0.27), 2.0),
-    "amber": ((0.72, 0.43, 0.20), 1.5), "light_ash": ((0.86, 0.75, 0.58), 1.5), "red_oak": ((0.70, 0.43, 0.27), 0.6),
-    "walnut": ((0.45, 0.29, 0.18), 0.7), "grey_wash": ((0.61, 0.58, 0.53), 0.7), "espresso": ((0.27, 0.17, 0.11), 0.5),
+    "maple": ((0.85, 0.70, 0.50), 3.4), "blonde": ((0.89, 0.78, 0.60), 1.8), "honey": ((0.78, 0.52, 0.27), 1.8),
+    "amber": ((0.72, 0.43, 0.20), 1.4), "light_ash": ((0.86, 0.75, 0.58), 1.4), "red_oak": ((0.70, 0.43, 0.27), 0.6),
+    "walnut": ((0.45, 0.29, 0.18), 0.7), "grey_wash": ((0.61, 0.58, 0.53), 1.8), "silver_maple": ((0.70, 0.69, 0.67), 1.3),
+    "espresso": ((0.27, 0.17, 0.11), 0.5),
 }
 SYNTHETIC_COLORS = [
     (0.50, 0.52, 0.54), (0.62, 0.63, 0.63), (0.36, 0.38, 0.41), (0.16, 0.36, 0.60),
@@ -328,7 +329,8 @@ def pick_floor_style(env_type: str, style: dict, rng, force=None) -> dict:
     if surface == "wood":
         names = list(WOOD_SPECIES)
         wts = np.array([WOOD_SPECIES[n][1] * (2.5 if env_type == "arena" and n in ("maple", "blonde", "light_ash")
-                                              else (0.5 if env_type == "arena" else 1.0)) for n in names])
+                                              else (1.4 if env_type == "arena" and n in ("grey_wash", "silver_maple")
+                                                    else (0.5 if env_type == "arena" else 1.0))) for n in names])
         species = force.get("species") or str(rng.choice(names, p=wts / wts.sum()))
         base = np.clip(np.array(WOOD_SPECIES[species][0]) * rng.uniform(0.93, 1.06) * rng.uniform(0.97, 1.03, 3), 0, 1)
         pattern = force.get("pattern") or str(rng.choice(
@@ -361,6 +363,27 @@ def pick_floor_style(env_type: str, style: dict, rng, force=None) -> dict:
         rough = rng.uniform(0.10, 0.22) if env_type == "arena" else rng.uniform(0.15, 0.36)
         coat = rng.uniform(0.68, 0.96) if env_type == "arena" else rng.uniform(0.35, 0.80)
         o.update(finish_roughness=float(rough + 0.10 * wear * rng.random()), finish_coat=float(coat * (1 - 0.22 * wear)))
+        glare_rng = np.random.default_rng([int(rng.integers(1 << 30)), 771])
+        high_glare = bool(env_type == "arena" and glare_rng.random() < 0.35)
+        if high_glare:
+            # Physically grounded high-gloss NBA arena polyurethane finish (avoids mirror fireflies).
+            g_rough = glare_rng.uniform(0.07, 0.13)
+            g_coat = glare_rng.uniform(0.90, 1.0)
+            o.update(
+                finish_roughness=float(g_rough + 0.06 * wear * glare_rng.random()),
+                finish_coat=float(min(1.0, g_coat * (1 - 0.10 * wear))),
+                finish_coat_roughness=float(glare_rng.uniform(0.035, 0.070)),
+                finish_spec=float(glare_rng.uniform(0.50, 0.62)),
+                finish_coat_ior=float(glare_rng.uniform(1.49, 1.55)),
+                high_glare=True,
+            )
+        else:
+            o.update(
+                finish_coat_roughness=float(glare_rng.uniform(0.060, 0.105)),
+                finish_spec=float(glare_rng.uniform(0.45, 0.55)),
+                finish_coat_ior=1.50,
+                high_glare=False,
+            )
     elif surface == "synthetic":
         base = np.clip(np.array(SYNTHETIC_COLORS[int(rng.integers(len(SYNTHETIC_COLORS)))]) * rng.uniform(0.9, 1.1) + rng.normal(0, 0.015, 3), 0.03, 0.95)
         o.update(base=_f(base), seam_m=float(rng.uniform(1.4, 2.1)), finish_roughness=float(rng.uniform(0.28, 0.5)), finish_coat=float(rng.uniform(0.0, 0.25)))
@@ -530,7 +553,16 @@ def finish_floor(img: Image.Image, court, style: dict, rng, out_dir=None, margin
         lay = _leaf_layer(rng, w, h, ppm, int(rng.integers(4, 30 + int(110 * wear))))
         img.paste(lay, (0, 0), lay)
 
+    high_glare = bool(style.get("high_glare", False))
     info = dict(roughness=r0, coat=coat, surface=str(surface), wear=wear)
+    if "finish_coat_roughness" in style:
+        info["coat_roughness"] = float(style["finish_coat_roughness"])
+    if "finish_spec" in style:
+        info["spec"] = float(style["finish_spec"])
+    if "finish_coat_ior" in style:
+        info["coat_ior"] = float(style["finish_coat_ior"])
+    if high_glare:
+        info["high_glare"] = True
     if style.get("pattern"):
         info["pattern"] = str(style["pattern"])
     rw, rh = max(2, w // 2), max(2, h // 2)
@@ -538,8 +570,10 @@ def finish_floor(img: Image.Image, court, style: dict, rng, out_dir=None, margin
     if base_im is not None:
         a = np.asarray(painted.resize((rw, rh), Image.BILINEAR), np.int16)
         b = np.asarray(base_im.resize((rw, rh), Image.BILINEAR), np.int16)
-        r += (np.abs(a - b).max(-1) > 40).astype(F32) * F32(-0.12 if surface in ("asphalt", "concrete") else 0.05)
-    for mask_im, wgt in ((dull_s, 0.30), (scuff, 0.25), (edge, 0.25 * wear)):
+        paint_delta = -0.12 if surface in ("asphalt", "concrete") else (0.02 if high_glare else 0.05)
+        r += (np.abs(a - b).max(-1) > 40).astype(F32) * F32(paint_delta)
+    dull_wgt = 0.18 if high_glare else 0.30
+    for mask_im, wgt in ((dull_s, dull_wgt), (scuff, 0.25), (edge, 0.25 * wear)):
         if mask_im is not None:
             r += _mask_f(mask_im.resize((rw, rh), Image.BILINEAR)) * F32(wgt)
     if outdoor:

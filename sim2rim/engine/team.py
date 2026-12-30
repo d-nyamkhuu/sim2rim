@@ -116,6 +116,16 @@ class Floor:
         self.speeds = style.uniform(4.6, 5.55, 13)
         self.marks = np.arange(5)
         self.phase = style.random(5)
+        tight = rng(seed, "tight_defense")
+        self.tight_defense = bool(tight.random() < 0.40)
+        self.onball_gap = float(tight.uniform(.92, 1.04)) if self.tight_defense else 1.1
+        self.offball_gap = float(tight.uniform(1.06, 1.28)) if self.tight_defense else 1.55
+        screens = rng(seed, "offball_screens")
+        self.offball_screen = bool(screens.random() < 0.40)
+        self.screen_gap = float(screens.uniform(1.18, 1.48)) if self.offball_screen else 1.75
+        self.screen_lat = float(screens.uniform(.76, .92)) if self.offball_screen else .88
+        self.screen_reach = 6.2 if self.offball_screen else 4.5
+        self.hold_screen = None
         self.half = np.array([court.length, court.width])/2
         self.switches = []
         self.boxouts = []
@@ -191,12 +201,12 @@ class Floor:
             # foot. Retreat one short step as the driver accelerates.
             closing = self.velocity[handler] @ unit(hoop-ball)
             cushion += .38*np.clip(closing/2., 0., 1.)
-        gap = np.where(offense[self.marks] == handler, 1.1+cushion, 1.55)
+        gap = np.where(offense[self.marks] == handler, self.onball_gap+cushion, self.offball_gap)
         if self.defense == "press":
             gap[:] = .84
         goals = marked + unit(hoop-marked)*np.minimum(.58*depth, gap)[:, None]
         far = distance(marked, ball) > 3.
-        goals[far] += unit(ball-marked[far])*.68
+        goals[far] += unit(ball-marked[far])*(.52 if self.tight_defense else .68)
         if self.defense.startswith("zone"):
             zone = ([[-5, -2], [-5, 2], [-2, -4], [-2, 4], [-1.7, 0]]
                     if self.defense == "zone_23" else
@@ -337,8 +347,41 @@ class Floor:
         cutter = off[np.argmin(now[off, 1]*np.sign(ball[1]))]
         targets[cutter] = hoop + sign*np.array([-1.9, -1.8*np.sign(ball[1])])
         big = off[-1]
-        if big != cutter and distance(ball, now[big]) < 4.5:
-            targets[big] = ball + 1.75*unit(hoop-ball) + [0, sign*.88]
+        if big != cutter and distance(ball, now[big]) < self.screen_reach:
+            if self.offball_screen:
+                u = unit(hoop - ball)
+                perp = np.array([-u[1], u[0]])
+                if perp[1] * sign < 0:
+                    perp = -perp
+                targets[big] = ball + self.screen_gap * u + self.screen_lat * perp
+            else:
+                targets[big] = ball + 1.75 * unit(hoop - ball) + [0, sign * .88]
+
+    def _hold_screen(self, targets, m):
+        """Free a wing around the big while the handler waits."""
+        handler, attack, now, hoop, ball = m.handler, m.attack, m.now, m.hoop, m.ball
+        sign = np.sign(m.hoop[0])
+        # Off-ball pin-down / elbow screen action while the perimeter handler holds in triple-threat.
+        # Latch (wing, big, side) once per hold to avoid per-tick role dithering, and place
+        # the wing curling laterally around the screen so screener & defender don't share one point.
+        if self.hold_screen is None or self.hold_screen[0] != handler:
+            off = attack[attack != handler]
+            wing = int(off[np.argmin(distance(now[off], ball))])
+            big = int(off[-1])
+            if big != wing and distance(now[big], now[wing]) < 6.5:
+                side = float(np.sign(now[wing, 1]) or 1.0)
+                self.hold_screen = (handler, wing, big, side)
+            else:
+                self.hold_screen = (handler, -1, -1, 1.0)
+        _, wing, big, side = self.hold_screen
+        if wing >= 0 and big >= 0:
+            screen_pt = hoop + sign * np.array([-5.2, side * 2.8])
+            to_hoop = unit(hoop - screen_pt)
+            lat_out = np.array([-to_hoop[1], to_hoop[0]])
+            if lat_out[1] * side < 0:
+                lat_out = -lat_out
+            targets[big] = screen_pt
+            targets[wing] = screen_pt + 1.45 * lat_out - 0.35 * to_hoop
 
     def _crash(self, targets, m):
         """Send the closest player of each team to the rebound and box out around them."""
@@ -465,6 +508,8 @@ class Floor:
             targets[m.target] = m.now[m.target]+.22*self.velocity[m.target]
         if action == "drive" and distance(m.hoop, m.ball) < 10:
             self._drive_cuts(targets, m)
+        elif action == "hold" and self.offball_screen and self.defense in ("man", "switch") and distance(m.hoop, m.ball) < 10:
+            self._hold_screen(targets, m)
         self._cover(targets, handler, m.attack, m.defense, m.hoop, action == "drive")
         if action in ("drive", "shoot") and self.defense in ("man", "switch"):
             self._help(targets, handler, m.defense, m.hoop)
@@ -636,6 +681,8 @@ class Floor:
             self.closeout = None
         if action not in ("drive", "shoot"):
             self.helper = None
+        if action != "hold":
+            self.hold_screen = None
         pair = None
         if action == "rebound" and stop-self.t >= 90 and chase >= 0:
             pair = self._seal(handler, chase, focus)

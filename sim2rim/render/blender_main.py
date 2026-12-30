@@ -37,7 +37,7 @@ from sim2rim.render.passes import (
 
 
 def _overscan(ctx: RenderContext) -> tuple[int, int]:
-    """Pinhole border for --lens-distortion so the barrel warp in post never samples outside the render."""
+    """Pinhole border for --lens-distortion so radial warping in post never samples outside the render (0 for pincushion)."""
     if "dist_coeffs" not in ctx.gt or not np.any(ctx.gt["dist_coeffs"]):
         return 0, 0
     return overscan_margin(ctx.gt["cam_K"], ctx.gt["dist_coeffs"], int(ctx.cfg["width"]), int(ctx.cfg["height"]))
@@ -239,24 +239,33 @@ def build_floor(ctx: RenderContext, col):
     coat = float(fl.get("coat", 0.3))
     m = material("floor", rough=fl.get("roughness", 0.3), coat=coat, image=fl["texture"], spec=fl.get("spec", 0.55))
     sg = ShaderGraph(m)
+    has_coat_rough = "coat_roughness" in fl
+    coat_rough = float(fl.get("coat_roughness", 0.055))
     if "Coat Roughness" in sg.bsdf.inputs:
-        sg.bsdf.inputs["Coat Roughness"].default_value = float(fl.get("coat_roughness", 0.055))
+        sg.bsdf.inputs["Coat Roughness"].default_value = coat_rough
     if "Coat IOR" in sg.bsdf.inputs:
-        sg.bsdf.inputs["Coat IOR"].default_value = 1.52
+        sg.bsdf.inputs["Coat IOR"].default_value = float(fl.get("coat_ior", 1.52))
     if (rt := fl.get("roughness_texture")) and os.path.exists(rt):
         rtex = sg.image(rt, non_color=True)
         sg.link(rtex.outputs["Color"], sg.bsdf.inputs["Roughness"])
         if coat > 0.1 and "Coat Roughness" in sg.bsdf.inputs:
             cr = sg.node("ShaderNodeMapRange")
-            cr.inputs["From Min"].default_value, cr.inputs["From Max"].default_value = 0.08, 0.65
-            cr.inputs["To Min"].default_value, cr.inputs["To Max"].default_value = 0.035, 0.15
+            if has_coat_rough:
+                cr_min = coat_rough
+                cr_max = max(cr_min + 0.04, min(0.20, cr_min * 3.0))
+                cr.inputs["From Min"].default_value, cr.inputs["From Max"].default_value = 0.05, 0.65
+                cr.inputs["To Min"].default_value, cr.inputs["To Max"].default_value = cr_min, cr_max
+            else:
+                cr.inputs["From Min"].default_value, cr.inputs["From Max"].default_value = 0.08, 0.65
+                cr.inputs["To Min"].default_value, cr.inputs["To Max"].default_value = 0.035, 0.15
             sg.link(rtex.outputs["Color"], cr.inputs["Value"])
             sg.link(cr.outputs[0], sg.bsdf.inputs["Coat Roughness"])
     if coat > 0.1 and "Coat Normal" in sg.bsdf.inputs:
         wave = sg.node("ShaderNodeTexNoise")
         wave.inputs["Scale"].default_value, wave.inputs["Detail"].default_value = 2.8, 2.0
         sg.link(sg.node("ShaderNodeTexCoord").outputs["Object"], wave.inputs["Vector"])
-        sg.link(sg.bump(wave.outputs["Fac"], distance=0.00018, strength=0.07), sg.bsdf.inputs["Coat Normal"])
+        bump_str = 0.035 if fl.get("high_glare") else 0.07
+        sg.link(sg.bump(wave.outputs["Fac"], distance=0.00018, strength=bump_str), sg.bsdf.inputs["Coat Normal"])
     floor = quad("floor", [(-tw / 2, -th / 2, 0), (tw / 2, -th / 2, 0), (tw / 2, th / 2, 0), (-tw / 2, th / 2, 0)], m, col)
 
     m2 = material("ground", color=ctx.cfg["env"].get("ground_color", (0.05, 0.05, 0.05)), rough=0.6)

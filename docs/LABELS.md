@@ -38,7 +38,8 @@ clip_xxx/
   sideline (away from the main broadcast camera), +z up, metres.
 * **Camera** uses OpenCV axes and square pixels. With `X_cam = R @ X_world + t`, let
   `(x,y) = X_cam[:2] / X_cam[2]`. Both camera exports include `dist_coeffs = [k1,k2,0,0,0]`.
-  The default pinhole camera uses five zeros. Enable a seeded, per-shot radial lens with
+  The default pinhole camera uses five zeros. Enable a seeded radial lens (pincushion on telephoto
+  broadcast rigs, barrel on wide rigs, scaled per frame across zooms) with
   `ClipConfig(lens_distortion=True)` or `--lens-distortion`. For `r2 = x*x + y*y`, project
   `K @ [x*s,y*s,1]` with `s = 1 + k1*r2 + k2*r2*r2`. Pixel centres lie at half-integers.
   `H_floor_to_image` always maps the floor to **undistorted** pixels. Apply the radial model

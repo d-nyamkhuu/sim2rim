@@ -19,7 +19,7 @@ FAMILIES = ["roundel", "shield", "monogram", "ballmotion", "split", "icon",
             "ribbon", "polybadge", "burst", "script", "stack"]
 TEAM_ICONS = ["star", "ball", "bolt", "crown", "peaks", "trident", "wings", "flame", "compass",
               "claw", "anchor", "horn", "sun", "wave", "chevrons"]
-SPONSOR_ICONS = ["ring", "diamond", "bars", "peaks", "wave", "sun", "bolt", "compass", "star", "chevrons", "hex"]
+SPONSOR_ICONS = ["ring", "diamond", "bars", "peaks", "wave", "sun", "bolt", "compass", "star", "chevrons", "hex", "ball", "ball"]
 
 _reg_poly = lambda n, rot=-math.pi / 2: [(math.cos(rot + 2 * math.pi * i / n), math.sin(rot + 2 * math.pi * i / n)) for i in range(n)]
 _star_poly = lambda n, inner=0.44, rot=-math.pi / 2: [((1.0 if i % 2 == 0 else inner) * math.cos(rot + math.pi * i / n),
@@ -101,6 +101,22 @@ def draw_icon(kind: str, size: int, fg, accent) -> Image.Image:
 def draw_emblem(shape: str, motif: str, size: int, fill, outline, *, letter: str = "T", outline2=None) -> Image.Image:
     S = size * SS
     im, c, R = Image.new("RGBA", (S, S), (0, 0, 0, 0)), S / 2.0, S * 0.44
+    if motif == "sunburst_ball":
+        # Phoenix Suns-style 3D-textured chest graphic: golden/orange flare burst + full basketball with dark seams!
+        d = ImageDraw.Draw(im)
+        rays = _scale_pts(_star_poly(12, 0.58), c, c, R * 1.05)
+        d.polygon(rays, fill=srgb_u8(outline, 255))
+        rays_in = _scale_pts(_star_poly(12, 0.68, rot=-math.pi / 2 + math.pi / 12), c, c, R * 0.90)
+        d.polygon(rays_in, fill=srgb_u8(fill, 255))
+        seam_col = outline2 if outline2 is not None else DARK
+        _draw_basketball(d, c, c, R * 0.64, fill, seam_col, max(3, S // 42))
+        return im.resize((size, size), Image.LANCZOS)
+    if motif == "ball_orange":
+        d = ImageDraw.Draw(im)
+        seam_col = outline2 if outline2 is not None else DARK
+        d.ellipse([c - R * 0.84, c - R * 0.84, c + R * 0.84, c + R * 0.84], fill=srgb_u8(outline, 255))
+        _draw_basketball(d, c, c, R * 0.74, fill, seam_col, max(3, S // 38))
+        return im.resize((size, size), Image.LANCZOS)
     _draw_badge(im, shape, c, c, R, [(1.0, outline2), (0.92, outline), (0.82, fill)] if outline2 is not None else [(1.0, outline), (0.86, fill)])
     ink = pick_ink(fill, outline, LIGHT, DARK)
     if motif == "letter":
@@ -221,7 +237,12 @@ def sponsor_logo(rng, w: int = 512, h: int = 128) -> Image.Image:
     im, name = Image.new("RGBA", (w, h), srgb_u8(bg, 255)), brand_name(rng)
     if rng.random() < 0.35:
         name = f"{name} {SPONSOR_KINDS[int(rng.integers(len(SPONSOR_KINDS)))]}"
-    ic = draw_icon(str(rng.choice(SPONSOR_ICONS)), int(h * 0.70), ac, bg)
+    ic_kind = str(rng.choice(SPONSOR_ICONS))
+    orange_ball = (0.90, 0.38, 0.09)
+    use_orange_ball = (ic_kind == "ball" and rng.random() < 0.75
+                       and pick_ink(bg, orange_ball, min_contrast=2.2) == orange_ball)
+    ic_fg = orange_ball if use_orange_ball else ac
+    ic = draw_icon(ic_kind, int(h * 0.70), ic_fg, DARK if ic_kind == "ball" else bg)
     t, gap = fit_box(text_img(name, int(h * 0.56), fg, spacing=0.05), w * 0.68, h * 0.66), int(h * 0.18)
     x0 = (w - (ic.width + gap + t.width)) / 2.0
     composite_centered(im, ic, x0 + ic.width / 2, h / 2)
@@ -274,7 +295,8 @@ def banner_row(rng, identity: dict, n: int = 6, w: int = 1024, h: int = 256, log
 def dress_floor(rng, img: Image.Image, extent, court, style: dict, identity: dict, logo: Image.Image, outdoor: bool = False) -> dict:
     ppm, margin_m = img.size[0] / extent[0], (extent[0] - court.length) / 2.0
     canvas = CourtCanvas(court, px_per_m=ppm, margin_m=margin_m)
-    dia = float(rng.uniform(1.6, 2.2) * court.center_circle_radius)
+    # Match real NBA oversized center-court logos (up to ~3.0x center circle radius, often covering center-circle lines!)
+    dia = float(rng.uniform(2.3, 3.1) if (not outdoor and rng.random() < 0.30) else rng.uniform(1.6, 2.3)) * court.center_circle_radius
     canvas.paste_logo(img, logo, diameter_m=dia, alpha=float(rng.uniform(0.70, 0.90) if outdoor else rng.uniform(0.84, 0.95)), style=style)
     out = dict(center_logo=True, diameter_m=round(dia, 2))
     if not outdoor and rng.random() < 0.75:

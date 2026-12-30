@@ -16,6 +16,17 @@ BACK_PX, BACK_REL = (560, 600), (0.70, 0.75)
 SHORTS_PX, SHORTS_REL = (160, 160), (0.19, 0.19)
 PATCH_PX, PATCH_REL = (160, 160), (0.17, 0.17)
 CHESTS = ["word_arch", "word_arch", "word_straight", "word_straight", "logo", "number_only"]
+_BALL_ORANGES = (
+    (0.90, 0.38, 0.09),  # Phoenix Suns bright orange
+    (0.82, 0.31, 0.08),  # Classic NBA leather orange
+    (0.94, 0.46, 0.12),  # Vivid Knicks/Thunder orange
+    (0.72, 0.28, 0.09),  # Deep terracotta leather
+)
+_SUN_GOLDS = (
+    (0.98, 0.72, 0.14),
+    (0.95, 0.56, 0.12),
+    (0.96, 0.84, 0.28),
+)
 _SEG = {"0": "abcdef", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd",
         "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abcdfg"}
 LETTERING = {
@@ -87,14 +98,33 @@ def team_design(rng, kit: dict, identity: dict | None = None, jersey_style: str 
         word_let.update(italic=bool(rng.random() < 0.5), width=float(rng.choice([0.8, 1.0, 1.2])))
     if word_let["fill"] != "solid" and len(word) > 5:
         word_let["fill"] = "solid"
+    word_tracking = float(rng.choice([0.0, 0.0, 0.06, 0.14]))
+    emblem_spec = dict(
+        shape=str(rng.choice(["shield", "circle", "diamond", "hex", "pennant"])),
+        motif=str(rng.choice(["letter", "letter", "chevrons", "star", "stripes", "ball"])),
+        letter=norm["nickname"][:1],
+    )
+    name_on_back = bool(rng.random() < 0.7)
+    name_arch = bool(rng.random() < 0.6)
+    name_plain = bool(rng.random() < 0.5)
+    shorts_mark = str(rng.choice(["none", "number", "number", "initials", "emblem"]))
+    shorts_leg = str(rng.choice(["l", "r"]))
+    # Realistic ~8% per-team frequency for orange sunburst / basketball chest graphics
+    # drawn after existing RNG fields to preserve baseline seed draw order.
+    ball_rng = np.random.default_rng([int(rng.integers(1 << 30)), 509])
+    if avoid.get("chest") not in ("logo_sunburst", "logo_ball_orange") and ball_rng.random() < 0.08:
+        chest = "logo_sunburst" if ball_rng.random() < 0.55 else "logo_ball_orange"
+        emblem_spec.update(
+            shape="burst" if chest == "logo_sunburst" else "circle",
+            motif="sunburst_ball" if chest == "logo_sunburst" else "ball_orange",
+            ball_color=_t(_BALL_ORANGES[int(ball_rng.integers(len(_BALL_ORANGES)))]),
+            ray_color=_t(_SUN_GOLDS[int(ball_rng.integers(len(_SUN_GOLDS)))]),
+        )
     return dict(
         identity=norm, lettering_name=lname, lettering=let, word_lettering=word_let, chest=chest, word=word,
-        word_tracking=float(rng.choice([0.0, 0.0, 0.06, 0.14])),
-        emblem=dict(shape=str(rng.choice(["shield", "circle", "diamond", "hex", "pennant"])),
-                    motif=str(rng.choice(["letter", "letter", "chevrons", "star", "stripes", "ball"])), letter=norm["nickname"][:1]),
-        name_on_back=bool(rng.random() < 0.7), name_arch=bool(rng.random() < 0.6), name_plain=bool(rng.random() < 0.5),
-        shorts_mark=str(rng.choice(["none", "number", "number", "initials", "emblem"])),
-        shorts_leg=str(rng.choice(["l", "r"])), colors=cols,
+        word_tracking=word_tracking, emblem=emblem_spec,
+        name_on_back=name_on_back, name_arch=name_arch, name_plain=name_plain,
+        shorts_mark=shorts_mark, shorts_leg=shorts_leg, colors=cols,
     )
 
 
@@ -170,8 +200,19 @@ def styled(text: str, h: int, let: dict, cols: dict, max_w: float | None = None,
     return out.crop(bb) if (bb := out.getbbox()) else out
 
 
-_emblem_for = lambda d, sz: draw_emblem(d["emblem"]["shape"], d["emblem"]["motif"], sz, d["colors"]["fill"], d["colors"]["outline"],
-                                        letter=d["emblem"].get("letter", "T"), outline2=d["colors"].get("outline2"))
+def _emblem_for(d, sz):
+    emb = d["emblem"]
+    motif = emb["motif"]
+    if motif in ("sunburst_ball", "ball_orange"):
+        fill = emb.get("ball_color") or (0.88, 0.36, 0.09)
+        ray = emb.get("ray_color") or (0.97, 0.70, 0.14)
+        body = d["colors"]["body"]
+        # Ensure the outer burst/ring contrasts clearly against orange or gold jerseys.
+        if wcag_contrast(ray, body) < 2.2 or color_dist(ray, body) < 0.25:
+            ray = max((WHITE, BLACK), key=lambda c: wcag_contrast(c, body))
+        return draw_emblem(emb["shape"], motif, sz, fill, ray, letter=emb.get("letter", "T"), outline2=BLACK)
+    return draw_emblem(emb["shape"], motif, sz, d["colors"]["fill"], d["colors"]["outline"],
+                       letter=emb.get("letter", "T"), outline2=d["colors"].get("outline2"))
 
 
 def front_decal(number, design: dict, size=FRONT_PX) -> Image.Image:
@@ -179,6 +220,11 @@ def front_decal(number, design: dict, size=FRONT_PX) -> Image.Image:
     cols, let, can, chest, num = design["colors"], design["lettering"], Image.new("RGBA", size, (0, 0, 0, 0)), design.get("chest", "number_only"), str(number)
     if chest == "number_only":
         paste_fit(can, styled(num, int(H * 0.66), let, cols, max_w=W * 0.80), W * 0.84, H * 0.9, W / 2, H * 0.52)
+        return can
+    if chest in ("logo_sunburst", "logo_ball_orange"):
+        # Realistic NBA chest graphic (e.g. Phoenix Suns sunburst basketball) kept cleanly above the front number.
+        composite_centered(can, _emblem_for(design, int(H * 0.44)), W / 2, H * 0.31)
+        paste_fit(can, styled(num, int(H * 0.34), let, cols, max_w=W * 0.46), W * 0.50, H * 0.36, W / 2, H * 0.78)
         return can
     top_h = int(H * 0.34)
     if chest == "logo":
