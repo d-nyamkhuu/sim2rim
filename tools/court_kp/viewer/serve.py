@@ -15,8 +15,10 @@ def make_handler(models_dir: Path):
     models_dir = models_dir.resolve()
     static_files = {
         "index.html", "studio.css", "studio.js", "court_view.js", "court_overlay.js", "diagnostics.js",
-        "court_specs.js", "webgpu_backend.js", "ball3d_lifter.js",
+        "court_specs.js", "webgpu_backend.js", "ball3d_lifter.js", "pages-models.json", "autoprofile.js",
     }
+    clips_dir = (models_dir.parent / "showcase_clips").resolve()
+    profile_path = (models_dir.parent / "last_webgpu_profile.json").resolve()
 
     class StudioHandler(SimpleHTTPRequestHandler):
         def end_headers(self) -> None:
@@ -27,8 +29,29 @@ def make_handler(models_dir: Path):
                 self.send_header("Cache-Control", "no-store")
             super().end_headers()
 
+        def do_POST(self) -> None:
+            path = urlsplit(self.path).path
+            if path == "/api/profile":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = self.rfile.read(length) if length > 0 else b"{}"
+                profile_path.parent.mkdir(parents=True, exist_ok=True)
+                profile_path.write_bytes(body)
+                self._send_json({"ok": True, "bytes": len(body)})
+                return
+            self.send_error(404)
+
         def do_GET(self) -> None:
             path = urlsplit(self.path).path
+            if path == "/api/version":
+                parts = []
+                for p in sorted(VIEWER_DIR.iterdir()):
+                    if p.is_file() and p.name in static_files:
+                        parts.append(f"{p.name}:{p.stat().st_mtime_ns}")
+                if models_dir.is_dir():
+                    for p in sorted(models_dir.glob("*.onnx")):
+                        parts.append(f"{p.name}:{p.stat().st_mtime_ns}")
+                self._send_json({"version": "|".join(parts)})
+                return
             if path == "/api/models":
                 court_models = []
                 def _ver_url(fname: str) -> str:
@@ -135,6 +158,10 @@ def make_handler(models_dir: Path):
                 name = clean.removeprefix("/models/")
                 if name == Path(name).name and Path(name).suffix in {".onnx", ".bin", ".json"}:
                     return str(models_dir / name)
+            if clean.startswith("/clips/"):
+                name = clean.removeprefix("/clips/")
+                if name == Path(name).name and Path(name).suffix in {".mp4", ".webm", ".jpg", ".png"}:
+                    return str(clips_dir / name)
             name = clean.removeprefix("/") or "index.html"
             return str(VIEWER_DIR / (name if name in static_files else ".unavailable"))
 
