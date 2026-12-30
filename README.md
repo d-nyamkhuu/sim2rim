@@ -6,16 +6,14 @@ A single recording drives every view. You can inspect a possession before render
 
 ## Analyze footage in Baseline
 
-Open [Baseline on GitHub Pages](https://d-nyamkhuu.github.io/sim2rim/) in a WebGPU-capable
+Open [Baseline on GitHub Pages](https://d-nyamkhuu.github.io/sim2rim-omni/) in a WebGPU-capable
 browser. Choose a local video, local image, or browser tab. The browser reads and
 analyzes the source locally. The hosted viewer uses Sim2Rim-Omni models with built-in
-ball tracking. See the [DINOv3 license](https://d-nyamkhuu.github.io/sim2rim/models/DINOv3-LICENSE.md)
+ball tracking. See the [DINOv3 license](https://d-nyamkhuu.github.io/sim2rim-omni/models/DINOv3-LICENSE.md)
 for the model terms.
 
-Start the local viewer with `python -m tools.court_kp.viewer.serve` and open
-[localhost:8765](http://localhost:8765/) in a WebGPU-capable browser. Use `--models-dir`
-to point to an existing WebGPU model directory if it differs from
-`out/court_kp_edge/web_models`.
+Sim2Rim-Omni training, ONNX/WebGPU export, and the Baseline local server now live in
+[`d-nyamkhuu/sim2rim-omni`](https://github.com/d-nyamkhuu/sim2rim-omni).
 
 ## Inspect a shot without Blender
 
