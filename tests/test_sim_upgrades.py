@@ -6,12 +6,11 @@ import tempfile
 import unittest
 
 import numpy as np
-from PIL import Image
 
 from sim2rim.assets import floors, kits, logos as lg
 from sim2rim.engine.diagnostics import ownership, palm_distance
 from sim2rim.engine.dimensions import COURTS
-from sim2rim.engine.game import Game, simulate
+from sim2rim.engine.game import simulate
 from sim2rim.engine.team import Floor, opening
 from sim2rim.engine.timeline import HZ
 from sim2rim.export.post import _BADGE_CACHE, _scorebug_badge, look_params, scorebug

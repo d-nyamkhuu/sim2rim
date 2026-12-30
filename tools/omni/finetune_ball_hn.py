@@ -30,11 +30,8 @@ from torch.utils.data import DataLoader
 from .dataset import (
     IMAGENET_MEAN,
     IMAGENET_STD,
-    MAX_DET_BOXES,
-    MAX_IGNORE_BOXES,
     OmniSample,
     Sim2RimOmniDataset,
-    _read_rgb,
     discover_omni_samples,
     gpu_prepare_omni_batch,
 )
@@ -45,7 +42,6 @@ from .losses import (
     _focal_cls_loss_single_layer,
     build_cdn_queries,
     compute_ball_loss,
-    compute_court_loss,
 )
 from .train import _update_ema, evaluate_omni, save_hf_release
 
@@ -217,9 +213,9 @@ def eval_suns_nba_sanity(model: Sim2RimOmniModel, video_path: Path, device: torc
         cf = out.curr_ball_feat.detach()
         cm = out.curr_ball_mem.detach() if out.curr_ball_mem is not None else None
         if f1 is None:
-            f1 = cf; f2 = cf; mem = cm
+            f1, f2, mem = cf, cf, cm
         else:
-            f2 = f1; f1 = cf
+            f1, f2 = cf, f1
             if fidx % 10 == 0 and cm is not None:
                 mem = cm
         if fidx < 255 or fidx > 270:

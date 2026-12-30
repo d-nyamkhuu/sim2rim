@@ -103,7 +103,7 @@ def eval_yolo_det_dataset(
     cfg = yaml.safe_load(yaml_p.read_text())
     raw_names = cfg.get("names", {})
     if isinstance(raw_names, list):
-        raw_names = {i: n for i, n in enumerate(raw_names)}
+        raw_names = dict(enumerate(raw_names))
     default_map = {
         "player": 0,
         "player-in-possession": 0,

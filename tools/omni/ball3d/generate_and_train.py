@@ -48,7 +48,6 @@ def _classify_clip_states(frames: list[dict], events: list[dict]) -> np.ndarray:
     n = len(frames)
     states = np.zeros(n, dtype=np.int64)
     # Build frame-indexed flight intent from events (pass vs shot)
-    flight_mode = {}
     cur_mode = 1
     ev_by_f: dict[int, list[str]] = {}
     for ev in events:
@@ -87,7 +86,7 @@ def _sim_one_clip(args: tuple[int, float, str]) -> dict | None:
     try:
         from sim2rim.sim import simulate
         res = simulate(seed=seed, duration=duration, fps=30.0, defense=defense)
-    except Exception:
+    except Exception:  # noqa: BLE001 - one failed simulation must not stop the pool
         return None
     frames = res.get("frames") or []
     people = res.get("people") or []
@@ -683,7 +682,7 @@ def export_onnx(model: Ball3DLifterNet, out_path: Path) -> None:
         import onnx
         m = onnx.load(str(out_path))
         onnx.checker.check_model(m)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - the check is advisory and onnx is optional
         print(f"[export] onnx.checker warning: {e}", flush=True)
     print(f"[export] Wrote {out_path} ({out_path.stat().st_size / 1024:.1f} KB)", flush=True)
 

@@ -18,7 +18,6 @@ real NBA brown leather S=25..126 vs. Celtics orange rim S=224 / scorebug S=246):
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import time
 from collections import defaultdict
@@ -34,7 +33,6 @@ from torch.utils.data import DataLoader
 from .dataset import (
     IMAGENET_MEAN,
     IMAGENET_STD,
-    OmniSample,
     Sim2RimOmniDataset,
     Sim2RimOmniSequenceDataset,
     discover_omni_samples,
@@ -140,8 +138,6 @@ def apply_color_debias_gpu(
     dist_paint = torch.zeros((b, 1, 3, h, w), device=device, dtype=dtype)
     dist_alpha = torch.zeros((b, 1, 1, h, w), device=device, dtype=dtype)
 
-    bx_px = ball_xy[:, 0] * float(w)
-    by_px = ball_xy[:, 1] * float(h)
     do_rim_boost = torch.rand((b,), device=device) < 0.55
     do_dist = torch.rand((b,), device=device) < 0.50
 
@@ -217,7 +213,7 @@ def apply_color_debias_gpu(
                 if ph * h >= 30.0:
                     non_holders.append((px, cy_chest, pw, ph))
         np.random.shuffle(non_holders)
-        for px, cy_chest, pw, ph in non_holders[:3]:
+        for px, cy_chest, _pw, _ph in non_holders[:3]:
             if dc >= max_dist:
                 break
             dist_xy[bi, dc, 0] = px
@@ -274,7 +270,6 @@ def compute_spatial_hn_loss(
     det_rad_norm: float = 0.042,
 ) -> tuple[torch.Tensor, float, float]:
     """Suppress both ball_head heatmap AND det_ball query logits at hard-negative coords (rims/distractors)."""
-    device = ball_hm.device
     if not bool(hn_valid.any().item()):
         z = ball_hm.sum() * 0.0
         return z, 0.0, 0.0
@@ -405,7 +400,7 @@ def eval_real_nba_ball_audit(
     if celtics_video is not None and celtics_video.is_file():
         recs = _run_seq(celtics_video, 60, 200)
         rim_det_scores, rim_tmp_hits, nonrim_det_scores = [], [], []
-        for fi, db, ds, _, bxy, bvis in recs[::5]:
+        for _fi, db, ds, _, bxy, bvis in recs[::5]:
             rim_qs = [q for q in range(len(ds)) if ds[q, 2] >= 0.35]
             rim_pts = [(db[q, 0], db[q, 1]) for q in rim_qs]
             best_rim_b = 0.0

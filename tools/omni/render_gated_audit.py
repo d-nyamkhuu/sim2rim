@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -804,7 +804,7 @@ def render_row(
     ru, rv = diag["raw_tmp_uv"]
 
     # Draw Top-5 MHT peaks (small cyan dots)
-    for ki, (pu, pv, pp) in enumerate(diag["topk_uvp"]):
+    for ki, (pu, pv, _pp) in enumerate(diag["topk_uvp"]):
         if ki == 0:
             continue
         cv2.circle(vis, (int(round(pu)), int(round(pv))), 5, (255, 255, 100), 1, cv2.LINE_AA)

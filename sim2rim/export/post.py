@@ -100,7 +100,7 @@ def _scorebug_badge(team_info: dict, col: tuple[int, int, int], size: int,
                 nw, nh = max(1, int(round(im.width * scale))), max(1, int(round(im.height * scale)))
                 resized = im.resize((nw, nh), Image.LANCZOS)
                 badge.alpha_composite(resized, ((size - nw) // 2, (size - nh) // 2))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - any unreadable logo falls back to a drawn badge
             logging.warning("Failed to load scorebug logo %s: %s", logo_path, exc)
             file_sig = None
             should_cache = False

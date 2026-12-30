@@ -214,7 +214,7 @@ def make_handler(models_dir: Path, bundles_dir: Path):
                 return
 
             range_hdr = self.headers.get("Range")
-            if range_hdr and (path.startswith("/clips/") or path.startswith("/bundles/")):
+            if range_hdr and path.startswith(("/clips/", "/bundles/")):
                 fpath = Path(self.translate_path(self.path))
                 if fpath.is_file():
                     self._serve_range_file(fpath, range_hdr)

@@ -572,7 +572,6 @@ def main() -> None:
         base_train = [base_train[i] for i in idx_sub]
     base_val = discover_omni_samples(args.base_data, "val")
     v3_train = discover_omni_samples(args.v3_data, "train")[::2]
-    v3_val = discover_omni_samples(args.v3_data, "val")[::4]
     sim_train = list(base_train) + list(v3_train) * 2
 
     # 2. Real 1080p NBA/NCAA COCO datasets (strictly excluding Game 1 Celtics-Knicks & Suns-Mavs!)
