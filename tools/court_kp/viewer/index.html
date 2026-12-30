@@ -1,0 +1,1746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sim2Rim 3D Court Studio — DINOv3-57kp</title>
+  <style>
+    :root {
+      --bg: #090c12;
+      --panel: #111622;
+      --panel-2: #182032;
+      --border: #253047;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --accent-2: #f97316;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; overflow: hidden; }
+    .app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* Top HUD */
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+      font-size: 13px; flex-shrink: 0; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent-2); box-shadow: 0 0 10px var(--accent-2); }
+    .seg-tabs { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+    .seg-tabs button {
+      border: 0; background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 6px;
+      cursor: pointer; font-size: 12px; font-weight: 600; transition: all 0.15s;
+    }
+    .seg-tabs button.active { background: var(--accent); color: #07131e; }
+    .telemetry { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot.warn { background: var(--warn); }
+
+    /* Main split stage */
+    .stage { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidden; }
+    .broadcast-pane {
+      width: 38%; min-width: 280px; background: #05070b; border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; position: relative; overflow: hidden;
+    }
+    .broadcast-pane.hidden { display: none; }
+    .pane-label {
+      position: absolute; top: 10px; left: 10px; z-index: 5;
+      background: rgba(9, 12, 18, 0.78); backdrop-filter: blur(8px);
+      border: 1px solid rgba(255,255,255,0.1); padding: 4px 9px; border-radius: 6px;
+      font-size: 11px; font-weight: 600; color: var(--text);
+    }
+    .video-wrap { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .video-wrap video, .video-wrap img { max-width: 100%; max-height: 100%; display: block; object-fit: contain; }
+    .video-wrap canvas { position: absolute; pointer-events: none; }
+    .viewport-3d { flex: 1; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #0b0e14; }
+    .overlay-badge {
+      position: absolute; top: 10px; right: 12px; z-index: 5;
+      background: rgba(17, 22, 34, 0.82); backdrop-filter: blur(8px);
+      border: 1px solid var(--border); padding: 6px 10px; border-radius: 8px;
+      font-size: 11px; color: var(--muted); display: flex; gap: 10px; align-items: center;
+    }
+    .loading-toast {
+      position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 10;
+      background: rgba(17, 22, 34, 0.92); border: 1px solid var(--accent); color: var(--text);
+      padding: 8px 16px; border-radius: 10px; font-size: 12px; display: none;
+    }
+    .loading-toast.show { display: block; }
+
+    /* Bottom Control Bar */
+    .controls {
+      position: relative; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px 12px;
+      padding: 7px 12px; background: var(--panel); border-top: 1px solid var(--border);
+      font-size: 12px; flex-shrink: 0; flex-wrap: wrap;
+    }
+    .ctrl-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+    #webModelSelect { max-width: 240px; text-overflow: ellipsis; }
+    .ctrl-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+    button.btn, select.sel, label.btn {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button.btn:hover, label.btn:hover { border-color: var(--accent); }
+    button.btn.primary { background: #1d4ed8; border-color: #2563eb; color: #fff; }
+    button.btn.active { background: var(--accent); color: #07131e; border-color: var(--accent); font-weight: 700; }
+    .scrubber-wrap { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px; max-width: 440px; }
+    input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+    .chk { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; user-select: none; }
+    .chk input { accent-color: var(--accent); }
+    .hidden { display: none !important; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>Sim2Rim 3D Court Studio</span>
+      <div class="seg-tabs" id="backendTabs">
+        <button data-backend="python" class="active">Python GPU Bundle</button>
+        <button data-backend="webgpu">Browser WebGPU (Live)</button>
+      </div>
+    </div>
+    <div class="telemetry">
+      <span class="pill"><span class="dot" id="lockDot"></span><span id="lockText">Idle</span></span>
+      <span id="statBackend">Backend: Python GPU</span>
+      <span>|</span>
+      <span id="statLatency">-- ms</span>
+      <span>|</span>
+      <span id="statFps">-- FPS</span>
+      <span>|</span>
+      <span id="statPlayers">0 players</span>
+      <span>|</span>
+      <span id="statInliers">0 inliers</span>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="broadcast-pane" id="broadcastPane">
+      <div class="pane-label" id="srcLabel">Broadcast Input + Court Lines</div>
+      <div class="video-wrap" id="videoWrap">
+        <video id="srcVideo" muted playsinline loop crossorigin="anonymous"></video>
+        <img id="srcImg" class="hidden" alt="Source frame" />
+        <canvas id="overlay2d"></canvas>
+      </div>
+    </div>
+
+    <div class="viewport-3d" id="viewport3d">
+      <div class="overlay-badge" style="left:10px; right:auto;">
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span id="dotTeamA" style="width:9px;height:9px;border-radius:50%;background:#38bdf8;display:inline-block;"></span>Team A</span>
+        <span>·</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span id="dotTeamB" style="width:9px;height:9px;border-radius:50%;background:#f43f5e;display:inline-block;"></span>Team B</span>
+        <span>·</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:9px;height:9px;border-radius:50%;background:#f59e0b;display:inline-block;"></span>Ref</span>
+        <span>·</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:9px;height:9px;border-radius:50%;background:#ff6b1a;display:inline-block;"></span>Ball</span>
+      </div>
+      <div class="overlay-badge">
+        <span id="camBadge">Cam: Oblique</span>
+        <span>•</span>
+        <span id="leagueBadge">NBA</span>
+        <span>•</span>
+        <span>Drag to orbit · Scroll to zoom</span>
+      </div>
+      <div class="loading-toast" id="toast">Loading...</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <!-- Python Bundle Controls -->
+    <div class="ctrl-group" id="pythonControls">
+      <select class="sel" id="bundleSelect"></select>
+      <button class="btn primary" id="btnPlayPause">Play</button>
+      <div class="scrubber-wrap">
+        <input type="range" id="frameScrub" min="0" max="0" value="0" />
+        <span id="frameLabel" style="min-width:68px; color:var(--muted);">0 / 0</span>
+      </div>
+      <select class="sel" id="speedSelect">
+        <option value="0.25">0.25×</option>
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.5">1.5×</option>
+      </select>
+    </div>
+
+    <!-- Live WebGPU Controls -->
+    <div class="ctrl-group hidden" id="webgpuControls">
+      <select class="sel" id="webModelSelect"></select>
+      <select class="sel" id="webSegSelect"></select>
+      <select class="sel" id="webBallSelect" style="max-width:215px;" title="Select 3-frame temporal ball tracker"></select>
+      <select class="sel" id="webClipSelect" style="max-width:225px;" title="Select a verified NBA showcase clip"></select>
+      <button class="btn primary" id="btnLoadSampleNBA">Load Clip</button>
+      <button class="btn hidden" id="btnWebPlayPause">Pause</button>
+      <button class="btn" id="btnProfileWebGPU">Profile 30f</button>
+      <label class="btn">
+        Open File
+        <input type="file" id="fileInput" accept="video/*,image/*" style="display:none" />
+      </label>
+      <button class="btn" id="btnCaptureTab">Capture Tab</button>
+      <button class="btn" id="btnCropRoi" title="Drag a box over the video player when sharing a browser tab with sidebars">Crop ROI</button>
+      <button class="btn hidden" id="btnClearRoi">Clear Crop</button>
+      <button class="btn" id="btnResetMosaic">Reset</button>
+      <label class="chk"><input type="checkbox" id="chkDecoupled" checked /> 30fps Alt</label>
+      <label class="chk" title="Player detection confidence threshold">Conf <input type="range" id="rngConf" min="0.30" max="0.75" step="0.02" value="0.48" style="width:54px;" /><span id="lblConf">0.48</span></label>
+      <label class="chk" title="NMS IoU suppression threshold (lower = stricter deduplication in clusters)">NMS <input type="range" id="rngNms" min="0.25" max="0.70" step="0.02" value="0.54" style="width:50px;" /><span id="lblNms">0.54</span></label>
+    </div>
+
+    <!-- Shared Camera & Scene Controls -->
+    <div class="ctrl-group">
+      <select class="sel" id="leagueSelect">
+        <option value="nba">NBA</option>
+        <option value="wnba">WNBA</option>
+        <option value="ncaa">NCAA</option>
+        <option value="fiba">FIBA</option>
+      </select>
+      <button class="btn cam-btn" data-cam="broadcast">Broadcast</button>
+      <button class="btn cam-btn active" data-cam="oblique">Oblique</button>
+      <button class="btn cam-btn" data-cam="top">Top</button>
+      <button class="btn cam-btn" data-cam="baseline">Baseline</button>
+    </div>
+
+    <div class="ctrl-group">
+      <label class="chk" title="Toggle projected 2D & 3D court lines"><input type="checkbox" id="chkLines" checked /> Court Lines</label>
+      <label class="chk" title="Toggle 57 court keypoint dots on broadcast video"><input type="checkbox" id="chkKp2d" /> 57-kp</label>
+      <label class="chk" title="Enable/disable player detection & 2D/3D visualization"><input type="checkbox" id="chkPlayers" checked /> Players</label>
+      <label class="chk" title="Enable/disable ball tracking & 2D/3D visualization"><input type="checkbox" id="chkBall" checked /> Ball</label>
+      <span class="ctrl-sep"></span>
+      <label class="chk"><input type="checkbox" id="chkHoops" checked /> Hoops</label>
+      <label class="chk"><input type="checkbox" id="chkFloor" /> Video Floor</label>
+      <label class="chk"><input type="checkbox" id="chkSplit" checked /> Split</label>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { Court3DScene } from './court_scene.js';
+import { LEAGUE_SPECS } from './court_specs.js';
+import { WebGPUBackend } from './webgpu_backend.js';
+
+const HOOP_SET = new Set([29, 30, 31, 32, 33, 52, 53, 54, 55, 56]);
+const $ = (id) => document.getElementById(id);
+
+const scene3d = new Court3DScene($('viewport3d'));
+const webgpu = new WebGPUBackend();
+let liveSpriteTex = null;
+
+const state = {
+  backend: 'python',
+  manifest: null,
+  bundleBase: '',
+  frameIdx: 0,
+  playing: false,
+  speed: 1.0,
+  lastTick: performance.now(),
+  frameAcc: 0,
+  spriteCache: new Map(),
+  spritePending: new Map(),
+  webgpuReady: false,
+  webgpuInitPromise: null,
+  webgpuRunning: false,
+  liveLoopActive: false,
+  showLines2d: true,
+  showKp2d: false,
+  showPlayers: true,
+  showBall: true,
+  last2d: null,
+  fpsEma: 0,
+  cropMode: false,
+  cropRoi: null,     // { x, y, w, h } normalized [0,1]
+  cropDrag: null,    // { x0, y0, x1, y1 } normalized [0,1] while dragging
+};
+
+function showToast(msg, ms = 0) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  if (ms > 0) setTimeout(() => el.classList.remove('show'), ms);
+}
+function hideToast() { $('toast').classList.remove('show'); }
+
+function setCamButton(mode) {
+  document.querySelectorAll('.cam-btn').forEach((b) => b.classList.toggle('active', b.dataset.cam === mode));
+  $('camBadge').textContent = `Cam: ${mode.charAt(0).toUpperCase() + mode.slice(1)}`;
+}
+scene3d.onCameraModeChange = setCamButton;
+
+function updateSrcLabel() {
+  const parts = [];
+  if (state.showLines2d) parts.push('Court Lines');
+  if (state.showKp2d) parts.push('57-kp');
+  if (state.showPlayers) parts.push('Players');
+  if (state.showBall) parts.push('Ball');
+  $('srcLabel').textContent = parts.length ? `Broadcast Input · ${parts.join(' + ')}` : 'Broadcast Input (Clean)';
+}
+updateSrcLabel();
+
+function drawProjectedCourtLines(ctx, cal, league, sx, sy, videoW, videoH) {
+  if (!cal || (!cal.H && !(cal.K && cal.R && cal.t))) return;
+  const spec = LEAGUE_SPECS[league] || LEAGUE_SPECS.nba;
+  const L = spec.length / 2;
+  const W = spec.width / 2;
+  const K = cal.K, R = cal.R, t = cal.t, H = cal.H;
+  const kappa = cal.kappa || 0.0;
+  const roi = cal.roi || { sx: 0, sy: 0, sw: videoW, sh: videoH };
+  const cx = roi.sw * 0.5, cy = roi.sh * 0.5;
+  const invHalfW = 2.0 / Math.max(1, roi.sw);
+  const padX = ctx.canvas.width * 1.4, padY = ctx.canvas.height * 1.4;
+
+  const distortLocal = (u, v) => {
+    if (Math.abs(kappa) < 1e-6) return [u, v];
+    const du = u - cx, dv = v - cy;
+    const rn2 = (du * du + dv * dv) * invHalfW * invHalfW;
+    const sc = 1.0 + kappa * rn2;
+    if (sc < 0.3 || sc > 2.2) return null;
+    return [cx + du * sc, cy + dv * sc];
+  };
+
+  // Precompute H-consistent vertical column h3 = sgn * scale * (K @ R[:,2]) so z=0 uses EXACT LM H (sub-2px!)
+  // and z>0 (backboards/rims) rises smoothly straight up from the exact floor footprint under the hoop.
+  let h3 = null;
+  if (H && K && R) {
+    const f = K[0][0], kcx = K[0][2], kcy = K[1][2];
+    if (Math.abs(f) > 1e-4) {
+      const m00 = (H[0][0] - kcx * H[2][0]) / f, m10 = (H[1][0] - kcy * H[2][0]) / f, m20 = H[2][0];
+      const m01 = (H[0][1] - kcx * H[2][1]) / f, m11 = (H[1][1] - kcy * H[2][1]) / f, m21 = H[2][1];
+      const scale = 0.5 * (Math.hypot(m00, m10, m20) + Math.hypot(m01, m11, m21));
+      if (scale > 1e-8) {
+        const sgn = (H[2][2] / scale) < 0 ? -1.0 : 1.0;
+        const kr0 = K[0][0] * R[0][2] + K[0][1] * R[1][2] + K[0][2] * R[2][2];
+        const kr1 = K[1][0] * R[0][2] + K[1][1] * R[1][2] + K[1][2] * R[2][2];
+        const kr2 = R[2][2];
+        h3 = [sgn * scale * kr0, sgn * scale * kr1, sgn * scale * kr2];
+      }
+    }
+  }
+
+  const proj3D = (x, y, z = 0) => {
+    let u, v;
+    if (H && (Math.abs(z) < 1e-4 || h3)) {
+      const hx = H[0][0] * x + H[0][1] * y + H[0][2] + (h3 ? z * h3[0] : 0);
+      const hy = H[1][0] * x + H[1][1] * y + H[1][2] + (h3 ? z * h3[1] : 0);
+      const hw = H[2][0] * x + H[2][1] * y + H[2][2] + (h3 ? z * h3[2] : 0);
+      if (hw < 1e-4) return null;
+      u = hx / hw;
+      v = hy / hw;
+    } else if (K && R && t) {
+      const xc = R[0][0] * x + R[0][1] * y + R[0][2] * z + t[0];
+      const yc = R[1][0] * x + R[1][1] * y + R[1][2] * z + t[1];
+      const zc = R[2][0] * x + R[2][1] * y + R[2][2] * z + t[2];
+      if (zc < 0.6) return null;
+      u = K[0][0] * (xc / zc) + K[0][2];
+      v = K[1][1] * (yc / zc) + K[1][2];
+    } else {
+      return null;
+    }
+    const d = distortLocal(u, v);
+    if (!d) return null;
+    const px = (roi.sx + d[0]) * sx;
+    const py = (roi.sy + d[1]) * sy;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+    if (px < -padX || px > ctx.canvas.width + padX || py < -padY || py > ctx.canvas.height + padY) return null;
+    return [px, py];
+  };
+
+  const addPolyToPath = (pts3d) => {
+    let started = false;
+    let prev = null;
+    for (const [x, y, z] of pts3d) {
+      const p = proj3D(x, y, z || 0);
+      if (!p) { started = false; prev = null; continue; }
+      if (prev && Math.hypot(p[0] - prev[0], p[1] - prev[1]) > ctx.canvas.width * 0.65) {
+        started = false;
+      }
+      if (!started) { ctx.moveTo(p[0], p[1]); started = true; }
+      else ctx.lineTo(p[0], p[1]);
+      prev = p;
+    }
+  };
+  const sampleSeg = (x0, y0, x1, y1, n = 14, z = 0) => {
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const a = i / n;
+      out.push([x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, z]);
+    }
+    return out;
+  };
+  const sampleArc = (cxW, cyW, rad, a0, a1, n = 32, z = 0) => {
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const a = a0 + (a1 - a0) * (i / n);
+      out.push([cxW + Math.cos(a) * rad, cyW + Math.sin(a) * rad, z]);
+    }
+    return out;
+  };
+
+  const halfLane = spec.laneWidth * 0.5;
+  ctx.save();
+  // Batch 1: Main court lines (outer perimeter, half-court, paint boxes, 3-point arcs & corners)
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.88)';
+  ctx.lineWidth = 1.9;
+  ctx.beginPath();
+  addPolyToPath(sampleSeg(-L, -W, L, -W, 20));
+  addPolyToPath(sampleSeg(-L, W, L, W, 20));
+  addPolyToPath(sampleSeg(-L, -W, -L, W, 14));
+  addPolyToPath(sampleSeg(L, -W, L, W, 14));
+  addPolyToPath(sampleSeg(0, -W, 0, W, 14));
+  for (const side of [-1, 1]) {
+    const baseX = side * L;
+    const ftX = side * (L - spec.ftDist);
+    const hoopX = side * (L - spec.basketDist);
+    addPolyToPath(sampleSeg(baseX, -halfLane, ftX, -halfLane, 8));
+    addPolyToPath(sampleSeg(baseX, halfLane, ftX, halfLane, 8));
+    addPolyToPath(sampleSeg(ftX, -halfLane, ftX, halfLane, 8));
+    const maxY = Math.min(spec.threeCorner, spec.threeRadius - 0.01);
+    const alpha = Math.asin(maxY / spec.threeRadius);
+    const cornerX = hoopX + (-side) * Math.sqrt(Math.max(0, spec.threeRadius * spec.threeRadius - maxY * maxY));
+    addPolyToPath(sampleSeg(baseX, -maxY, cornerX, -maxY, 6));
+    addPolyToPath(sampleSeg(baseX, maxY, cornerX, maxY, 6));
+    const tA0 = side === -1 ? -alpha : (Math.PI - alpha);
+    const tA1 = side === -1 ? alpha : (Math.PI + alpha);
+    addPolyToPath(sampleArc(hoopX, 0, spec.threeRadius, tA0, tA1, 32));
+  }
+  ctx.stroke();
+
+  // Batch 2: Secondary circles (center circle, free-throw circles, restricted arcs)
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  addPolyToPath(sampleArc(0, 0, spec.centerRadius, 0, Math.PI * 2, 36));
+  for (const side of [-1, 1]) {
+    const ftX = side * (L - spec.ftDist);
+    const hoopX = side * (L - spec.basketDist);
+    addPolyToPath(sampleArc(ftX, 0, spec.ftRadius, 0, Math.PI * 2, 28));
+    const rA0 = side === -1 ? -Math.PI / 2 : Math.PI / 2;
+    const rA1 = side === -1 ? Math.PI / 2 : 1.5 * Math.PI;
+    addPolyToPath(sampleArc(hoopX, 0, spec.restrictedRadius, rA0, rA1, 16));
+  }
+  ctx.stroke();
+
+  // Batch 3: 3D Backboards & orange rims
+  if (K && R && t) {
+    ctx.strokeStyle = 'rgba(251, 146, 60, 0.92)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (const side of [-1, 1]) {
+      const bbX = side * (L - spec.backboardDist);
+      const bhw = spec.bbWidth * 0.5;
+      const zb0 = spec.bbBottom, zb1 = spec.bbBottom + spec.bbHeight;
+      addPolyToPath([
+        [bbX, -bhw, zb0], [bbX, bhw, zb0], [bbX, bhw, zb1], [bbX, -bhw, zb1], [bbX, -bhw, zb0],
+      ]);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = '#ff5500';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    for (const side of [-1, 1]) {
+      const hoopX = side * (L - spec.basketDist);
+      addPolyToPath(sampleArc(hoopX, 0, 0.2286, 0, Math.PI * 2, 16, spec.rimHeight));
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function draw2DOverlay(kp57, players, videoW, videoH, ball = null, teamColors = null, cal = null) {
+  state.last2d = { kp57, players, videoW, videoH, ball, teamColors, cal };
+  const canvas = $('overlay2d');
+  const mediaEl = !$('srcImg').classList.contains('hidden') ? $('srcImg') : $('srcVideo');
+  // Wait for video metadata so we never draw into HTML5's 300x150 unloaded placeholder box
+  if (mediaEl.tagName === 'VIDEO' && mediaEl.readyState < 1) return;
+  const rect = mediaEl.getBoundingClientRect();
+  const wrapRect = $('videoWrap').getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return;
+
+  // Account for object-fit: contain letterboxing inside the media element box
+  const natW = mediaEl.videoWidth || mediaEl.naturalWidth || videoW || 1;
+  const natH = mediaEl.videoHeight || mediaEl.naturalHeight || videoH || 1;
+  const scale = Math.min(rect.width / natW, rect.height / natH);
+  const dispW = natW * scale;
+  const dispH = natH * scale;
+  const offX = (rect.width - dispW) * 0.5;
+  const offY = (rect.height - dispH) * 0.5;
+
+  canvas.style.left = `${rect.left - wrapRect.left + offX}px`;
+  canvas.style.top = `${rect.top - wrapRect.top + offY}px`;
+  canvas.style.width = `${dispW}px`;
+  canvas.style.height = `${dispH}px`;
+  const cw = Math.max(1, Math.round(dispW));
+  const ch = Math.max(1, Math.round(dispH));
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Frame-synced blit in Live WebGPU mode: draw the EXACT frame that went into the model underneath overlays
+  // so court lines, player boxes, and ball reticle NEVER lag behind the advancing <video> during camera pans!
+  if (state.backend === 'webgpu' && webgpu.floorCanvas && webgpu.floorCanvas.width > 16) {
+    if (state.cropRoi && !state.cropDrag) {
+      ctx.drawImage(
+        webgpu.floorCanvas,
+        state.cropRoi.x * canvas.width, state.cropRoi.y * canvas.height,
+        state.cropRoi.w * canvas.width, state.cropRoi.h * canvas.height
+      );
+    } else if (!state.cropDrag) {
+      ctx.drawImage(webgpu.floorCanvas, 0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  // Draw Crop ROI mask & dashed cyan frame whenever a crop is active or being dragged
+  const activeRoi = state.cropDrag
+    ? {
+        x: Math.min(state.cropDrag.x0, state.cropDrag.x1),
+        y: Math.min(state.cropDrag.y0, state.cropDrag.y1),
+        w: Math.abs(state.cropDrag.x1 - state.cropDrag.x0),
+        h: Math.abs(state.cropDrag.y1 - state.cropDrag.y0),
+      }
+    : state.cropRoi;
+  if (activeRoi && activeRoi.w > 0.01 && activeRoi.h > 0.01) {
+    const rx = activeRoi.x * canvas.width, ry = activeRoi.y * canvas.height;
+    const rw = activeRoi.w * canvas.width, rh = activeRoi.h * canvas.height;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+    ctx.fillRect(0, 0, canvas.width, ry);
+    ctx.fillRect(0, ry + rh, canvas.width, canvas.height - (ry + rh));
+    ctx.fillRect(0, ry, rx, rh);
+    ctx.fillRect(rx + rw, ry, canvas.width - (rx + rw), rh);
+    ctx.save();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(rx, ry, rw, rh);
+    ctx.restore();
+  }
+  const sx = canvas.width / Math.max(1, videoW);
+  const sy = canvas.height / Math.max(1, videoH);
+
+  // Projected 3D court lines on broadcast video (default ON instead of 57-kp dots!)
+  if (state.showLines2d && cal) {
+    drawProjectedCourtLines(ctx, cal, cal.league || $('leagueSelect').value, sx, sy, videoW, videoH);
+  }
+
+  // Player & referee bboxes (color-coded to match 3D Team A / Team B / Referee figures!)
+  if (state.showPlayers && players) {
+    const colA = (teamColors && teamColors[0]) || '#38bdf8';
+    const colB = (teamColors && teamColors[1]) || '#f43f5e';
+    ctx.lineWidth = 2;
+    for (const pl of players) {
+      if (!pl.bbox) continue;
+      const [x1, y1, x2, y2] = pl.bbox;
+      const isHolder = state.showBall && pl.role !== 'referee' && Boolean(pl.isBallHolder);
+      ctx.lineWidth = isHolder ? 3 : 2;
+      ctx.strokeStyle = isHolder ? '#facc15' : (pl.role === 'referee' ? '#f59e0b' : (pl.team === 1 ? colB : colA));
+      ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+    }
+  }
+  // Live temporal ball reticle (solid = directly seen, dashed = occluded/possession-tracked)
+  if (state.showBall && ball && ball.uv) {
+    const bx = ball.uv[0] * sx, by = ball.uv[1] * sy;
+    ctx.save();
+    ctx.strokeStyle = ball.occluded ? '#fbbf24' : '#ff6b1a';
+    ctx.lineWidth = 2.5;
+    if (ball.occluded) ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(bx, by, 9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = ball.occluded ? 'rgba(251, 191, 36, 0.22)' : 'rgba(255, 107, 26, 0.35)';
+    ctx.fill();
+    ctx.restore();
+  }
+  // Optional 57 court keypoints (off by default, toggleable via "57-kp")
+  if (state.showKp2d && kp57) {
+    for (let k = 0; k < kp57.length; k++) {
+      const [u, v, sc] = kp57[k];
+      if (sc < 0.35) continue;
+      ctx.fillStyle = HOOP_SET.has(k) ? '#fb923c' : '#22d3ee';
+      ctx.beginPath();
+      ctx.arc(u * sx, v * sy, HOOP_SET.has(k) ? 4 : 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function redraw2DOverlay() {
+  if (state.last2d) {
+    draw2DOverlay(
+      state.last2d.kp57, state.last2d.players, state.last2d.videoW, state.last2d.videoH,
+      state.last2d.ball || null, state.last2d.teamColors || null, state.last2d.cal || null
+    );
+  }
+}
+$('srcVideo').addEventListener('loadedmetadata', redraw2DOverlay);
+$('srcVideo').addEventListener('loadeddata', redraw2DOverlay);
+$('srcVideo').addEventListener('resize', redraw2DOverlay);
+new ResizeObserver(() => redraw2DOverlay()).observe($('videoWrap'));
+
+// ---------- Python GPU Bundle Loader ----------
+
+async function discoverBundles() {
+  try {
+    const res = await fetch('/api/bundles');
+    const data = await res.json();
+    const sel = $('bundleSelect');
+    sel.innerHTML = '';
+    if (!data.bundles || data.bundles.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No Python bundles found (run viz3d.py)';
+      sel.appendChild(opt);
+      return;
+    }
+    for (const b of data.bundles) {
+      const opt = document.createElement('option');
+      opt.value = b.url;
+      opt.textContent = `${b.name} (${b.n_frames}f · ${b.league.toUpperCase()})`;
+      sel.appendChild(opt);
+    }
+    await loadPythonBundle(data.bundles[0].url);
+  } catch (err) {
+    console.error('Bundle discovery failed:', err);
+  }
+}
+
+async function loadSpriteTexture(url) {
+  if (state.spriteCache.has(url)) return state.spriteCache.get(url);
+  if (state.spritePending.has(url)) return state.spritePending.get(url);
+  const prom = new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      if (state.spriteCache.size > 180) {
+        const firstKey = state.spriteCache.keys().next().value;
+        state.spriteCache.get(firstKey).dispose();
+        state.spriteCache.delete(firstKey);
+      }
+      state.spriteCache.set(url, tex);
+      state.spritePending.delete(url);
+      resolve(tex);
+    };
+    img.onerror = () => { state.spritePending.delete(url); resolve(null); };
+    img.src = url;
+  });
+  state.spritePending.set(url, prom);
+  return prom;
+}
+
+function prefetchSprites(startIdx, count = 12) {
+  const m = state.manifest;
+  if (!m || !m.frames.length) return;
+  for (let d = 1; d <= count; d++) {
+    const fr = m.frames[(startIdx + d) % m.frames.length];
+    if (fr && fr.sprite_sheet) {
+      const url = `${state.bundleBase}/${fr.sprite_sheet}`;
+      if (!state.spriteCache.has(url) && !state.spritePending.has(url)) {
+        loadSpriteTexture(url);
+      }
+    }
+  }
+}
+
+async function loadPythonBundle(baseUrl) {
+  if (!baseUrl) return;
+  showToast('Loading Python GPU bundle...');
+  state.playing = false;
+  $('btnPlayPause').textContent = 'Play';
+  state.spriteCache.forEach((t) => t.dispose());
+  state.spriteCache.clear();
+
+  const res = await fetch(`${baseUrl}/manifest.json`);
+  const manifest = await res.json();
+  state.manifest = manifest;
+  state.bundleBase = baseUrl;
+  state.last2d = null;
+  state.showKp2d = $('chkKp2d').checked;
+
+  $('leagueSelect').value = manifest.league;
+  $('leagueBadge').textContent = manifest.league.toUpperCase();
+  scene3d.buildCourt(manifest.league, manifest.mosaic?.pad_m ?? 1.5);
+
+  // Load player-free hardwood mosaic
+  if (manifest.mosaic?.path) {
+    const mImg = new Image();
+    mImg.crossOrigin = 'anonymous';
+    mImg.onload = () => scene3d.setFloorTextureFromImage(mImg);
+    mImg.src = `${baseUrl}/${manifest.mosaic.path}`;
+  }
+
+  // Load synced source video
+  const vid = $('srcVideo');
+  $('srcImg').classList.add('hidden');
+  vid.classList.remove('hidden');
+  vid.src = `${baseUrl}/${manifest.video.path}`;
+  vid.load();
+
+  const n = manifest.frames.length;
+  $('frameScrub').max = Math.max(0, n - 1);
+  $('frameScrub').value = 0;
+
+  const t = manifest.stats?.timing;
+  $('statBackend').textContent = 'Backend: Python GPU (BF16)';
+  if (t) {
+    $('statLatency').textContent = `Court ${t.court_ms_per_frame}ms · Seg ${t.seg_ms_per_frame}ms`;
+  }
+  await applyPythonFrame(0, true);
+  hideToast();
+}
+
+async function applyPythonFrame(idx, seekVideo = false) {
+  const m = state.manifest;
+  if (!m || !m.frames.length) return;
+  idx = Math.max(0, Math.min(m.frames.length - 1, idx));
+  state.frameIdx = idx;
+  $('frameScrub').value = idx;
+  $('frameLabel').textContent = `${idx + 1} / ${m.frames.length}`;
+
+  const fr = m.frames[idx];
+  const vid = $('srcVideo');
+  if (seekVideo && vid.readyState >= 1) {
+    vid.currentTime = idx / Math.max(1, m.video.fps);
+  }
+
+  let spriteTex = null;
+  if (fr.sprite_sheet) {
+    spriteTex = await loadSpriteTexture(`${state.bundleBase}/${fr.sprite_sheet}`);
+  }
+  prefetchSprites(idx, 12);
+  // Drop stale async completion if playback already moved on
+  if (state.frameIdx !== idx && !seekVideo) return;
+  scene3d.updateFrame({
+    K: fr.ok ? fr.K : null, R: fr.ok ? fr.R : null, t: fr.ok ? fr.t : null,
+    videoW: m.video.width, videoH: m.video.height,
+    players: fr.ok ? fr.players : [],
+    spriteTexture: spriteTex,
+    spriteSize: fr.sprite_size,
+    ball: fr.ok ? fr.ball : null,
+  });
+  draw2DOverlay(
+    fr.ok ? fr.kp57 : null,
+    fr.ok ? fr.players : [],
+    m.video.width, m.video.height,
+    fr.ok ? fr.ball : null,
+    null,
+    fr.ok ? { K: fr.K, R: fr.R, t: fr.t, H: fr.H, kappa: fr.kappa || 0.0, league: m.league } : null
+  );
+
+  $('lockDot').className = `dot ${fr.ok ? 'ok' : 'warn'}`;
+  $('lockText').textContent = fr.ok ? `Court locked (${fr.mode})` : 'No court (cutaway)';
+  $('statPlayers').textContent = `${fr.ok ? (fr.players?.length || 0) : 0} players`;
+  $('statInliers').textContent = `${fr.n_inliers} inl (${fr.n_hoop_inliers} hoop)`;
+}
+
+// ---------- Browser-Native ONNX WebGPU Backend ----------
+
+let webModelsCatalog = null;
+
+async function fetchWebModelsCatalog(force = false) {
+  if (webModelsCatalog && !force) return webModelsCatalog;
+  const res = await fetch('/api/models');
+  webModelsCatalog = await res.json();
+  const sel = $('webModelSelect');
+  sel.innerHTML = '';
+  for (const m of (webModelsCatalog.court_models || [])) {
+    const opt = document.createElement('option');
+    opt.value = m.url;
+    opt.textContent = m.label;
+    opt.dataset.w = String(m.w);
+    opt.dataset.h = String(m.h);
+    opt.dataset.omni = m.is_omni ? '1' : '0';
+    opt.dataset.ballStep = m.ball_step_url || '';
+    opt.dataset.courtDet = m.court_det_url || '';
+    sel.appendChild(opt);
+  }
+  const ssel = $('webSegSelect');
+  ssel.innerHTML = '';
+  for (const m of (webModelsCatalog.yolo_models || [])) {
+    const opt = document.createElement('option');
+    opt.value = m.url;
+    opt.textContent = m.label;
+    opt.dataset.w = String(m.w);
+    opt.dataset.h = String(m.h);
+    ssel.appendChild(opt);
+  }
+  const bsel = $('webBallSelect');
+  if (bsel) {
+    const prevBall = bsel.value;
+    bsel.innerHTML = '';
+    for (const m of (webModelsCatalog.ball_models || [])) {
+      const opt = document.createElement('option');
+      opt.value = m.url;
+      opt.textContent = m.label;
+      opt.dataset.w = String(m.w);
+      opt.dataset.h = String(m.h);
+      opt.dataset.roiUrl = m.roi_url || '';
+      opt.dataset.roiW = String(m.roi_w || 256);
+      opt.dataset.roiH = String(m.roi_h || 160);
+      bsel.appendChild(opt);
+    }
+    if (prevBall && Array.from(bsel.options).some((o) => o.value === prevBall)) {
+      bsel.value = prevBall;
+    }
+  }
+  const csel = $('webClipSelect');
+  if (csel) {
+    const prevClip = csel.value;
+    csel.innerHTML = '';
+    for (const c of (webModelsCatalog.clips || [])) {
+      const opt = document.createElement('option');
+      opt.value = c.url;
+      opt.textContent = c.label;
+      opt.dataset.start = String(c.start_s ?? 0);
+      csel.appendChild(opt);
+    }
+    if (prevClip && Array.from(csel.options).some((o) => o.value === prevClip)) {
+      csel.value = prevClip;
+    }
+  }
+  return webModelsCatalog;
+}
+
+async function initWebGPUModels(forceReload = false, extraMeta = {}) {
+  // Single-flight mutex: if an init is already in-flight, NEVER start a second concurrent webgpu.init()
+  // (concurrent init releases sessions mid-compile and forces ORT WebGPU to fall back to WASM!).
+  if (state.webgpuInitPromise) {
+    if (!forceReload) return state.webgpuInitPromise;
+    await state.webgpuInitPromise.catch(() => {});
+  }
+  if (state.webgpuReady && !forceReload) return;
+  const run = (async () => {
+  try {
+    state.webgpuReady = false;
+    // Wait for any in-flight live inference frame to finish before releasing WebGPU sessions/buffers!
+    while (state.liveLoopActive) await new Promise((r) => setTimeout(r, 15));
+    showToast('Checking ONNX models on server...');
+    // Only fetch catalog if not already populated (preserve user's dropdown selection!)
+    const models = await fetchWebModelsCatalog(false);
+    const sel = $('webModelSelect');
+    const chosenOpt = sel.selectedOptions?.[0];
+    const courtUrl = chosenOpt?.value || models.court_onnx;
+    const courtW = Number(chosenOpt?.dataset?.w || models.court_w || 512);
+    const courtH = Number(chosenOpt?.dataset?.h || models.court_h || 288);
+    const isOmni = chosenOpt?.dataset?.omni === '1' || (courtUrl && courtUrl.includes('omni'));
+    const ballStepUrl = chosenOpt?.dataset?.ballStep || null;
+    const courtDetUrl = chosenOpt?.dataset?.courtDet || null;
+    const ssel = $('webSegSelect');
+    ssel.classList.toggle('hidden', Boolean(isOmni));
+    const bsel = $('webBallSelect');
+    if (bsel) bsel.classList.toggle('hidden', !Boolean(isOmni));
+    const ballOpt = bsel?.selectedOptions?.[0];
+    const extBallUrl = (isOmni && ballOpt?.value) ? ballOpt.value : null;
+    const extBallW = Number(ballOpt?.dataset?.w || 512);
+    const extBallH = Number(ballOpt?.dataset?.h || 288);
+    const extBallRoiUrl = (isOmni && ballOpt?.dataset?.roiUrl) ? ballOpt.dataset.roiUrl : null;
+    const extBallRoiW = Number(ballOpt?.dataset?.roiW || 256);
+    const extBallRoiH = Number(ballOpt?.dataset?.roiH || 160);
+    const extBallLabel = ballOpt?.textContent || '';
+    const segOpt = ssel.selectedOptions?.[0];
+    const yoloUrl = isOmni ? null : (segOpt?.value || models.yolo_onnx);
+    const yoloW = Number(segOpt?.dataset?.w || models.yolo_w || 480);
+    const yoloH = Number(segOpt?.dataset?.h || models.yolo_h || 288);
+    if (!courtUrl) {
+      showToast('Missing court ONNX model in /models/', 4000);
+      return;
+    }
+    const bust = extraMeta.cache_bust ? `?t=${Date.now()}` : '';
+    await webgpu.init(courtUrl + bust, yoloUrl ? yoloUrl + bust : null, (msg) => showToast(msg), {
+      court_w: courtW, court_h: courtH, yolo_w: yoloW, yolo_h: yoloH, is_omni: isOmni,
+      ball_step_url: ballStepUrl ? ballStepUrl + bust : null,
+      court_det_url: courtDetUrl ? courtDetUrl + bust : null,
+      ext_ball_url: extBallUrl ? extBallUrl + bust : null,
+      ext_ball_w: extBallW, ext_ball_h: extBallH, ext_ball_label: extBallLabel,
+      ext_ball_roi_url: extBallRoiUrl ? extBallRoiUrl + bust : null,
+      ext_ball_roi_w: extBallRoiW, ext_ball_roi_h: extBallRoiH,
+      ball3d_json_url: models.ball3d_json_url || null,
+      ball3d_bin_url: models.ball3d_bin_url || null,
+      ...extraMeta,
+    });
+    state.webgpuReady = true;
+    liveSpriteTex = new THREE.CanvasTexture(webgpu.spriteCanvas);
+    liveSpriteTex.colorSpace = THREE.SRGBColorSpace;
+    const extTag = webgpu.extBallSession
+      ? (webgpu.extBallLabel.includes('WASB') ? '+WASB' : (webgpu.extBallLabel.includes('ResTrack') ? '+ResTrack' : '+MonoTrack'))
+      : (webgpu.omniBallStepCaptured ? '+BallStep' : '');
+    const accel = webgpu.isOmniMode
+      ? (webgpu.gpuPreprocActive ? ` [GPU-IO+WGSL${extTag}]` : (extTag ? ` [${extTag.slice(1)}]` : ''))
+      : ((webgpu.courtGraphCaptured && webgpu.gpuPreprocActive)
+        ? (webgpu.gpuLineSnapActive ? ' [GC+WGSL+Snap]' : ' [GC+WGSL]')
+        : (webgpu.courtGraphCaptured ? ' [GC]' : ''));
+    $('statBackend').textContent = webgpu.isOmniMode
+      ? `Backend: ${webgpu.provider.toUpperCase()}${accel} · Omni ${webgpu.courtW}×${webgpu.courtH}`
+      : `Backend: ${webgpu.provider.toUpperCase()}${accel} (${webgpu.courtW}×${webgpu.courtH} + ${webgpu.yoloW}×${webgpu.yoloH})`;
+    const warnNote = (webgpu.provider !== 'webgpu' && webgpu.courtCaptureErr) ? ` (${webgpu.courtCaptureErr.slice(0, 90)})` : '';
+    showToast(`${webgpu.isOmniMode ? 'Sim2Rim-Omni ' : ''}${webgpu.provider.toUpperCase()}${accel} ready (${webgpu.courtW}×${webgpu.courtH})${warnNote}`, webgpu.provider === 'webgpu' ? 2200 : 6000);
+  } catch (err) {
+    console.error(err);
+    showToast(`WebGPU init error: ${err.message}`, 5000);
+  } finally {
+    state.webgpuInitPromise = null;
+  }
+  })();
+  state.webgpuInitPromise = run;
+  return run;
+}
+
+async function runLiveInferenceLoop() {
+  if (state.liveLoopActive) return;
+  state.liveLoopActive = true;
+  let lastCourtStr = '--', lastSegStr = '--';
+  let consecErrs = 0;
+  try {
+  while (state.backend === 'webgpu' && state.webgpuReady && !state.clipLoading) {
+    const vid = $('srcVideo');
+    const img = $('srcImg');
+    const srcEl = !img.classList.contains('hidden')
+      ? img
+      : (vid.readyState >= 2 && !vid.paused && !vid.seeking && vid.videoWidth > 0 && vid.videoHeight > 0 ? vid : null);
+    if (srcEl) {
+      const t0 = performance.now();
+      let res = null;
+      try {
+        const liveStride = $('chkDecoupled').checked
+          ? (webgpu.extBallGpuIO?.hasRoi ? 4 : 3)
+          : 1;
+        res = await webgpu.processFrame(
+          srcEl, $('leagueSelect').value, state.showPlayers, liveStride, state.showBall
+        );
+        consecErrs = 0;
+      } catch (err) {
+        consecErrs++;
+        console.error('WebGPU processFrame error:', err);
+        if (consecErrs === 1 || consecErrs % 15 === 0) {
+          showToast(`Frame error: ${err?.message || err}`, 3500);
+        }
+        await new Promise((r) => setTimeout(r, 80));
+        continue;
+      }
+      const dt = performance.now() - t0;
+      if (res && res.timing?.skippedDuplicate) {
+        // Video hasn't decoded a new frame yet (>30 FPS GPU headroom!): yield briefly without distorting FPS or redrawing
+        await new Promise((r) => setTimeout(r, 4));
+        continue;
+      }
+      if (res) {
+        if (res.ok && res.H && scene3d.showFloorTexture) {
+          // Only project live video onto floor if user explicitly toggles "Video Floor" on
+          if (res.timing.ranCourt) scene3d.markLiveFloorDirty();
+          scene3d.updateLiveFloorHomography(res.H, res.floorW, res.floorH, res.hasCustomRoi ? 0.96 : 0.88, res.kappa || 0.0);
+        } else {
+          scene3d.clearLiveFloor();
+        }
+        if (res.teamColors && res.teamColors.length >= 2) {
+          $('dotTeamA').style.background = res.teamColors[0];
+          $('dotTeamB').style.background = res.teamColors[1];
+        }
+        if (liveSpriteTex && res.timing.ranYolo) liveSpriteTex.needsUpdate = true;
+        scene3d.updateFrame({
+          K: res.ok ? res.K : null, R: res.ok ? res.R : null, t: res.ok ? res.t : null,
+          videoW: res.floorW, videoH: res.floorH,
+          players: res.ok ? res.players : [],
+          spriteTexture: liveSpriteTex,
+          spriteSize: res.spriteSize,
+          ball: res.ok ? res.ball : null,
+          teamColors: res.teamColors || null,
+          sceneCut: Boolean(res.sceneCut),
+        });
+        scene3d.render();
+        draw2DOverlay(
+          res.ok ? res.kp57 : null,
+          res.ok ? res.players : [],
+          res.videoW, res.videoH,
+          res.ok ? res.ball : null,
+          res.teamColors || null,
+          res.ok ? { K: res.K, R: res.R, t: res.t, H: res.H, kappa: res.kappa || 0.0, league: $('leagueSelect').value, roi: res.roi || null } : null
+        );
+        const fps = 1000 / Math.max(1, dt);
+        state.fpsEma = state.fpsEma ? state.fpsEma * 0.85 + fps * 0.15 : fps;
+        if (res.timing.isOmni) {
+          if (res.timing.isBallStep) {
+            lastSegStr = `${res.timing.segOnnxMs.toFixed(0)}ms`;
+          } else {
+            lastCourtStr = `${res.timing.courtOnnxMs.toFixed(0)}ms`;
+            if (res.timing.extBallActive && res.timing.segOnnxMs > 0) {
+              lastSegStr = `${res.timing.segOnnxMs.toFixed(0)}ms`;
+            }
+          }
+          const hasFastBall = Boolean(webgpu.extBallSession || webgpu.omniGpuIO?.hasBallStep);
+          const bBase = webgpu.extBallSession ? (webgpu.extBallLabel.includes('WASB') ? 'WASB' : (webgpu.extBallLabel.includes('ResTrack') ? 'ResT' : 'Mono')) : 'Ball';
+          const bLbl = (webgpu.extBallSession && webgpu.lastExtBallDiag?.roi) ? `${bBase}-ROI` : bBase;
+          const rawPStr = (webgpu.extBallSession && webgpu.lastExtBallDiag)
+            ? ` p=${webgpu.lastExtBallDiag.topP.toFixed(2)}`
+            : '';
+          $('statLatency').textContent = (hasFastBall && $('chkDecoupled').checked)
+            ? `Omni:${lastCourtStr} · ${bLbl}:${lastSegStr}${rawPStr}${res.ball ? ' · BALL' : ''}${webgpu.gpuPreprocActive ? '' : ' [CPU-Pre]'}`
+            : `Omni:${res.timing.courtPreMs.toFixed(0)}+${res.timing.courtOnnxMs.toFixed(0)}+${res.timing.segPostMs.toFixed(0)}ms${res.ball ? ' · BALL' : ''}`;
+        } else {
+          if (res.timing.ranCourt) {
+            lastCourtStr = `${res.timing.courtPreMs.toFixed(0)}+${res.timing.courtOnnxMs.toFixed(0)}ms`;
+          }
+          if (res.timing.ranYolo) {
+            lastSegStr = `${res.timing.segPreMs.toFixed(0)}+${res.timing.segOnnxMs.toFixed(0)}+${res.timing.segPostMs.toFixed(0)}ms`;
+          }
+          $('statLatency').textContent = `C:${lastCourtStr} S:${lastSegStr}`;
+        }
+        $('lockDot').className = `dot ${res.ok ? 'ok' : 'warn'}`;
+        $('lockText').textContent = res.ok
+          ? (res.held ? `Held (${webgpu.provider.toUpperCase()})` : `Locked (${webgpu.provider.toUpperCase()})`)
+          : 'No court (cutaway)';
+        $('statFps').textContent = `${state.fpsEma.toFixed(1)} FPS`;
+        $('statPlayers').textContent = `${res.ok ? res.players.length : 0} players`;
+        const kStr = Math.abs(res.kappa || 0) >= 0.004 ? ` · k=${res.kappa > 0 ? '+' : ''}${res.kappa.toFixed(3)}` : '';
+        $('statInliers').textContent = `${res.n_inliers} inl (${res.n_hoop_inliers}h · ${res.n_conf}kp${kStr})`;
+      }
+      if (srcEl === img) break;
+    }
+    // Immediate yield to paint without artificial throttling
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  } finally {
+    state.liveLoopActive = false;
+  }
+}
+
+async function runWebGPUProfile(nFrames = 24, courtEveryN = null) {
+  if (!state.webgpuReady) await initWebGPUModels();
+  const vid = $('srcVideo');
+  if (vid.readyState < 2) {
+    await loadSampleNBAClip();
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  const prevBackend = state.backend;
+  state.backend = 'profiling';
+  while (state.liveLoopActive) await new Promise((r) => setTimeout(r, 15));
+
+  const lg = $('leagueSelect').value;
+  const runPl = state.showPlayers;
+  const runBl = state.showBall;
+  const stride = courtEveryN !== null ? courtEveryN : ($('chkDecoupled').checked ? (webgpu.extBallGpuIO?.hasRoi ? 4 : 3) : 1);
+  const cPre = [], cOnnx = [], cCal = [], cPost = [], sPre = [], sOnnx = [], sPost = [], sNewOnnx = [], b3d = [], panArr = [], d2d = [], d3d = [], tot = [], totInfer = [];
+  let lastInl = 0, lastKp = 0, lastPl = 0, maxPConf = 0, ballFrames = 0, lockedFrames = 0, nSceneCuts = 0, nPanTracked = 0;
+  let extBallRawHits = 0, extBallRoiFrames = 0, extBallNewFrames = 0, extBallNewHits = 0;
+  const extBallTrace = [];
+
+  // Unthrottled 5ms sleep via Blob Web Worker so Chrome never throttles hidden-tab profiling to 1Hz!
+  let sleepWorker = null;
+  try {
+    const sb = new Blob(['onmessage = (e) => setTimeout(() => postMessage(e.data), e.data);'], { type: 'application/javascript' });
+    sleepWorker = new Worker(URL.createObjectURL(sb));
+  } catch (_) {}
+  const fastSleep = (ms) => new Promise((resolve) => {
+    if (sleepWorker) {
+      sleepWorker.onmessage = () => resolve();
+      sleepWorker.postMessage(ms);
+    } else {
+      setTimeout(resolve, ms);
+    }
+  });
+
+  webgpu.resetTracking();
+  showToast(`Profiling ${nFrames} unique frames (stride=${stride}) on ${webgpu.provider.toUpperCase()}...`);
+  const tWall0 = performance.now();
+  let guardLoops = 0;
+  let i = 0;
+  while (i < nFrames && guardLoops < nFrames * 12) {
+    guardLoops++;
+    const t0 = performance.now();
+    const r = await webgpu.processFrame(vid, lg, runPl, stride, runBl);
+    if (r && r.timing?.skippedDuplicate) {
+      await fastSleep(6);
+      continue;
+    }
+    if (r) {
+      const t30 = performance.now();
+      if (r.ok && r.H && scene3d.showFloorTexture) {
+        if (r.timing.ranCourt) scene3d.markLiveFloorDirty();
+        scene3d.updateLiveFloorHomography(r.H, r.floorW, r.floorH, r.hasCustomRoi ? 0.96 : 0.88, r.kappa || 0.0);
+      } else {
+        scene3d.clearLiveFloor();
+      }
+      if (liveSpriteTex && r.timing.ranYolo) liveSpriteTex.needsUpdate = true;
+      scene3d.updateFrame({
+        K: r.ok ? r.K : null, R: r.ok ? r.R : null, t: r.ok ? r.t : null,
+        videoW: r.floorW, videoH: r.floorH,
+        players: r.ok ? r.players : [],
+        spriteTexture: liveSpriteTex,
+        spriteSize: r.spriteSize,
+        ball: r.ok ? r.ball : null,
+      });
+      // Avoid 60Hz WebGL contention against WebGPU ONNX inference while live video is playing
+  // (Even in 'free' camera mode after orbiting, only run 60Hz during active drag/zoom — otherwise runLiveInferenceLoop renders 3D cleanly!)
+  const orbitActive = performance.now() < (scene3d._orbitActiveUntil || 0);
+  const liveWebGpuBusy = state.backend === 'webgpu' && state.liveLoopActive
+    && $('srcImg').classList.contains('hidden') && !$('srcVideo').paused
+    && !scene3d._animatingPreset && !orbitActive;
+  if (!liveWebGpuBusy) {
+    scene3d.render();
+  }
+      const t31 = performance.now();
+      d3d.push(t31 - t30);
+
+      draw2DOverlay(
+        r.ok ? r.kp57 : null, r.ok ? r.players : [], r.videoW, r.videoH, r.ok ? r.ball : null, r.teamColors || null,
+        r.ok ? { K: r.K, R: r.R, t: r.t, H: r.H, kappa: r.kappa || 0.0, league: lg, roi: r.roi || null } : null
+      );
+      d2d.push(performance.now() - t31);
+
+      if (r.timing.isOmni) {
+        if (typeof r.timing.ball3dMs === 'number') b3d.push(r.timing.ball3dMs);
+        if (typeof r.timing.panMs === 'number') panArr.push(r.timing.panMs);
+        if (r.timing.panTracked) nPanTracked++;
+        if (!r.timing.isBallStep) {
+          cPre.push(r.timing.courtPreMs); cOnnx.push(r.timing.courtOnnxMs); cCal.push(r.timing.calibMs); cPost.push(r.timing.segPostMs);
+          totInfer.push(performance.now() - t0);
+        } else {
+          sPre.push(r.timing.courtPreMs); sOnnx.push(r.timing.segOnnxMs); sPost.push(r.timing.segPostMs);
+          const isSame = Boolean(r.timing.extBallActive && webgpu.lastExtBallDiag?.sameFrame);
+          if (!isSame) {
+            sNewOnnx.push(r.timing.segOnnxMs);
+            totInfer.push(performance.now() - t0);
+          }
+          if (r.timing.extBallActive && webgpu.lastExtBallDiag) {
+            if (webgpu.lastExtBallDiag.topP >= 0.35) extBallRawHits++;
+            if (!isSame) {
+              extBallNewFrames++;
+              if (webgpu.lastExtBallDiag.topP >= 0.35) extBallNewHits++;
+              if (webgpu.lastExtBallDiag.roi) extBallRoiFrames++;
+            }
+            if (extBallTrace.length < 30 && !isSame) {
+              extBallTrace.push({
+                i,
+                t: Number((vid.currentTime || 0).toFixed(3)),
+                rawP: webgpu.lastExtBallDiag.topP,
+                p1: webgpu.lastExtBallDiag.p1,
+                p2: webgpu.lastExtBallDiag.p2,
+                sl: webgpu.lastExtBallDiag.sl,
+                roi: Boolean(webgpu.lastExtBallDiag.roi),
+                rawUV: webgpu.lastExtBallDiag.rawUV,
+                nPk: webgpu.lastExtBallDiag.nPeaks,
+                same: isSame,
+                outUV: r.ball?.uv ? [Math.round(r.ball.uv[0]), Math.round(r.ball.uv[1])] : null,
+                occ: Boolean(r.ball?.occluded),
+              });
+            }
+          }
+        }
+      } else {
+        if (r.timing.ranCourt) {
+          cPre.push(r.timing.courtPreMs); cOnnx.push(r.timing.courtOnnxMs); cCal.push(r.timing.calibMs);
+        }
+        if (r.timing.ranYolo) {
+          sPre.push(r.timing.segPreMs); sOnnx.push(r.timing.segOnnxMs); sPost.push(r.timing.segPostMs);
+        }
+      }
+      lastInl = r.n_inliers; lastKp = r.n_conf; lastPl = r.players.length;
+      if (r.sceneCut) nSceneCuts++;
+      if (r.ok) lockedFrames++;
+      if (r.ok && r.ball) ballFrames++;
+      if (r.maxPersonConf > maxPConf) maxPConf = r.maxPersonConf;
+    }
+    tot.push(performance.now() - t0);
+    i++;
+  }
+  if (sleepWorker) { try { sleepWorker.terminate(); } catch (_) {} }
+  const wallMs = performance.now() - tWall0;
+  const gpuWorkMs = tot.reduce((a, b) => a + b, 0);
+  const pct = (a, q = 0.5) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return Number(s[Math.min(s.length - 1, Math.floor(s.length * q))].toFixed(2)); };
+  const med = (a) => pct(a, 0.5);
+  const report = {
+    provider: webgpu.provider,
+    gpuName: webgpu.gpuName,
+    hasShaderF16: webgpu.hasShaderF16,
+    isOmni: webgpu.isOmniMode,
+    hasHmGrid: Boolean(webgpu.courtSession?.outputNames?.includes('ball_hm_grid')),
+    hasTopK: Boolean(webgpu.courtSession?.outputNames?.includes('ball_topk')),
+    courtGraphCaptured: webgpu.courtGraphCaptured,
+    ballStepCaptured: webgpu.omniBallStepCaptured,
+    yoloGraphCaptured: webgpu.yoloGraphCaptured,
+    gpuPreprocActive: webgpu.gpuPreprocActive,
+    gpuPreprocErr: webgpu.gpuPreprocErr,
+    courtCaptureErr: webgpu.courtCaptureErr,
+    yoloCaptureErr: webgpu.yoloCaptureErr,
+    courtModel: $('webModelSelect').selectedOptions?.[0]?.textContent || '',
+    ballModel: webgpu.extBallSession ? (webgpu.extBallLabel || 'ExtBall') : 'Omni BallStep',
+    extBallActive: Boolean(webgpu.extBallSession),
+    extBallGpuIO: Boolean(webgpu.extBallGpuIO),
+    extBallCaptured: Boolean(webgpu.extBallCaptured),
+    extBallErr: webgpu.extBallErr || '',
+    extBallSelfCheck: webgpu.extBallSelfCheck || null,
+    segModel: webgpu.isOmniMode ? '(unified)' : ($('webSegSelect').selectedOptions?.[0]?.textContent || ''),
+    courtEveryN: stride,
+    nFrames,
+    avgFps: Number(((nFrames * 1000) / Math.max(1, gpuWorkMs)).toFixed(1)),
+    wallFps: Number(((nFrames * 1000) / Math.max(1, wallMs)).toFixed(1)),
+    inferFps: totInfer.length ? Number((1000 / (totInfer.reduce((a, b) => a + b, 0) / totInfer.length)).toFixed(1)) : 0,
+    ballStepNewOnnxMs: med(sNewOnnx),
+    extBallNewFrames,
+    extBallNewHits,
+    medFrameMs: med(tot),
+    p95FrameMs: pct(tot, 0.95),
+    maxFrameMs: pct(tot, 1.0),
+    courtPreMs: med(cPre),
+    courtOnnxMs: med(cOnnx),
+    courtOnnxP95Ms: pct(cOnnx, 0.95),
+    calibMs: med(cCal),
+    omniPostMs: med(cPost),
+    ballStepPreMs: med(sPre),
+    ballStepOnnxMs: med(sOnnx),
+    ballStepOnnxP95Ms: pct(sOnnx, 0.95),
+    ballStepPostMs: med(sPost),
+    ball3dMs: med(b3d),
+    ball3dP95Ms: pct(b3d, 0.95),
+    panMs: med(panArr),
+    panP95Ms: pct(panArr, 0.95),
+    ball3dActive: Boolean(webgpu.ball3dSession),
+    gpuPanTrackActive: Boolean(webgpu.gpuPanTrackActive),
+    nPanTracked,
+    scene3dMs: med(d3d),
+    draw2dMs: med(d2d),
+    nFullFrames: cOnnx.length,
+    nBallStepFrames: sOnnx.length,
+    nSceneCuts,
+    lockedFrames,
+    ballFrames,
+    extBallRawHits,
+    extBallRoiFrames,
+    omniCourtDetOnly: Boolean(webgpu.omniCourtDetOnly),
+    extBallHasRoi: Boolean(webgpu.extBallGpuIO?.hasRoi),
+    extBallTrace,
+    inliers: lastInl,
+    kpConf: lastKp,
+    players: lastPl,
+    maxPersonConf: Number(maxPConf.toFixed(3)),
+  };
+  window.__lastProfile = report;
+  console.log('WEBGPU_PROFILE:', JSON.stringify(report));
+  fetch('/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'manual_profile', timestamp: new Date().toISOString(), clip: $('webClipSelect')?.selectedOptions?.[0]?.textContent || '', results: [report] }, null, 2),
+  }).catch(() => {});
+  showToast(`Profile: ${report.avgFps} FPS (p95 ${report.p95FrameMs}ms) | Omni=${report.courtOnnxMs}ms Ball=${report.ballStepOnnxMs}ms B3D=${report.ball3dMs}ms 3D=${report.scene3dMs}ms`, 8000);
+
+  state.backend = prevBackend;
+  if (state.backend === 'webgpu') runLiveInferenceLoop();
+  return report;
+}
+
+async function loadSampleNBAClip(explicitUrl = null, explicitStart = null) {
+  if (!state.webgpuReady) await initWebGPUModels();
+  // Cleanly stop any in-flight inference frame BEFORE mutating video source or resetting GPU buffers!
+  state.clipLoading = true;
+  const vid = $('srcVideo');
+  vid.pause();
+  let waitMs = 0;
+  while (state.liveLoopActive && waitMs < 1500) {
+    await new Promise((r) => setTimeout(r, 15));
+    waitMs += 15;
+  }
+  try {
+    const csel = $('webClipSelect');
+    const chosenOpt = csel?.selectedOptions?.[0];
+    const clipUrl = explicitUrl || chosenOpt?.value || '/bundles/suns_mavs_yt_30fps/source.mp4';
+    const startS = explicitStart != null ? Number(explicitStart) : Number(chosenOpt?.dataset?.start ?? 0);
+    webgpu.resetTracking();
+    scene3d.resetEntities();
+    $('srcImg').classList.add('hidden');
+    vid.classList.remove('hidden');
+    vid.srcObject = null;
+    vid.src = clipUrl;
+    vid.load();
+    await new Promise((resolve) => {
+      let done = false;
+      const fin = () => { if (!done) { done = true; resolve(); } };
+      vid.addEventListener('loadeddata', fin, { once: true });
+      vid.addEventListener('error', fin, { once: true });
+      setTimeout(fin, 4000);
+    });
+    if (Number.isFinite(startS) && startS > 0 && vid.duration && startS < vid.duration) {
+      vid.currentTime = startS;
+    }
+    await vid.play().catch((e) => console.warn('Video play warning:', e));
+    syncWebPlayBtn();
+    scene3d.setLiveVideoSource(webgpu.floorCanvas);
+  } finally {
+    state.clipLoading = false;
+  }
+  if (state.backend === 'webgpu' && state.webgpuReady) runLiveInferenceLoop();
+}
+function syncWebPlayBtn() {
+  const btn = $('btnWebPlayPause');
+  const vid = $('srcVideo');
+  const hasVid = !$('srcVideo').classList.contains('hidden') && (Boolean(vid.src) || Boolean(vid.srcObject));
+  btn.classList.toggle('hidden', !hasVid);
+  btn.textContent = vid.paused ? 'Play' : 'Pause';
+}
+window.__runWebGPUProfile = runWebGPUProfile;
+window.__loadSampleNBAClip = loadSampleNBAClip;
+
+// ---------- UI Event Wiring ----------
+
+$('backendTabs').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-backend]');
+  if (!btn) return;
+  const mode = btn.dataset.backend;
+  if (mode === state.backend) return;
+  state.backend = mode;
+  document.querySelectorAll('#backendTabs button').forEach((b) => b.classList.toggle('active', b === btn));
+  $('pythonControls').classList.toggle('hidden', mode !== 'python');
+  $('webgpuControls').classList.toggle('hidden', mode !== 'webgpu');
+
+  if (mode === 'python') {
+    state.playing = false;
+    scene3d.clearLiveFloor();
+    if (state.manifest) await loadPythonBundle(state.bundleBase);
+  } else {
+    state.playing = false;
+    $('srcVideo').pause();
+    webgpu.resetTracking();
+    scene3d.clearLiveFloor();
+    if (!state.webgpuReady) await initWebGPUModels();
+    runLiveInferenceLoop();
+  }
+});
+
+$('bundleSelect').addEventListener('change', (e) => loadPythonBundle(e.target.value));
+$('btnPlayPause').addEventListener('click', () => {
+  state.playing = !state.playing;
+  $('btnPlayPause').textContent = state.playing ? 'Pause' : 'Play';
+  const vid = $('srcVideo');
+  if (state.playing) {
+    vid.playbackRate = state.speed;
+    vid.play().catch(() => {});
+  } else {
+    vid.pause();
+  }
+});
+$('frameScrub').addEventListener('input', (e) => {
+  state.playing = false;
+  $('btnPlayPause').textContent = 'Play';
+  $('srcVideo').pause();
+  applyPythonFrame(Number(e.target.value), true);
+});
+$('speedSelect').addEventListener('change', (e) => {
+  state.speed = Number(e.target.value);
+  $('srcVideo').playbackRate = state.speed;
+});
+
+$('btnLoadSampleNBA').addEventListener('click', () => loadSampleNBAClip());
+$('webClipSelect').addEventListener('change', () => loadSampleNBAClip());
+$('btnWebPlayPause').addEventListener('click', async () => {
+  const vid = $('srcVideo');
+  if (vid.paused) {
+    await vid.play().catch(() => {});
+    runLiveInferenceLoop();
+  } else {
+    vid.pause();
+  }
+  syncWebPlayBtn();
+});
+$('srcVideo').addEventListener('play', syncWebPlayBtn);
+$('srcVideo').addEventListener('pause', syncWebPlayBtn);
+$('btnProfileWebGPU').addEventListener('click', () => runWebGPUProfile(24));
+$('webModelSelect').addEventListener('change', async () => {
+  await initWebGPUModels(true);
+  runLiveInferenceLoop();
+});
+$('webSegSelect').addEventListener('change', async () => {
+  await initWebGPUModels(true);
+  runLiveInferenceLoop();
+});
+$('webBallSelect').addEventListener('change', async () => {
+  await initWebGPUModels(true);
+  runLiveInferenceLoop();
+});
+$('btnResetMosaic').addEventListener('click', () => { webgpu.resetTracking(); scene3d.clearLiveFloor(); scene3d.resetEntities(); });
+$('rngConf').addEventListener('input', (e) => {
+  const v = Number(e.target.value);
+  webgpu.detConfPlayer = v;
+  webgpu.detConfRef = Math.max(0.48, v - 0.02);
+  $('lblConf').textContent = v.toFixed(2);
+});
+$('rngNms').addEventListener('input', (e) => {
+  const v = Number(e.target.value);
+  webgpu.detNmsIou = v;
+  webgpu.detContainment = Math.min(0.88, v + 0.25);
+  $('lblNms').textContent = v.toFixed(2);
+});
+$('fileInput').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  if (!state.webgpuReady) await initWebGPUModels();
+  webgpu.resetTracking();
+  const url = URL.createObjectURL(file);
+  if (file.type.startsWith('image/')) {
+    $('srcVideo').pause();
+    $('srcVideo').classList.add('hidden');
+    syncWebPlayBtn();
+    const img = $('srcImg');
+    img.classList.remove('hidden');
+    img.onload = () => {
+      scene3d.setLiveVideoSource(webgpu.floorCanvas);
+      runLiveInferenceLoop();
+    };
+    img.src = url;
+  } else {
+    $('srcImg').classList.add('hidden');
+    const vid = $('srcVideo');
+    vid.classList.remove('hidden');
+    vid.srcObject = null;
+    vid.src = url;
+    await vid.play();
+    syncWebPlayBtn();
+    scene3d.setLiveVideoSource(webgpu.floorCanvas);
+    runLiveInferenceLoop();
+  }
+});
+$('btnCaptureTab').addEventListener('click', async () => {
+  try {
+    if (!state.webgpuReady) await initWebGPUModels();
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+    webgpu.resetTracking();
+    $('srcImg').classList.add('hidden');
+    const vid = $('srcVideo');
+    vid.classList.remove('hidden');
+    vid.src = '';
+    vid.srcObject = stream;
+    await vid.play();
+    scene3d.setLiveVideoSource(webgpu.floorCanvas);
+    showToast('Tab captured! Click "Crop ROI" and drag over the video player to ignore sidebars.', 4500);
+    runLiveInferenceLoop();
+  } catch (err) {
+    showToast(`Capture cancelled: ${err.message}`, 2500);
+  }
+});
+
+// Interactive drag-to-crop ROI on Broadcast pane (for YouTube / non-fullscreen tab captures!)
+const setCropMode = (on) => {
+  state.cropMode = on;
+  $('btnCropRoi').classList.toggle('active', on);
+  const ov = $('overlay2d');
+  ov.style.pointerEvents = on ? 'auto' : 'none';
+  ov.style.cursor = on ? 'crosshair' : 'default';
+  if (on) showToast('Drag a rectangle over the video player to crop out sidebars/comments.', 3500);
+};
+$('btnCropRoi').addEventListener('click', () => setCropMode(!state.cropMode));
+$('btnClearRoi').addEventListener('click', () => {
+  state.cropRoi = null;
+  state.cropDrag = null;
+  webgpu.setCropRoi(null);
+  $('btnClearRoi').classList.add('hidden');
+  setCropMode(false);
+  redraw2DOverlay();
+  showToast('Crop ROI cleared (using full frame)', 1800);
+});
+(() => {
+  const ov = $('overlay2d');
+  const normPt = (e) => {
+    const r = ov.getBoundingClientRect();
+    return [
+      Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))),
+      Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height))),
+    ];
+  };
+  ov.addEventListener('pointerdown', (e) => {
+    if (!state.cropMode) return;
+    ov.setPointerCapture(e.pointerId);
+    const [x, y] = normPt(e);
+    state.cropDrag = { x0: x, y0: y, x1: x, y1: y };
+    redraw2DOverlay();
+  });
+  ov.addEventListener('pointermove', (e) => {
+    if (!state.cropDrag) return;
+    const [x, y] = normPt(e);
+    state.cropDrag.x1 = x;
+    state.cropDrag.y1 = y;
+    redraw2DOverlay();
+  });
+  ov.addEventListener('pointerup', (e) => {
+    if (!state.cropDrag) return;
+    const d = state.cropDrag;
+    state.cropDrag = null;
+    const roi = {
+      x: Math.min(d.x0, d.x1),
+      y: Math.min(d.y0, d.y1),
+      w: Math.abs(d.x1 - d.x0),
+      h: Math.abs(d.y1 - d.y0),
+    };
+    if (roi.w >= 0.08 && roi.h >= 0.08) {
+      state.cropRoi = roi;
+      webgpu.setCropRoi(roi);
+      $('btnClearRoi').classList.remove('hidden');
+      showToast(`Crop ROI locked (${Math.round(roi.w * 100)}% × ${Math.round(roi.h * 100)}%)`, 2200);
+    }
+    setCropMode(false);
+    redraw2DOverlay();
+  });
+})();
+
+$('leagueSelect').addEventListener('change', (e) => {
+  const lg = e.target.value;
+  $('leagueBadge').textContent = lg.toUpperCase();
+  scene3d.buildCourt(lg);
+  if (state.backend === 'webgpu') webgpu.resetTracking();
+});
+
+document.querySelectorAll('.cam-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    scene3d.setCameraMode(btn.dataset.cam);
+    setCamButton(btn.dataset.cam);
+  });
+});
+
+$('chkFloor').addEventListener('change', (e) => { scene3d.showFloorTexture = e.target.checked; });
+$('chkLines').addEventListener('change', (e) => {
+  scene3d.showLines = e.target.checked;
+  state.showLines2d = e.target.checked;
+  updateSrcLabel();
+  redraw2DOverlay();
+});
+$('chkHoops').addEventListener('change', (e) => { scene3d.showHoops = e.target.checked; });
+$('chkPlayers').addEventListener('change', (e) => {
+  state.showPlayers = e.target.checked;
+  scene3d.showPlayers = e.target.checked;
+  if (!e.target.checked) scene3d.resetEntities();
+  updateSrcLabel();
+  redraw2DOverlay();
+});
+$('chkBall').addEventListener('change', (e) => {
+  state.showBall = e.target.checked;
+  scene3d.showBall = e.target.checked;
+  updateSrcLabel();
+  redraw2DOverlay();
+});
+$('chkKp2d').addEventListener('change', (e) => {
+  state.showKp2d = e.target.checked;
+  updateSrcLabel();
+  redraw2DOverlay();
+});
+$('chkSplit').addEventListener('change', (e) => {
+  $('broadcastPane').classList.toggle('hidden', !e.target.checked);
+  setTimeout(() => scene3d.resize(), 20);
+});
+
+// Keyboard shortcuts: Space = Play/Pause, Left/Right = step frame
+window.addEventListener('keydown', (e) => {
+  if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  if (state.backend === 'webgpu') {
+    if (e.code === 'Space' && !$('btnWebPlayPause').classList.contains('hidden')) {
+      e.preventDefault();
+      $('btnWebPlayPause').click();
+    }
+    return;
+  }
+  if (state.backend !== 'python' || !state.manifest) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    $('btnPlayPause').click();
+  } else if (e.code === 'ArrowRight') {
+    e.preventDefault();
+    state.playing = false; $('btnPlayPause').textContent = 'Play'; $('srcVideo').pause();
+    applyPythonFrame(state.frameIdx + 1, true);
+  } else if (e.code === 'ArrowLeft') {
+    e.preventDefault();
+    state.playing = false; $('btnPlayPause').textContent = 'Play'; $('srcVideo').pause();
+    applyPythonFrame(state.frameIdx - 1, true);
+  }
+});
+
+// ---------- 60 FPS Render & Playback Loop ----------
+
+let renderFpsCounter = 0, renderFpsLast = performance.now();
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dtSec = Math.min(0.1, (now - state.lastTick) / 1000);
+  state.lastTick = now;
+
+  if (state.backend === 'python' && state.playing && state.manifest) {
+    const m = state.manifest;
+    const vid = $('srcVideo');
+    if (vid.readyState >= 2 && !m.video.is_image_sequence) {
+      const targetIdx = Math.floor(vid.currentTime * m.video.fps) % m.frames.length;
+      if (targetIdx !== state.frameIdx) applyPythonFrame(targetIdx, false);
+    } else {
+      state.frameAcc += dtSec * m.video.fps * state.speed;
+      if (state.frameAcc >= 1) {
+        const step = Math.floor(state.frameAcc);
+        state.frameAcc -= step;
+        applyPythonFrame((state.frameIdx + step) % m.frames.length, true);
+      }
+    }
+  }
+
+  // Avoid 60Hz WebGL contention against WebGPU ONNX inference while live video is playing
+  // (Even in 'free' camera mode after orbiting, only run 60Hz during active drag/zoom — otherwise runLiveInferenceLoop renders 3D cleanly!)
+  const orbitActive = performance.now() < (scene3d._orbitActiveUntil || 0);
+  const liveWebGpuBusy = state.backend === 'webgpu' && state.liveLoopActive
+    && $('srcImg').classList.contains('hidden') && !$('srcVideo').paused
+    && !scene3d._animatingPreset && !orbitActive;
+  if (!liveWebGpuBusy) {
+    scene3d.render();
+  }
+  renderFpsCounter++;
+  if (now - renderFpsLast >= 500) {
+    if (state.backend === 'python') {
+      const rFps = (renderFpsCounter * 1000) / (now - renderFpsLast);
+      $('statFps').textContent = `${rFps.toFixed(0)} FPS`;
+    }
+    renderFpsCounter = 0;
+    renderFpsLast = now;
+  }
+}
+requestAnimationFrame(animate);
+
+// Auto-discover available Python GPU bundles on startup (skip in ?autoprofile=1 mode)
+const isAutoProfile = new URLSearchParams(window.location.search).get('autoprofile') === '1';
+if (!isAutoProfile) discoverBundles();
+
+// Autonomous RTX 3050 WebGPU benchmark loop (?autoprofile=1):
+// Always starts /api/version watcher FIRST, posts incremental results & any errors to /api/profile.
+if (isAutoProfile) {
+  (async () => {
+    let ver0 = '';
+    try {
+      ver0 = (await (await fetch('/api/version')).json()).version;
+    } catch (_) {}
+    // Start version watcher FIRST via unthrottled Blob Web Worker so Chrome never throttles background reloads to 60s!
+    const checkVer = async () => {
+      try {
+        const v = (await (await fetch('/api/version')).json()).version;
+        if (ver0 && v !== ver0) window.location.reload();
+      } catch (_) {}
+    };
+    try {
+      const wBlob = new Blob(['setInterval(() => postMessage(1), 2500);'], { type: 'application/javascript' });
+      const wPoll = new Worker(URL.createObjectURL(wBlob));
+      wPoll.onmessage = checkVer;
+    } catch (_) {
+      setInterval(checkVer, 3000);
+    }
+
+    const postProfile = async (obj) => {
+      try {
+        await fetch('/api/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(obj, null, 2),
+        });
+      } catch (_) {}
+    };
+
+    try {
+      // Switch UI to WebGPU controls cleanly without triggering duplicate init race
+      state.backend = 'webgpu';
+      state.playing = false;
+      document.querySelectorAll('#backendTabs button').forEach((b) => b.classList.toggle('active', b.dataset.backend === 'webgpu'));
+      $('pythonControls').classList.add('hidden');
+      $('webgpuControls').classList.remove('hidden');
+
+      await fetchWebModelsCatalog(true);
+      const cSel = $('webModelSelect');
+      const bSel = $('webBallSelect');
+      const clipSel = $('webClipSelect');
+
+      // Select Luka Doncic 720p clip so autoprofile tests the exact mid-air 3-pointer arc (t = 7.2s..9.0s)!
+      const doncicIdx = Array.from(clipSel.options).findIndex((o) => o.value.includes('02_doncic'));
+      const clipUrl = doncicIdx >= 0 ? clipSel.options[doncicIdx].value : '/clips/02_doncic_wcf_gamewinner_720p.mp4';
+      if (doncicIdx >= 0) clipSel.selectedIndex = doncicIdx;
+
+      $('srcImg').classList.add('hidden');
+      const vid = $('srcVideo');
+      vid.muted = true;
+      vid.classList.remove('hidden');
+      vid.srcObject = null;
+      vid.src = clipUrl;
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        vid.addEventListener('loadeddata', done, { once: true });
+        setTimeout(done, 4000);
+        vid.load();
+      });
+      scene3d.setLiveVideoSource(webgpu.floorCanvas);
+
+      const seekTo = async (sec) => {
+        await new Promise((resolve) => {
+          const done = () => resolve();
+          vid.addEventListener('seeked', done, { once: true });
+          setTimeout(done, 1000);
+          vid.currentTime = sec;
+        });
+        await vid.play().catch(() => {});
+        await new Promise((r) => setTimeout(r, 80));
+      };
+
+      const results = [];
+      // Final verification of Pruned Omni Court+Det + MonoTrack ROI 224x144 (2-miss tolerance) on Luka Doncic 3pt arc + Suns @ Nuggets!
+      const plan = [
+        { ci: 0, bi: 0, clipMatch: '02_doncic', startSec: 6.9, nFrames: 48, stride: 3, tag: 'ROI224_Doncic_Stride3' },
+        { ci: 0, bi: 0, clipMatch: '02_doncic', startSec: 6.9, nFrames: 48, stride: 4, tag: 'ROI224_Doncic_Stride4' },
+        { ci: 0, bi: 0, clipMatch: '01_suns',   startSec: 2.0, nFrames: 48, stride: 4, tag: 'ROI224_SunsNuggets_Stride4' },
+      ];
+      let loadedClipMatch = '02_doncic';
+      for (const { ci, bi, clipMatch, startSec, nFrames, stride, tag } of plan) {
+        if (ci >= cSel.options.length || (bSel && bi >= bSel.options.length)) continue;
+        if (clipMatch && clipMatch !== loadedClipMatch) {
+          const idxC = Array.from(clipSel.options).findIndex((o) => o.value.includes(clipMatch));
+          if (idxC >= 0) {
+            clipSel.selectedIndex = idxC;
+            vid.src = clipSel.options[idxC].value;
+            await new Promise((resolve) => {
+              vid.addEventListener('loadeddata', resolve, { once: true });
+              setTimeout(resolve, 4000);
+              vid.load();
+            });
+            loadedClipMatch = clipMatch;
+          }
+        }
+        cSel.selectedIndex = ci;
+        if (bSel) bSel.selectedIndex = bi;
+        await initWebGPUModels(true, { force_graph_capture: false, force_ball_step_gc: false });
+        if (!state.webgpuReady) {
+          results.push({ tag, error: 'init_failed' });
+          await postProfile({ version: ver0, timestamp: new Date().toISOString(), status: 'running', results });
+          continue;
+        }
+        try {
+          await seekTo(startSec);
+          const rep = await runWebGPUProfile(nFrames, stride);
+          rep.tag = tag;
+          results.push(rep);
+        } catch (eRun) {
+          results.push({ tag, error: String(eRun?.message || eRun) });
+        }
+        await postProfile({ version: ver0, timestamp: new Date().toISOString(), status: 'running', results });
+      }
+      // Pause video and stop live loop while idle so background tab uses 0% GPU until next code edit reloads it
+      state.backend = 'idle';
+      vid.pause();
+      await postProfile({ version: ver0, timestamp: new Date().toISOString(), status: 'done', results });
+      showToast(`Autoprofile DONE (${results.length} runs). Idle & watching for updates...`, 8000);
+    } catch (err) {
+      console.error('Autoprofile error:', err);
+      await postProfile({ version: ver0, timestamp: new Date().toISOString(), status: 'error', error: String(err), stack: err?.stack || '' });
+    }
+  })();
+}
+</script>
+</body>
+</html>
