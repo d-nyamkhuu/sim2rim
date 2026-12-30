@@ -1,4 +1,4 @@
-// Browser-Native ONNX WebGPU (+ WASM fallback) Backend for 57-kp DINOv3 Court + YOLO11n-seg.
+// Browser-Native ONNX WebGPU Backend for 57-kp DINOv3 Court + YOLO11n-seg.
 // Optimized for real-time 60 FPS UI smoothness:
 //  - Zero CPU floor-unwarp loop (court floor is projected directly on GPU via Three.js ShaderMaterial)
 //  - 60x faster player mask compositing (computes masks in tiny native prototype space + GPU destination-in)
@@ -10,6 +10,7 @@ import { Ball3DCausalEngine } from './ball3d_lifter.js';
 
 const IMAGENET_MEAN = [0.485, 0.456, 0.406];
 const IMAGENET_STD = [0.229, 0.224, 0.225];
+const UNIFORM_SAMPLE = { left: 0.22, top: 0.39, right: 0.78, bottom: 0.65 };
 const HOOP_SET = new Set([29, 30, 31, 32, 33, 52, 53, 54, 55, 56]);
 // Center-circle rim (7..10) is covered by giant 3-4m team logos on NBA courts; hashes (27,28,50,51) vary across broadcasts.
 // Keep midcourt line landmarks (4=midcourt_near, 5=midcourt_far, 6=center) at full weight!
@@ -94,7 +95,7 @@ export function invert3x3(m) {
   return [[A / det, D / det, G / det], [B / det, E / det, H / det], [C / det, F / det, I / det]];
 }
 
-function projectH(H, x, y) {
+export function projectH(H, x, y) {
   const w = H[2][0] * x + H[2][1] * y + H[2][2];
   if (Math.abs(w) < 1e-9) return [1e9, 1e9];
   return [(H[0][0] * x + H[0][1] * y + H[0][2]) / w, (H[1][0] * x + H[1][1] * y + H[1][2]) / w];
@@ -156,7 +157,7 @@ function projectDistortedH(H, x, y, cx, cy, invHalfW, kappa) {
   return [cx + du * sc, cy + dv * sc];
 }
 
-function undistortPixelJS(u, v, cx, cy, invHalfW, kappa) {
+export function undistortPixelJS(u, v, cx, cy, invHalfW, kappa) {
   if (!kappa || Math.abs(kappa) < 1e-6) return [u, v];
   const du = u - cx, dv = v - cy;
   let ux = du, uy = dv;
@@ -1041,6 +1042,66 @@ export function buildBall3DFrameFeaturesJS(
   return feat;
 }
 
+// Rectangular Hungarian assignment. An extra column per track lets it stay unmatched,
+// and infinite costs keep physically implausible pairs out of the assignment.
+function assignPlayers(trackCount, detectionCount, cost, unmatchedCost) {
+  if (!trackCount || !detectionCount) return [];
+  const costs = Array.from({ length: trackCount }, (_, track) =>
+    Array.from({ length: detectionCount }, (_, detection) => cost(track, detection)));
+  const columnCount = detectionCount + trackCount;
+  const rowPotential = new Float64Array(trackCount + 1);
+  const columnPotential = new Float64Array(columnCount + 1);
+  const rowForColumn = new Int32Array(columnCount + 1);
+  const previousColumn = new Int32Array(columnCount + 1);
+
+  for (let row = 1; row <= trackCount; row++) {
+    rowForColumn[0] = row;
+    const distance = new Float64Array(columnCount + 1).fill(Infinity);
+    const visited = new Uint8Array(columnCount + 1);
+    let column = 0;
+    do {
+      visited[column] = 1;
+      const assignedRow = rowForColumn[column];
+      let delta = Infinity;
+      let nextColumn = 0;
+      for (let candidate = 1; candidate <= columnCount; candidate++) {
+        if (visited[candidate]) continue;
+        const pairCost = candidate <= detectionCount ? costs[assignedRow - 1][candidate - 1] : unmatchedCost;
+        const reducedCost = pairCost - rowPotential[assignedRow] - columnPotential[candidate];
+        if (reducedCost < distance[candidate]) {
+          distance[candidate] = reducedCost;
+          previousColumn[candidate] = column;
+        }
+        if (distance[candidate] < delta) {
+          delta = distance[candidate];
+          nextColumn = candidate;
+        }
+      }
+      for (let candidate = 0; candidate <= columnCount; candidate++) {
+        if (visited[candidate]) {
+          rowPotential[rowForColumn[candidate]] += delta;
+          columnPotential[candidate] -= delta;
+        } else {
+          distance[candidate] -= delta;
+        }
+      }
+      column = nextColumn;
+    } while (rowForColumn[column] !== 0);
+
+    while (column !== 0) {
+      const previous = previousColumn[column];
+      rowForColumn[column] = rowForColumn[previous];
+      column = previous;
+    }
+  }
+
+  const pairs = [];
+  for (let column = 1; column <= detectionCount; column++) {
+    if (rowForColumn[column]) pairs.push([rowForColumn[column] - 1, column - 1]);
+  }
+  return pairs;
+}
+
 export class WebGPUBackend {
   constructor() {
     this.ort = null;
@@ -1071,7 +1132,7 @@ export class WebGPUBackend {
     this.lastBallStepCal = null;
     this.omniPlayerTracks = [];
     this._nextOmniTrackId = 1;
-    this.lastPlayerStepMs = 0;
+    this.lastPlayerStepMs = null;
     this.omniBallArc = [];
     this.ball3dSession = null;
     this.ball3dSeq = new Float32Array(BALL3D_SEQ_LEN * BALL3D_FEAT_DIM);
@@ -1094,9 +1155,9 @@ export class WebGPUBackend {
     this.yoloCtx = this.yoloCanvas.getContext('2d', { willReadFrequently: true });
     this.yoloBuf = null;
 
-    // Compact 160x90 canvas for background-subtracted CIE Lab jersey-color team classification (4x faster readback!)
+    // Keep enough detail to separate the uniform from arms and floor pixels in small player boxes.
     this.colorCanvas = document.createElement('canvas');
-    this.colorCanvas.width = 160; this.colorCanvas.height = 90;
+    this.colorCanvas.width = 320; this.colorCanvas.height = 180;
     this.colorCtx = this.colorCanvas.getContext('2d', { willReadFrequently: true });
     this.colorFrameTick = 0;
     // Tunable Omni player/referee NMS & filtering parameters (visually verified across 3 NBA games!)
@@ -2136,7 +2197,7 @@ export class WebGPUBackend {
       [inName]: new this.ort.Tensor('float32', this.extBallRingCpu, [1, 9, bh, bw]),
     });
     const outName = this.extBallSession.outputNames[0] || 'heatmaps';
-    const hm = res[outName].data;
+    const hm = await res[outName].getData(true);
     const off = 2 * plane;
     let bestV = 0, bestIdx = -1;
     for (let i = 0; i < plane; i++) {
@@ -2963,83 +3024,43 @@ export class WebGPUBackend {
       throw new Error('onnxruntime-web (window.ort) failed to load.');
     }
     this.ort = window.ort;
-    // Enable multi-threaded WASM if fallback happens
-    if (this.ort.env?.wasm) {
-      this.ort.env.wasm.numThreads = Math.min(8, navigator.hardwareConcurrency || 4);
-      this.ort.env.wasm.simd = true;
-    }
-    // Request discrete high-performance GPU on dual-GPU laptops (instead of power-saving Intel iGPU)
-    if (this.ort.env?.webgpu) {
-      this.ort.env.webgpu.powerPreference = 'high-performance';
-    }
-
-    let hasWebGPU = false;
-    this.gpuName = 'CPU';
-    if (navigator.gpu) {
-      try {
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-        if (adapter) {
-          hasWebGPU = true;
-          this.hasShaderF16 = Boolean(adapter.features && adapter.features.has('shader-f16'));
-          const info = adapter.info || (adapter.requestAdapterInfo ? await adapter.requestAdapterInfo() : {});
-          this.gpuName = info.description || info.device || info.vendor || 'WebGPU';
-        }
-      } catch (e) {
-        console.warn('WebGPU adapter query failed:', e);
-      }
-    }
-    const providers = hasWebGPU ? ['webgpu', 'wasm'] : ['wasm'];
-    this.provider = hasWebGPU ? 'webgpu' : 'wasm';
+    const adapter = meta.adapter ?? await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) throw new Error('WebGPU is unavailable in this browser or on this device.');
+    this.hasShaderF16 = adapter.features.has('shader-f16');
+    this.gpuName = adapter.info?.description || adapter.info?.device || 'WebGPU';
+    this.ort.env.webgpu.powerPreference = 'high-performance';
 
     // Set input dims from server metadata (fallback 640x384 for Omni; 320x192 / 384x224 / 512x288 for Court)
     const cw = meta.court_w || (this.isOmniMode ? 640 : (courtModelUrl.includes('320') ? 320 : (courtModelUrl.includes('384') ? 384 : 512)));
     const ch = meta.court_h || (this.isOmniMode ? 384 : (courtModelUrl.includes('320') ? 192 : (courtModelUrl.includes('384') ? 224 : 288)));
     this._resizeCourtBuf(cw, ch);
 
-    const createFastSession = async (url, label, allowCapture = true) => {
+    const createFastSession = async (url, label, allowCapture = true, gpuBuffers = false) => {
+      const options = { executionProviders: ['webgpu'], graphOptimizationLevel: 'all' };
       let capErr = '';
-      if (hasWebGPU) {
-        if (allowCapture) {
-          try {
-            const s = await this.ort.InferenceSession.create(url, {
-              executionProviders: ['webgpu'],
-              graphOptimizationLevel: 'all',
-              enableGraphCapture: true,
-              preferredOutputLocation: 'gpu-buffer',
-            });
-            return { session: s, provider: 'webgpu', captured: true, capErr: '' };
-          } catch (errCap) {
-            capErr = String(errCap?.message || errCap);
-            console.warn(`${label}: WebGPU graph capture unavailable:`, capErr);
-          }
-        }
+      if (allowCapture) {
         try {
-          const s = await this.ort.InferenceSession.create(url, {
-            executionProviders: ['webgpu'],
-            graphOptimizationLevel: 'all',
-            preferredOutputLocation: 'gpu-buffer',
+          const session = await this.ort.InferenceSession.create(url, {
+            ...options, enableGraphCapture: true, preferredOutputLocation: 'gpu-buffer',
           });
-          return { session: s, provider: 'webgpu', captured: false, gpuIo: true, capErr };
-        } catch (errGpu) {
-          capErr += ' | gpu-io: ' + String(errGpu?.message || errGpu);
-          console.warn(`${label}: WebGPU GPU-IO unavailable, retrying standard WebGPU:`, errGpu?.message || errGpu);
-        }
-        try {
-          const s = await this.ort.InferenceSession.create(url, {
-            executionProviders: ['webgpu'],
-            graphOptimizationLevel: 'all',
-          });
-          return { session: s, provider: 'webgpu', captured: false, gpuIo: false, capErr };
-        } catch (errGpu2) {
-          capErr += ' | gpu: ' + String(errGpu2?.message || errGpu2);
-          console.warn(`${label}: WebGPU unavailable, falling back to WASM:`, errGpu2?.message || errGpu2);
+          return { session, provider: 'webgpu', captured: true, capErr };
+        } catch (error) {
+          capErr = error.message;
+          console.warn(`${label}: WebGPU graph capture unavailable:`, capErr);
         }
       }
-      const s = await this.ort.InferenceSession.create(url, {
-        executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all',
-      });
-      return { session: s, provider: 'wasm', captured: false, capErr };
+      if (gpuBuffers) {
+        try {
+          const session = await this.ort.InferenceSession.create(url, {
+            ...options, preferredOutputLocation: 'gpu-buffer',
+          });
+          return { session, provider: 'webgpu', captured: false, capErr };
+        } catch (error) {
+          console.warn(`${label}: GPU-buffer output unavailable, using standard WebGPU:`, error.message);
+        }
+      }
+      const session = await this.ort.InferenceSession.create(url, options);
+      return { session, provider: 'webgpu', captured: false, capErr };
     };
 
     // On ORT Web 1.31.1, GPU-bound I/O (preferredOutputLocation:'gpu-buffer') is fast & rock-solid for Omni without GraphCapture!
@@ -3050,7 +3071,7 @@ export class WebGPUBackend {
     this.omniCourtDetOnly = usePrunedCourtDet;
     const allowGC = this.isOmniMode ? Boolean(meta.force_graph_capture) : !meta.no_graph_capture;
     onStatus(`Loading ${this.isOmniMode ? (usePrunedCourtDet ? 'Sim2Rim-Omni Fast Court+Det' : 'Sim2Rim-Omni') : 'Court'} ${cw}×${ch} (${allowGC ? 'WebGPU GraphCapture' : 'WebGPU GPU-IO'})...`);
-    const cInit = await createFastSession(effectiveCourtUrl, this.isOmniMode ? 'Sim2Rim-Omni' : 'Court', allowGC);
+    const cInit = await createFastSession(effectiveCourtUrl, this.isOmniMode ? 'Sim2Rim-Omni' : 'Court', allowGC, this.isOmniMode);
     this.courtSession = cInit.session;
     this.provider = cInit.provider;
     this.courtGraphCaptured = cInit.captured;
@@ -3062,8 +3083,9 @@ export class WebGPUBackend {
     if (this.isOmniMode) {
       const fh = Math.floor(this.courtH / 4), fw = Math.floor(this.courtW / 4);
       const mh = Math.floor(fh / 2), mw = Math.floor(fw / 2);
-      this.omniFeat1Cpu = new Float32Array(32 * fh * fw);
-      this.omniFeat2Cpu = new Float32Array(32 * fh * fw);
+      const hasTemporalFeatures = this.courtSession.inputNames.includes('prev_feat_1');
+      this.omniFeat1Cpu = hasTemporalFeatures ? new Float32Array(32 * fh * fw) : null;
+      this.omniFeat2Cpu = hasTemporalFeatures ? new Float32Array(32 * fh * fw) : null;
       this.omniMemCpu = this.courtSession.inputNames.includes('prev_mem') ? new Float32Array(32 * mh * mw) : null;
       this.omniPix1Cpu = this.courtSession.inputNames.includes('prev_pixel_1') ? new Float32Array(3 * this.courtH * this.courtW) : null;
       this.omniPix2Cpu = this.courtSession.inputNames.includes('prev_pixel_2') ? new Float32Array(3 * this.courtH * this.courtW) : null;
@@ -3079,7 +3101,7 @@ export class WebGPUBackend {
           onStatus(`Loading ${this.extBallLabel}...`);
           // NEVER attempt GraphCapture on ORT WebGPU 1.31.1 multi-session pipelines (failed GC warmup corrupts ORT's shared buffer pool!)
           const ebAllowGC = Boolean(meta.force_ext_ball_gc);
-          let ebInit = await createFastSession(meta.ext_ball_url, 'ExtBall', ebAllowGC);
+          let ebInit = await createFastSession(meta.ext_ball_url, 'ExtBall', ebAllowGC, true);
           this.extBallSession = ebInit.session;
           this.extBallCaptured = Boolean(ebInit.captured);
           this.extBallRoiW = meta.ext_ball_roi_w || 224;
@@ -3087,7 +3109,7 @@ export class WebGPUBackend {
           this.extBallRoiMissStreak = 0;
           if (ebInit.provider === 'webgpu' && meta.ext_ball_roi_url) {
             try {
-              const roiInit = await createFastSession(meta.ext_ball_roi_url, 'ExtBall-ROI', false);
+              const roiInit = await createFastSession(meta.ext_ball_roi_url, 'ExtBall-ROI', false, true);
               if (roiInit.provider === 'webgpu') this.extBallRoiSession = roiInit.session;
               else { try { await roiInit.session.release(); } catch (_) {} }
             } catch (errRoi) {
@@ -3112,7 +3134,7 @@ export class WebGPUBackend {
                 console.warn('ExtBall GraphCapture warmup failed, retrying standard WebGPU GPU-IO:', errEbWarm?.message || errEbWarm);
                 if (this.extBallGpuIO) { this.extBallGpuIO.dispose(); this.extBallGpuIO = null; }
                 try { await this.extBallSession.release(); } catch (_) {}
-                ebInit = await createFastSession(meta.ext_ball_url, 'ExtBall', false);
+                ebInit = await createFastSession(meta.ext_ball_url, 'ExtBall', false, true);
                 this.extBallSession = ebInit.session;
                 this.extBallCaptured = false;
                 this.extBallGpuIO = this._createExtBallGpuRunner(
@@ -3131,9 +3153,12 @@ export class WebGPUBackend {
           console.warn('External temporal ball tracker unavailable, falling back to Omni BallStep:', errEb?.message || errEb);
           if (this.extBallGpuIO) { this.extBallGpuIO.dispose(); this.extBallGpuIO = null; }
           if (this.extBallRoiSession) { try { await this.extBallRoiSession.release(); } catch (_) {} this.extBallRoiSession = null; }
-    if (this.extBallSession) { try { await this.extBallSession.release(); } catch (_) {} this.extBallSession = null; }
+          if (this.extBallSession) { try { await this.extBallSession.release(); } catch (_) {} this.extBallSession = null; }
           this.extBallCaptured = false;
           this.extBallLabel = '';
+          if (usePrunedCourtDet) {
+            return this.init(courtModelUrl, yoloModelUrl, onStatus, { ...meta, ext_ball_url: null });
+          }
         }
       }
       // Optional 1MB 640x384 Motion-Ball Fast Step session (only needed when no external temporal ball model is loaded)
@@ -3142,7 +3167,7 @@ export class WebGPUBackend {
           onStatus('Loading 640×384 Motion-Ball Fast Step (1 MB)...');
           // GPU-IO for BallStep gives 28.4 FPS with 0ms GC fallback spike (vs 219ms GC fallback)!
           const bAllowGC = Boolean(meta.force_ball_step_gc);
-          const bInit = await createFastSession(meta.ball_step_url, 'Omni-BallStep', bAllowGC);
+          const bInit = await createFastSession(meta.ball_step_url, 'Omni-BallStep', bAllowGC, true);
           this.omniBallStepSession = bInit.session;
           this.omniBallStepCaptured = Boolean(bInit.captured);
         } catch (errBs) {
@@ -3161,7 +3186,7 @@ export class WebGPUBackend {
         }
       }
       // Use zero-copy GPU-only ring buffer whenever provider === 'webgpu' (works with BOTH GraphCapture ON and OFF!)
-      if (this.provider === 'webgpu' && this.ort.env?.webgpu?.device) {
+      if (this.ort.env?.webgpu?.device) {
         try {
           this.omniGpuIO = this._createOmniGpuRunner(
             this.courtSession, this.courtW, this.courtH,
@@ -3177,7 +3202,7 @@ export class WebGPUBackend {
               // If BallStep GraphCapture fails at first run, safely reload BallStep without GC while keeping main GPU-IO intact!
               console.warn('Omni-BallStep warmup failed, retrying without GraphCapture:', errBsWarm?.message || errBsWarm);
               this.omniBallStepCaptured = false;
-              const bInit2 = await createFastSession(meta.ball_step_url, 'Omni-BallStep', false);
+              const bInit2 = await createFastSession(meta.ball_step_url, 'Omni-BallStep', false, true);
               this.omniBallStepSession = bInit2.session;
               this.omniGpuIO.dispose();
               this.omniGpuIO = this._createOmniGpuRunner(this.courtSession, this.courtW, this.courtH, this.omniBallStepSession);
@@ -3192,32 +3217,14 @@ export class WebGPUBackend {
           if (this.omniGpuIO) { this.omniGpuIO.dispose(); this.omniGpuIO = null; }
           this.courtGraphCaptured = false;
           this.omniBallStepCaptured = false;
-          this.courtSession = await this.ort.InferenceSession.create(courtModelUrl, {
-            executionProviders: ['webgpu', 'wasm'],
-            graphOptimizationLevel: 'all',
-          });
-          const wIn = new this.ort.Tensor('float32', this.courtBuf, [1, 3, this.courtH, this.courtW]);
-          const wF1 = new this.ort.Tensor('float32', this.omniFeat1Cpu, [1, 32, fh, fw]);
-          const wF2 = new this.ort.Tensor('float32', this.omniFeat2Cpu, [1, 32, fh, fw]);
-          const wFeeds = { pixel_values: wIn, prev_feat_1: wF1, prev_feat_2: wF2 };
-          if (this.omniMemCpu) wFeeds.prev_mem = new this.ort.Tensor('float32', this.omniMemCpu, [1, 32, mh, mw]);
-          if (this.omniPix1Cpu && this.omniPix2Cpu) {
-            wFeeds.prev_pixel_1 = new this.ort.Tensor('float32', this.omniPix1Cpu, [1, 3, this.courtH, this.courtW]);
-            wFeeds.prev_pixel_2 = new this.ort.Tensor('float32', this.omniPix2Cpu, [1, 3, this.courtH, this.courtW]);
-          }
-          await this.courtSession.run(wFeeds);
+          await this.courtSession.release();
+          this.courtSession = (await createFastSession(effectiveCourtUrl, 'Sim2Rim-Omni', false)).session;
+          await this._runOmniWithCpuTensors(0);
         }
       } else {
-        const wIn = new this.ort.Tensor('float32', this.courtBuf, [1, 3, this.courtH, this.courtW]);
-        const wF1 = new this.ort.Tensor('float32', this.omniFeat1Cpu, [1, 32, fh, fw]);
-        const wF2 = new this.ort.Tensor('float32', this.omniFeat2Cpu, [1, 32, fh, fw]);
-        const wFeeds = { pixel_values: wIn, prev_feat_1: wF1, prev_feat_2: wF2 };
-        if (this.omniMemCpu) wFeeds.prev_mem = new this.ort.Tensor('float32', this.omniMemCpu, [1, 32, mh, mw]);
-        if (this.omniPix1Cpu && this.omniPix2Cpu) {
-          wFeeds.prev_pixel_1 = new this.ort.Tensor('float32', this.omniPix1Cpu, [1, 3, this.courtH, this.courtW]);
-          wFeeds.prev_pixel_2 = new this.ort.Tensor('float32', this.omniPix2Cpu, [1, 3, this.courtH, this.courtW]);
-        }
-        await this.courtSession.run(wFeeds);
+        await this.courtSession.release();
+        this.courtSession = (await createFastSession(effectiveCourtUrl, 'Sim2Rim-Omni', false)).session;
+        await this._runOmniWithCpuTensors(0);
       }
       this.yoloSession = null;
       this.yoloGraphCaptured = false;
@@ -3245,7 +3252,7 @@ export class WebGPUBackend {
           if (this.courtGpuIO) { this.courtGpuIO.dispose(); this.courtGpuIO = null; }
           this.courtGraphCaptured = false;
           this.courtSession = await this.ort.InferenceSession.create(courtModelUrl, {
-            executionProviders: ['webgpu', 'wasm'],
+            executionProviders: ['webgpu'],
             graphOptimizationLevel: 'all',
           });
           const warmTensor = new this.ort.Tensor('float32', this.courtBuf, [1, 3, this.courtH, this.courtW]);
@@ -3256,7 +3263,7 @@ export class WebGPUBackend {
           this.courtCaptureErr = 'skipped: 3 outputs (has heatmaps)';
           this.courtGraphCaptured = false;
           this.courtSession = await this.ort.InferenceSession.create(courtModelUrl, {
-            executionProviders: ['webgpu', 'wasm'],
+            executionProviders: ['webgpu'],
             graphOptimizationLevel: 'all',
           });
         }
@@ -3297,7 +3304,7 @@ export class WebGPUBackend {
             if (this.yoloGpuIO) { this.yoloGpuIO.dispose(); this.yoloGpuIO = null; }
             this.yoloGraphCaptured = false;
             this.yoloSession = await this.ort.InferenceSession.create(yoloModelUrl, {
-              executionProviders: ['webgpu', 'wasm'],
+              executionProviders: ['webgpu'],
               graphOptimizationLevel: 'all',
             });
             const yWarm = new this.ort.Tensor('float32', this.yoloBuf, [1, 3, yh, yw]);
@@ -3358,7 +3365,7 @@ export class WebGPUBackend {
     this.lastBallStepCal = null;
     if (this.gpuPanTrack) this.gpuPanTrack.invalidate();
     this.omniPlayerTracks = [];
-    this.lastPlayerStepMs = 0;
+    this.lastPlayerStepMs = null;
     this.omniBallArc = [];
     this.ball3dSeq.fill(0);
     if (this.ball3dSession && this.ball3dSession.reset) this.ball3dSession.reset();
@@ -3424,7 +3431,7 @@ export class WebGPUBackend {
     this.panAccumDy = 0;
     this.lastBallStepCal = null;
     this.omniPlayerTracks = [];
-    this.lastPlayerStepMs = 0;
+    this.lastPlayerStepMs = null;
     if (this.gpuPanTrack) this.gpuPanTrack.invalidate();
     if (this.omniGpuIO) this.omniGpuIO.resetRing();
     if (this.extBallGpuIO) this.extBallGpuIO.resetRing();
@@ -3479,8 +3486,8 @@ export class WebGPUBackend {
       if (nConf < 6 || cal.n_inliers < 4) {
         this.lostCount = 99;
         this.gpuPreprocFailStreak = 0;
-    if (this.gpuPreproc) this.gpuPreprocActive = true;
-    this.smoothState = null;
+        if (this.gpuPreproc) this.gpuPreprocActive = true;
+        this.smoothState = null;
         return { ...cal, ok: false };
       }
       this.lostCount++;
@@ -3488,14 +3495,14 @@ export class WebGPUBackend {
         return { ...this.smoothState, ok: true, held: true, n_inliers: cal.n_inliers, n_hoop_inliers: cal.n_hoop_inliers };
       }
       this.gpuPreprocFailStreak = 0;
-    if (this.gpuPreproc) this.gpuPreprocActive = true;
-    this.smoothState = null;
+      if (this.gpuPreproc) this.gpuPreprocActive = true;
+      this.smoothState = null;
       return { ...cal, ok: false };
     }
 
-    this.lostCount = 0;
     const kCur = Number.isFinite(cal.kappa) ? cal.kappa : 0.0;
     if (!this.smoothState || !this.smoothState.H) {
+      this.lostCount = 0;
       this.smoothState = { H: cal.H, dH: null, kappa: kCur, K: cal.K, R: cal.R, t: cal.t, camPos: cal.camPos, inliers: cal.n_inliers || 0 };
       // Initial lock after startup/reset is NOT a mid-stream camera cut (don't wipe the freshly primed p2_ball cache!)
       return { ...cal, sceneCut: false };
@@ -3516,6 +3523,7 @@ export class WebGPUBackend {
       this.lostCount++;
       return { ...prev, ok: true, held: true, sceneCut: false, n_inliers: cal.n_inliers, n_hoop_inliers: cal.n_hoop_inliers };
     }
+    this.lostCount = 0;
     if (shift > imgW * 0.18 || (posJump > 12.0 && shift > imgW * 0.08)) {
       this.smoothState = { H: cal.H, dH: null, kappa: kCur, K: cal.K, R: cal.R, t: cal.t, camPos: cal.camPos, inliers: cal.n_inliers || 0 };
       return { ...cal, sceneCut: true };
@@ -3938,11 +3946,11 @@ export class WebGPUBackend {
     };
     const bgMedR = med(bgR, 140), bgMedG = med(bgG, 130), bgMedB = med(bgB, 120);
 
-    // 2. Sample inner uniform zone (jersey + shorts: x 22..78%, y 18..64%)
-    const ux0 = Math.max(0, Math.floor(bx0 + bw * 0.22));
-    const ux1 = Math.min(cw - 1, Math.ceil(bx0 + bw * 0.78));
-    const uy0 = Math.max(0, Math.floor(by0 + bh * 0.18));
-    const uy1 = Math.min(ch - 1, Math.ceil(by0 + bh * 0.64));
+    // Sample the midsection and shorts, away from exposed shoulders and arms.
+    const ux0 = Math.max(0, Math.floor(bx0 + bw * UNIFORM_SAMPLE.left));
+    const ux1 = Math.min(cw - 1, Math.ceil(bx0 + bw * UNIFORM_SAMPLE.right));
+    const uy0 = Math.max(0, Math.floor(by0 + bh * UNIFORM_SAMPLE.top));
+    const uy1 = Math.min(ch - 1, Math.ceil(by0 + bh * UNIFORM_SAMPLE.bottom));
     const fgR = [], fgG = [], fgB = [];
     const nbR = [], nbG = [], nbB = [];
     for (let yy = uy0; yy <= uy1; yy++) {
@@ -3972,7 +3980,6 @@ export class WebGPUBackend {
         }
       }
     }
-    const mr = med(useR, 128), mg = med(useG, 128), mb = med(useB, 128);
     // Compute median Lab over the surviving foreground pixels
     const Ls = [], As = [], Bs = [];
     for (let k = 0; k < useR.length; k++) {
@@ -3981,7 +3988,7 @@ export class WebGPUBackend {
     }
     return {
       lab: [med(Ls, 50), med(As, 0), med(Bs, 0)],
-      rgb: [mr, mg, mb],
+      rgb: [med(useR, 128), med(useG, 128), med(useB, 128)],
     };
   }
 
@@ -3994,10 +4001,10 @@ export class WebGPUBackend {
   }
 
   _ballOrangeScore(data, cw, ch, bu, bv, effW, effH) {
-    // Fraction of warm basketball-orange leather pixels around (bu, bv) on the already-captured 320x180 colorCanvas!
+    // Keep the image-space neighborhood stable across color canvas resolutions.
     if (!data) return 0.0;
     const cx = Math.round((bu / effW) * cw), cy = Math.round((bv / effH) * ch);
-    const rad = 3; // ~12px radius at 1280x720
+    const rad = Math.max(1, Math.round(cw * 3 / 160));
     const x0 = Math.max(0, cx - rad), x1 = Math.min(cw - 1, cx + rad);
     const y0 = Math.max(0, cy - rad), y1 = Math.min(ch - 1, cy + rad);
     let hits = 0, total = 0;
@@ -4068,33 +4075,42 @@ export class WebGPUBackend {
       samples.push({ pl, lab: ext.lab, rgb: ext.rgb, isInterior });
     }
 
-    // 2. Seed initial 2-team Lab centroids strictly from interior high-confidence on-court players
+    // 2. Seed the palette from two supported uniform groups. A single bright highlight or
+    // off-court detection should not become a team color just because it is far from the rest.
     const seedPool = samples.filter((s) => s.isInterior);
     const initPool = seedPool.length >= 4 ? seedPool : samples;
-    if (!this.teamLab && initPool.length >= 3) {
-      let bestD = -1, c0 = initPool[0].lab, c1 = initPool[1].lab, r0 = initPool[0].rgb, r1 = initPool[1].rgb;
-      for (let i = 0; i < initPool.length; i++) {
-        for (let j = i + 1; j < initPool.length; j++) {
-          const d = labDist(initPool[i].lab, initPool[j].lab);
-          if (d > bestD) {
-            bestD = d;
-            c0 = [...initPool[i].lab]; c1 = [...initPool[j].lab];
-            r0 = [...initPool[i].rgb]; r1 = [...initPool[j].rgb];
+    if (!this.teamLab && initPool.length >= 4) {
+      const distances = initPool.map((a) => initPool.map((b) => labDist(a.lab, b.lab)));
+      let bestCost = Infinity;
+      let centers = null;
+      for (let i = 0; i < distances.length; i++) {
+        for (let j = i + 1; j < distances.length; j++) {
+          if (distances[i][j] < 24) continue;
+          let supportA = 0, supportB = 0, cost = 0;
+          for (let k = 0; k < distances.length; k++) {
+            const a = distances[i][k], b = distances[j][k];
+            const closest = Math.min(a, b);
+            if (closest <= 24) {
+              if (a <= b) supportA++;
+              else supportB++;
+            }
+            cost += Math.min(32, closest) ** 2;
           }
+          if (supportA < 2 || supportB < 2 || cost >= bestCost) continue;
+          bestCost = cost;
+          centers = [initPool[i], initPool[j]];
         }
       }
-      if (bestD > 24) {
-        if (c0[0] >= c1[0]) { this.teamLab = [c0, c1]; this.teamRgb = [r0, r1]; }
-        else { this.teamLab = [c1, c0]; this.teamRgb = [r1, r0]; }
+      if (centers) {
+        centers.sort((a, b) => b.lab[0] - a.lab[0]);
+        this.teamLab = centers.map(({ lab }) => [...lab]);
+        this.teamRgb = centers.map(({ rgb }) => [...rgb]);
         this.teamSpread = [18, 18];
         this.teamFrames = 1;
       }
     }
 
-    if (!this.teamLab) {
-      for (const s of samples) { s.pl.team = 0; s.pl.colorZ = 0; }
-      return { colors: this.teamColors, filtered: [...playerOnly.slice(0, 10), ...validRefs.slice(0, 3)] };
-    }
+    if (!this.teamLab) return { colors: this.teamColors, filtered: [...playerOnly, ...validRefs] };
 
     // 3. Median-based 3-iteration 2-means refinement in CIE Lab (immune to outlier coaches/fans!)
     const medOf = (list, idx) => {
@@ -4134,7 +4150,7 @@ export class WebGPUBackend {
     }
 
     // 4. Assign each player to nearest team Lab distribution, promote sideline refs, & reject off-uniform color outliers!
-    const kept0 = [], kept1 = [];
+    const kept = [];
     const canCut = this.teamFrames >= 5;
     for (const s of samples) {
       const d0 = labDist(s.lab, this.teamLab[0]);
@@ -4153,6 +4169,7 @@ export class WebGPUBackend {
       }
       s.pl.team = team;
       s.pl.colorZ = z;
+      s.pl.colorMargin = Math.abs(d0 - d1);
       if (canCut) {
         const nearFarBench = s.pl.y > halfW - 0.90;
         const nearEdge = Math.abs(s.pl.x) > halfL - 0.85 || Math.abs(s.pl.y) > halfW - 0.85;
@@ -4161,15 +4178,12 @@ export class WebGPUBackend {
         if ((s.pl.conf || 0) < 0.65 && z > 2.4 && dm > 42) continue;
         if (z > 3.2 && dm > 58) continue;
       }
-      if (team === 0) kept0.push(s.pl); else kept1.push(s.pl);
+      kept.push(s.pl);
     }
 
-    // Rank by confidence minus uniform-color outlier z-score and cap strictly at 5 per team!
-    const rankScore = (p) => (p.conf || 0) - 0.08 * (p.colorZ || 0);
-    kept0.sort((a, b) => rankScore(b) - rankScore(a));
-    kept1.sort((a, b) => rankScore(b) - rankScore(a));
     validRefs.sort((a, b) => (b.conf || 0) - (a.conf || 0));
-    const filtered = [...kept0.slice(0, 5), ...kept1.slice(0, 5), ...validRefs.slice(0, 3)];
+    // Apply the five-per-team display cap after matching, when track history is available.
+    const filtered = [...kept, ...validRefs.slice(0, 3)];
 
     // 5. Crisp, high-contrast team display colors from true background-subtracted Lab+RGB
     const toTeamHex = (lab, rgb) => {
@@ -4373,15 +4387,16 @@ export class WebGPUBackend {
   }
 
   _updateOmniPlayerKalman(highPlayers, lowCands, cal, spec, effW, effH, r, hasFreshColor, nowMs) {
-    // 3D Constant-Velocity Kalman Filter [x, y, vx, vy] + ByteTrack 2-Stage Association (High-Conf + Low-Conf Rescue)
-    // Produces 1-to-1 synchronized 2D boxes & 3D court positions with stable trackId!
+    // Predict court motion, then match high- and low-confidence detections in two passes.
     const halfL = spec.length / 2, halfW = spec.width / 2;
     const cxEff = effW * 0.5, cyEff = effH * 0.5, invHalfWEff = 2.0 / Math.max(1, effW);
     const kappa = cal.kappa || 0.0;
-    const dtSec = this.lastPlayerStepMs > 0
-      ? Math.max(0.016, Math.min(0.25, (nowMs - this.lastPlayerStepMs) / 1000))
+    const dtSec = this.lastPlayerStepMs != null
+      ? Math.max(0, Math.min(0.25, (nowMs - this.lastPlayerStepMs) / 1000))
       : 0.10;
     this.lastPlayerStepMs = nowMs;
+    const maxGapMs = 500;
+    this.omniPlayerTracks = this.omniPlayerTracks.filter((tr) => nowMs - tr.lastSeenMs <= maxGapMs);
 
     // 1. Kalman Predict step for all active tracks
     const damp = Math.exp(-1.6 * dtSec);
@@ -4424,38 +4439,86 @@ export class WebGPUBackend {
       const newP2 = Math.max(0.15, tr.pVel - kVel * tr.pCov);
       tr.pPos = newP0; tr.pCov = newP1; tr.pVel = newP2;
     };
+    const sampledTeam = highPlayers.map((d) => {
+      const hasEvidence = hasFreshColor && this.teamLab && d.role !== 'referee'
+        && d.team >= 0 && d.colorZ <= 2.6 && d.colorMargin >= 5;
+      return hasEvidence ? d.team : -1;
+    });
+    const reliableColor = highPlayers.map((d, di) => sampledTeam[di] >= 0 && d.colorZ <= 1.8 && d.colorMargin >= 9);
+    const occluded = highPlayers.map((d, di) => {
+      if (!reliableColor[di]) return false;
+      // Color in the uniform region can belong to a player standing in front.
+      const [x1, y1, x2, y2] = d._local;
+      const width = x2 - x1, height = y2 - y1;
+      const left = x1 + width * UNIFORM_SAMPLE.left, right = x1 + width * UNIFORM_SAMPLE.right;
+      const top = y1 + height * UNIFORM_SAMPLE.top, bottom = y1 + height * UNIFORM_SAMPLE.bottom;
+      const area = (right - left) * (bottom - top);
+      return highPlayers.some((other) => {
+        if (other === d || other._local[3] <= y2) return false;
+        const [ox1, oy1, ox2, oy2] = other._local;
+        const overlap = Math.max(0, Math.min(right, ox2) - Math.max(left, ox1))
+          * Math.max(0, Math.min(bottom, oy2) - Math.max(top, oy1));
+        return overlap > area * 0.35;
+      });
+    });
 
     // 2. Stage-1 Association: High-confidence detections -> Active Tracks
     const maxDist1 = Math.min(2.4, 1.35 + 4.5 * dtSec);
-    const pairs1 = [];
-    for (let ti = 0; ti < this.omniPlayerTracks.length; ti++) {
+    const pairs1 = assignPlayers(this.omniPlayerTracks.length, highPlayers.length, (ti, di) => {
       const tr = this.omniPlayerTracks[ti];
-      for (let di = 0; di < highPlayers.length; di++) {
-        const d = highPlayers[di];
-        if ((d.role === 'referee') !== (tr.role === 'referee')) continue;
-        const dist3d = Math.hypot(d.x - tr.x, d.y - tr.y);
-        if (dist3d > maxDist1) continue;
-        const iou = boxIou(tr._local, d._local);
-        const diffTeam = hasFreshColor && tr.role !== 'referee' && typeof d.team === 'number' && d.team >= 0 && tr.team >= 0 && d.team !== tr.team;
-        const cost = dist3d - 0.60 * iou + (diffTeam ? 1.25 : 0.0);
-        if (cost < maxDist1 + 0.25) pairs1.push({ cost, ti, di });
+      const d = highPlayers[di];
+      if (d.role !== tr.role) return Infinity;
+      const gap = nowMs - tr.lastSeenMs;
+      const dist3d = Math.hypot(d.x - tr.x, d.y - tr.y);
+      const gate = Math.min(2.4, Math.max(maxDist1, 1.35 + gap * 0.0045));
+      if (dist3d > gate) return Infinity;
+      const iou = boxIou(tr._local, d._local);
+      // A player still holding the ball is useful evidence when boxes merge.
+      // Keep it a bounded preference because possession can change within a step.
+      const holderMatch = Math.max(0, Math.min(tr.holderConf, d.holderConf || 0) - 0.40);
+      const holderBonus = Math.min(0.85, holderMatch * 5.5);
+      let appearanceCost = 0;
+      if (reliableColor[di] && !occluded[di] && tr.team >= 0) {
+        if (d.team !== tr.team) appearanceCost = (tr.teamSamples >= 2 ? 1.0 : 0.35) * (1 - holderBonus);
+        else if (tr.uniformLab && d._uniform) {
+          appearanceCost = Math.min(0.30, this._labDist(tr.uniformLab, d._uniform.lab) * 0.006);
+        }
       }
-    }
-    pairs1.sort((a, b) => a.cost - b.cost);
+      return dist3d - 0.60 * iou - holderBonus + appearanceCost + Math.min(0.55, tr.miss * 0.16);
+    }, maxDist1 + 0.25);
     const matchedTr = new Set();
     const matchedHi = new Set();
-    for (const pr of pairs1) {
-      if (matchedTr.has(pr.ti) || matchedHi.has(pr.di)) continue;
-      matchedTr.add(pr.ti);
-      matchedHi.add(pr.di);
-      const tr = this.omniPlayerTracks[pr.ti];
-      const d = highPlayers[pr.di];
+    for (const [ti, di] of pairs1) {
+      matchedTr.add(ti);
+      matchedHi.add(di);
+      const tr = this.omniPlayerTracks[ti];
+      const d = highPlayers[di];
       kalmanUpdate(tr, d.x, d.y, 0.055);
-      if (tr.role !== 'referee' && hasFreshColor && typeof d.team === 'number' && d.team >= 0) {
-        // Gentle team-vote hysteresis prevents single-frame blurry cluster color flips while adapting quickly if truly wrong
-        const vt = d.team === 1 ? 1.0 : -1.0;
-        tr.teamVote = (tr.teamVote == null) ? vt : (tr.teamVote * 0.35 + vt * 0.65);
-        tr.team = tr.teamVote >= 0 ? 1 : 0;
+      if (hasFreshColor && tr.role !== 'referee' && nowMs > tr.lastColorMs) {
+        tr.lastColorMs = nowMs;
+        if (tr.team < 0 && sampledTeam[di] >= 0) {
+          tr.team = d.team;
+          tr.teamSamples = Number(reliableColor[di]);
+          tr.uniformLab = reliableColor[di] ? d._uniform?.lab : null;
+        } else if (!reliableColor[di] || occluded[di]) {
+          tr.opposingSamples = 0;
+        } else {
+          if (tr.team >= 0 && d.team !== tr.team) tr.opposingSamples++;
+          const samplesToSwitch = tr.teamSamples >= 2 ? 3 : 2;
+          if (tr.opposingSamples >= samplesToSwitch) {
+            tr.team = d.team;
+            tr.teamSamples = 0;
+            tr.uniformLab = null;
+          }
+          if (d.team === tr.team) {
+            tr.opposingSamples = 0;
+            tr.teamSamples = Math.min(2, tr.teamSamples + 1);
+            if (d._uniform) {
+              const lab = d._uniform.lab;
+              tr.uniformLab = tr.uniformLab?.map((value, i) => value * 0.8 + lab[i] * 0.2) || lab;
+            }
+          }
+        }
       }
       tr.bbox = d.bbox;
       tr._local = d._local;
@@ -4466,6 +4529,7 @@ export class WebGPUBackend {
       tr.height_m = d.height_m || tr.height_m;
       tr.aspect = d.aspect || tr.aspect;
       tr.hits++;
+      tr.lastSeenMs = nowMs;
       tr.miss = 0;
       tr.rescued = false;
       tr.coasted = false;
@@ -4473,39 +4537,36 @@ export class WebGPUBackend {
 
     // 3. Stage-2 ByteTrack Rescue: Low-conf (0.22..detConfPlayer) -> Unmatched Active Player Tracks ONLY!
     if (lowCands && lowCands.length > 0) {
-      const pairs2 = [];
-      for (let ti = 0; ti < this.omniPlayerTracks.length; ti++) {
-        if (matchedTr.has(ti)) continue;
-        const tr = this.omniPlayerTracks[ti];
-        if (tr.role === 'referee' || tr.hits < 2) continue;
-        for (let li = 0; li < lowCands.length; li++) {
-          const lc = lowCands[li];
-          const dist3d = Math.hypot(lc.wx - tr.x, lc.wy - tr.y);
-          if (dist3d > 0.95) continue;
-          // Never rescue a low-conf box sitting directly on top of an already-matched Stage-1 player
-          let overlapsMatched = false;
-          for (const mti of matchedTr) {
-            const mt = this.omniPlayerTracks[mti];
-            if (Math.hypot(lc.wx - mt.x, lc.wy - mt.y) < 0.28) { overlapsMatched = true; break; }
-          }
-          if (overlapsMatched) continue;
-          if (hasFreshColor && lc.uniform && this.teamLab && tr.team >= 0) {
-            const dMine = this._labDist(lc.uniform.lab, this.teamLab[tr.team]);
-            const dOther = this._labDist(lc.uniform.lab, this.teamLab[1 - tr.team]);
-            if (dOther + 10.0 < dMine) continue;
-          }
-          const iou = boxIou(tr._local, [lc.x1, lc.y1, lc.x2, lc.y2]);
-          pairs2.push({ cost: dist3d - 0.45 * iou, ti, li });
+      const rescueTracks = this.omniPlayerTracks.map((_, index) => index).filter((index) => {
+        const tr = this.omniPlayerTracks[index];
+        return !matchedTr.has(index) && tr.role !== 'referee' && tr.hits >= 2;
+      });
+      const rescueCands = lowCands.filter((lc) => {
+        // Never rescue a low-confidence box that duplicates a matched high-confidence detection.
+        for (const index of matchedTr) {
+          const tr = this.omniPlayerTracks[index];
+          if (Math.hypot(lc.wx - tr.x, lc.wy - tr.y) < 0.28) return false;
         }
-      }
-      pairs2.sort((a, b) => a.cost - b.cost);
-      const matchedLo = new Set();
-      for (const pr of pairs2) {
-        if (matchedTr.has(pr.ti) || matchedLo.has(pr.li)) continue;
-        matchedTr.add(pr.ti);
-        matchedLo.add(pr.li);
-        const tr = this.omniPlayerTracks[pr.ti];
-        const lc = lowCands[pr.li];
+        return true;
+      });
+      const pairs2 = assignPlayers(rescueTracks.length, rescueCands.length, (index, li) => {
+        const tr = this.omniPlayerTracks[rescueTracks[index]];
+        const lc = rescueCands[li];
+        const dist3d = Math.hypot(lc.wx - tr.x, lc.wy - tr.y);
+        if (dist3d > 0.95) return Infinity;
+        if (hasFreshColor && lc.uniform && this.teamLab && tr.team >= 0) {
+          const dMine = this._labDist(lc.uniform.lab, this.teamLab[tr.team]);
+          const dOther = this._labDist(lc.uniform.lab, this.teamLab[1 - tr.team]);
+          if (dOther + 10.0 < dMine) return Infinity;
+        }
+        const iou = boxIou(tr._local, [lc.x1, lc.y1, lc.x2, lc.y2]);
+        return dist3d - 0.45 * iou;
+      }, 0.95);
+      for (const [index, li] of pairs2) {
+        const ti = rescueTracks[index];
+        const tr = this.omniPlayerTracks[ti];
+        const lc = rescueCands[li];
+        matchedTr.add(ti);
         kalmanUpdate(tr, lc.wx, lc.wy, 0.16);
         tr._local = [lc.x1, lc.y1, lc.x2, lc.y2];
         tr.bbox = [r.sx + lc.x1, r.sy + lc.y1, r.sx + lc.x2, r.sy + lc.y2];
@@ -4514,6 +4575,7 @@ export class WebGPUBackend {
         tr.conf = lc.sc;
         tr.holderConf = lc.holderConf || 0.0;
         tr.hits++;
+        tr.lastSeenMs = nowMs;
         tr.miss = 0;
         tr.rescued = true;
         tr.coasted = false;
@@ -4521,19 +4583,10 @@ export class WebGPUBackend {
     }
 
     // 4. Create new tracks for unmatched Stage-1 high-confidence detections
-    let c0 = 0, c1 = 0;
-    for (const mti of matchedTr) {
-      const mt = this.omniPlayerTracks[mti];
-      if (mt.role !== 'referee') { if (mt.team === 0) c0++; else c1++; }
-    }
     for (let di = 0; di < highPlayers.length; di++) {
       if (matchedHi.has(di)) continue;
       const d = highPlayers[di];
-      let team = d.team;
-      if (d.role !== 'referee' && !hasFreshColor) {
-        team = c0 <= c1 ? 0 : 1;
-      }
-      if (d.role !== 'referee') { if (team === 0) c0++; else c1++; }
+      const team = sampledTeam[di];
       const newIdx = this.omniPlayerTracks.length;
       this.omniPlayerTracks.push({
         id: this._nextOmniTrackId++,
@@ -4541,7 +4594,10 @@ export class WebGPUBackend {
         pPos: 0.15, pCov: 0.0, pVel: 3.0,
         role: d.role,
         team,
-        teamVote: team === 1 ? 1.0 : -1.0,
+        teamSamples: Number(reliableColor[di]),
+        opposingSamples: 0,
+        lastColorMs: hasFreshColor ? nowMs : -Infinity,
+        uniformLab: reliableColor[di] ? d._uniform?.lab : null,
         height_m: d.height_m || (d.role === 'referee' ? 1.84 : 1.98),
         aspect: d.aspect || 0.42,
         holderConf: d.holderConf || 0.0,
@@ -4551,6 +4607,7 @@ export class WebGPUBackend {
         _uniform: d._uniform || null,
         foot_uv: d.foot_uv,
         hits: 1,
+        lastSeenMs: nowMs,
         miss: 0,
         rescued: false,
         coasted: false,
@@ -4558,32 +4615,24 @@ export class WebGPUBackend {
       matchedTr.add(newIdx);
     }
 
-    // 5. Brief 1-frame Kalman coast for unmatched confirmed tracks on real-time video (dtSec <= 0.16s, keeps 2D & 3D 1-to-1 synced!)
-    for (let ti = this.omniPlayerTracks.length - 1; ti >= 0; ti--) {
-      if (matchedTr.has(ti)) continue;
-      const tr = this.omniPlayerTracks[ti];
+    // 5. Keep occluded identities available for reassociation. Only render a brief prediction.
+    const visible = [];
+    const observed = [...matchedTr].map((index) => this.omniPlayerTracks[index]);
+    this.omniPlayerTracks = this.omniPlayerTracks.filter((tr, index) => {
+      if (matchedTr.has(index)) {
+        visible.push(tr);
+        return true;
+      }
       tr.miss++;
-      const maxMiss = 1;
       const insideCourt = Math.abs(tr.x) <= halfL - 0.15 && Math.abs(tr.y) <= halfW - 0.15;
-      let dupSameTeam = false;
-      for (const mti of matchedTr) {
-        const mt = this.omniPlayerTracks[mti];
-        if (!mt) continue;
-        if (mt.role === tr.role && mt.team === tr.team && Math.hypot(mt.x - tr.x, mt.y - tr.y) < 0.34) {
-          dupSameTeam = true;
-          break;
-        }
-      }
-      if (dtSec > 0.16 || tr.hits < 3 || tr.miss > maxMiss || !insideCourt || dupSameTeam) {
-        this.omniPlayerTracks.splice(ti, 1);
-        continue;
-      }
+      if (tr.hits < 3 || !insideCourt) return false;
+      if (tr.miss > 1 || nowMs - tr.lastSeenMs > 180 || !cal.H) return true;
+      const duplicate = observed.some((other) => other.role === tr.role
+        && Math.hypot(other.x - tr.x, other.y - tr.y) < 0.34);
+      if (duplicate) return true;
       // Project coasted 3D foot back to 2D so left 2D box and right 3D figure stay perfectly synchronized!
       const [fu, fv] = projectDistortedH(cal.H, tr.x, tr.y, cxEff, cyEff, invHalfWEff, kappa);
-      if (!Number.isFinite(fu) || !Number.isFinite(fv) || fu < 10 || fu > effW - 10 || fv < 20 || fv > effH * 0.90) {
-        this.omniPlayerTracks.splice(ti, 1);
-        continue;
-      }
+      if (!Number.isFinite(fu) || !Number.isFinite(fv) || fu < 10 || fu > effW - 10 || fv < 20 || fv > effH * 0.90) return true;
       const prevB = tr._local || [fu - 25, fv - 90, fu + 25, fv];
       const bw = Math.max(12, prevB[2] - prevB[0]);
       const bh = Math.max(24, prevB[3] - prevB[1]);
@@ -4594,12 +4643,15 @@ export class WebGPUBackend {
       tr.foot_uv = [r.sx + fu, r.sy + fv];
       tr.holderConf = (tr.holderConf || 0) * 0.65;
       tr.coasted = true;
-    }
+      visible.push(tr);
+      return true;
+    });
 
-    // 6. Strict 5v5 + 3-Ref cap (prioritize observed tracks over coasted tracks, then hits + conf)
-    const k0 = [], k1 = [], refs = [];
-    for (const tr of this.omniPlayerTracks) {
+    // 6. Known teams have five slots each. Unclassified players can fill unoccupied slots.
+    const k0 = [], k1 = [], unknown = [], refs = [];
+    for (const tr of visible) {
       if (tr.role === 'referee') refs.push(tr);
+      else if (tr.team < 0) unknown.push(tr);
       else if (tr.team === 1) k1.push(tr);
       else k0.push(tr);
     }
@@ -4608,8 +4660,9 @@ export class WebGPUBackend {
       if (Boolean(a.rescued) !== Boolean(b.rescued)) return a.rescued ? 1 : -1;
       return (b.conf + Math.min(0.3, b.hits * 0.03)) - (a.conf + Math.min(0.3, a.hits * 0.03));
     };
-    k0.sort(rankTrack); k1.sort(rankTrack); refs.sort(rankTrack);
-    const kept = [...k0.slice(0, 5), ...k1.slice(0, 5), ...refs.slice(0, 3)];
+    k0.sort(rankTrack); k1.sort(rankTrack); unknown.sort(rankTrack); refs.sort(rankTrack);
+    const kept = [...k0.slice(0, 5), ...k1.slice(0, 5)];
+    kept.push(...unknown.slice(0, 10 - kept.length), ...refs.slice(0, 3));
     return kept.map((tr) => ({
       trackId: tr.id,
       x: tr.x,
@@ -4637,8 +4690,8 @@ export class WebGPUBackend {
     if (!cal?.ok || !cal.H || !this.omniLastPlayers || this.omniLastPlayers.length === 0) {
       return this.omniLastPlayers || [];
     }
-    const dtSec = this.lastPlayerStepMs > 0
-      ? Math.max(0.012, Math.min(0.08, (nowMs - this.lastPlayerStepMs) / 1000))
+    const dtSec = this.lastPlayerStepMs != null
+      ? Math.max(0, Math.min(0.25, (nowMs - this.lastPlayerStepMs) / 1000))
       : 0.033;
     this.lastPlayerStepMs = nowMs;
     const halfL = spec.length / 2, halfW = spec.width / 2;
@@ -4658,6 +4711,7 @@ export class WebGPUBackend {
     const stepped = [];
     for (const pl of this.omniLastPlayers) {
       const tr = pl.trackId != null ? byId.get(pl.trackId) : null;
+      if (tr && nowMs - tr.lastSeenMs > 180) continue;
       const nx = tr ? tr.x : Math.max(-halfL - 1.1, Math.min(halfL + 1.1, pl.x + (pl.vx || 0) * dtSec));
       const ny = tr ? tr.y : Math.max(-halfW - 0.8, Math.min(halfW + 0.8, pl.y + (pl.vy || 0) * dtSec));
       const [fu, fv] = projectDistortedH(cal.H, nx, ny, cxEff, cyEff, invHalfWEff, kappa);
@@ -5001,7 +5055,7 @@ export class WebGPUBackend {
           let bestPl = null, bestS = 1.85;
           for (const pl of activePlayers) {
             const d = Math.hypot(pl.x - predHX, pl.y - predHY);
-            const teamBonus = (tr.holderTeam >= 0 && pl.team === tr.holderTeam) ? -0.28 : 0.35;
+            const teamBonus = tr.holderTeam < 0 || pl.team < 0 ? 0 : (pl.team === tr.holderTeam ? -0.28 : 0.35);
             const holderBonus = -0.18 * (pl.holderConf || 0);
             if (d < 1.85 && (d + teamBonus + holderBonus) < bestS) {
               bestS = d + teamBonus + holderBonus;
@@ -5299,7 +5353,44 @@ export class WebGPUBackend {
     return -1;
   }
 
-  async _runOmniFrame(sourceEl, origW, origH, league, runPlayers = true, roiPx = null, stride = 1, runBall = true) {
+  async _runOmniWithCpuTensors(index) {
+    const Tensor = this.ort.Tensor;
+    const fH = Math.floor(this.courtH / 4), fW = Math.floor(this.courtW / 4);
+    const imageDims = [1, 3, this.courtH, this.courtW];
+    const feeds = { pixel_values: new Tensor('float32', this.courtBuf, imageDims) };
+    if (this.omniFeat1Cpu) {
+      feeds.prev_feat_1 = new Tensor('float32', this.omniFeat1Cpu, [1, 32, fH, fW]);
+      feeds.prev_feat_2 = new Tensor('float32', this.omniFeat2Cpu, [1, 32, fH, fW]);
+    }
+    if (this.omniMemCpu) {
+      feeds.prev_mem = new Tensor('float32', this.omniMemCpu, [1, 32, Math.floor(fH / 2), Math.floor(fW / 2)]);
+    }
+    if (this.omniPix1Cpu && this.omniPix2Cpu) {
+      if (!this.omniRingPrimed) {
+        this.omniPix1Cpu.set(this.courtBuf);
+        this.omniPix2Cpu.set(this.courtBuf);
+      }
+      feeds.prev_pixel_1 = new Tensor('float32', this.omniPix1Cpu, imageDims);
+      feeds.prev_pixel_2 = new Tensor('float32', this.omniPix2Cpu, imageDims);
+    }
+    const out = await this.courtSession.run(feeds);
+    if (this.omniFeat1Cpu && out.curr_feat) {
+      const features = await out.curr_feat.getData();
+      this.omniFeat2Cpu.set(this.omniRingPrimed ? this.omniFeat1Cpu : features);
+      this.omniFeat1Cpu.set(features);
+    }
+    if (this.omniPix1Cpu && this.omniPix2Cpu) {
+      this.omniPix2Cpu.set(this.omniPix1Cpu);
+      this.omniPix1Cpu.set(this.courtBuf);
+    }
+    if (this.omniMemCpu && out.curr_mem && (!this.omniRingPrimed || index % 10 === 0)) {
+      this.omniMemCpu.set(await out.curr_mem.getData());
+    }
+    this.omniRingPrimed = true;
+    return out;
+  }
+
+  async _runOmniFrame(sourceEl, origW, origH, league, runPlayers, roiPx, stride, runBall, mediaTime) {
     // Detect <video loop> wrap-around (backward jump in currentTime) and cleanly reset all temporal ring buffers!
     let loopedVideo = false;
     if (sourceEl && sourceEl.tagName === 'VIDEO' && Number.isFinite(sourceEl.currentTime)) {
@@ -5313,6 +5404,8 @@ export class WebGPUBackend {
     // Capture video timestamp & decoded frame ID BEFORE incrementing frameCounter so running >30 FPS on a 30 FPS video
     // never wastes 34ms re-running Full Omni OR pushes duplicate frames into MonoTrack's 3-frame temporal ring!
     const capturedVidT = (sourceEl && sourceEl.tagName === 'VIDEO' && Number.isFinite(sourceEl.currentTime)) ? sourceEl.currentTime : -1;
+    const playerTime = Number.isFinite(mediaTime) ? mediaTime : capturedVidT;
+    const playerTimeMs = playerTime >= 0 ? playerTime * 1000 : performance.now();
     const capturedVidFrameId = this._getVideoFrameId(sourceEl);
     const isSameDecodedFrame = (prevT, prevFid) => {
       // Only trust rvfc presentedFrames when the tab is visible (Chrome throttles rvfc to 1Hz in hidden background tabs!)
@@ -5485,7 +5578,7 @@ export class WebGPUBackend {
       }
       const spec = LEAGUE_SPECS[league] || LEAGUE_SPECS.nba;
       const Hinv = (cal && cal.ok && cal.H) ? invert3x3(cal.H) : null;
-      const steppedPlayers = runPlayers ? this._stepOmniPlayersOnBallStep(cal, spec, effW, effH, r, performance.now()) : [];
+      const steppedPlayers = runPlayers ? this._stepOmniPlayersOnBallStep(cal, spec, effW, effH, r, playerTimeMs) : [];
       let ball = null;
       if (Hinv) {
         if (extOut) {
@@ -5532,42 +5625,7 @@ export class WebGPUBackend {
     if (this.omniGpuIO) {
       out = usedGpuPre ? await this.omniGpuIO.runFromGpu() : await this.omniGpuIO.run(this.courtBuf);
     } else {
-      const fH = Math.floor(this.courtH / 4), fW = Math.floor(this.courtW / 4);
-      const mH = Math.floor(fH / 2), mW = Math.floor(fW / 2);
-      const feeds = {
-        pixel_values: new this.ort.Tensor('float32', this.courtBuf, [1, 3, this.courtH, this.courtW]),
-        prev_feat_1: new this.ort.Tensor('float32', this.omniFeat1Cpu, [1, 32, fH, fW]),
-        prev_feat_2: new this.ort.Tensor('float32', this.omniFeat2Cpu, [1, 32, fH, fW]),
-      };
-      if (this.omniMemCpu) feeds.prev_mem = new this.ort.Tensor('float32', this.omniMemCpu, [1, 32, mH, mW]);
-      if (this.omniPix1Cpu && this.omniPix2Cpu) {
-        if (!this.omniRingPrimed) {
-          this.omniPix1Cpu.set(this.courtBuf);
-          this.omniPix2Cpu.set(this.courtBuf);
-        }
-        feeds.prev_pixel_1 = new this.ort.Tensor('float32', this.omniPix1Cpu, [1, 3, this.courtH, this.courtW]);
-        feeds.prev_pixel_2 = new this.ort.Tensor('float32', this.omniPix2Cpu, [1, 3, this.courtH, this.courtW]);
-      }
-      out = await this.courtSession.run(feeds);
-      const cf = out.curr_feat.data;
-      if (!this.omniRingPrimed) {
-        this.omniFeat2Cpu.set(cf);
-        this.omniFeat1Cpu.set(cf);
-        if (this.omniPix1Cpu && this.omniPix2Cpu) {
-          this.omniPix2Cpu.set(this.courtBuf);
-          this.omniPix1Cpu.set(this.courtBuf);
-        }
-        if (this.omniMemCpu && out.curr_mem) this.omniMemCpu.set(out.curr_mem.data);
-        this.omniRingPrimed = true;
-      } else {
-        this.omniFeat2Cpu.set(this.omniFeat1Cpu);
-        this.omniFeat1Cpu.set(cf);
-        if (this.omniPix1Cpu && this.omniPix2Cpu) {
-          this.omniPix2Cpu.set(this.omniPix1Cpu);
-          this.omniPix1Cpu.set(this.courtBuf);
-        }
-        if (this.omniMemCpu && out.curr_mem && (idx % 10 === 0)) this.omniMemCpu.set(out.curr_mem.data);
-      }
+      out = await this._runOmniWithCpuTensors(idx);
     }
     if (srcTexForSnap && this.gpuPanTrackActive && this.gpuPanTrack) {
       this.gpuPanTrack.savePrev(srcTexForSnap, origW, origH);
@@ -5654,7 +5712,7 @@ export class WebGPUBackend {
     const rimBoxes = [];
     if (!cal.ok) {
       this.omniPlayerTracks = [];
-      this.lastPlayerStepMs = 0;
+      this.lastPlayerStepMs = null;
     }
     if (cal.ok && cal.H) {
       const Hinv = invert3x3(cal.H);
@@ -5670,9 +5728,8 @@ export class WebGPUBackend {
           rimBoxes.push({ x1: ru - 18, y1: rv - 18, x2: ru + 18, y2: rv + 18, cx: ru, cy: rv, sc: rsc });
         }
       }
-      // Read 160x90 colorCanvas during initial 2-frame team lock, then every 6th full frame (~1 in 18 video frames!)
-      // (Kalman tracker preserves every player's team continuously by trackId -> eliminates 10ms getImageData stalls!)
-      const needColorNow = Boolean(runPlayers && (this.teamFrames < 2 || (this.colorFrameTick % 6 === 0)));
+      // Read color during palette initialization and then once every three detection frames.
+      const needColorNow = Boolean(runPlayers && (this.teamFrames < 2 || this.colorFrameTick % 3 === 0));
       this.colorFrameTick++;
       const colorW = this.colorCanvas.width, colorH = this.colorCanvas.height;
       let colorData = null;
@@ -5706,7 +5763,6 @@ export class WebGPUBackend {
         }
         if (runPlayers && Hinv) {
           if (bh < effH * 0.055 || bh > effH * 0.54 || bw < effW * 0.012 || (bw / Math.max(1, bh)) > 1.15) continue;
-          if (y2 > effH * 0.92) continue;
           const footU = (x1 + x2) * 0.5, footV = y2;
           const [uUnd, vUnd] = undistortPixelJS(footU, footV, cxEff, cyEff, invHalfWEff, kappa);
           const [wx, wy] = projectH(Hinv, uUnd, vUnd);
@@ -5737,6 +5793,12 @@ export class WebGPUBackend {
           if (cls === 1 && wy < -(halfW - 0.95) && y2 > effH * 0.76 && s1 < 0.55) continue;
           const expH = this._expectedPersonHeightPx(cal, wx, wy, cls === 1 ? 1.84 : 1.96);
           if (expH && (bh < expH * 0.52 || bh > expH * 1.48)) continue;
+          if (y2 > effH * 0.92) {
+            // The bottom of a zoomed-in broadcast can still be well inside the playing floor.
+            // Require a strong player detection, an in-court foot point, and a plausible height.
+            const insideCourt = Math.abs(wx) <= halfL - 0.35 && Math.abs(wy) <= halfW - 0.55;
+            if (cls !== 0 || sc < 0.78 || !insideCourt || !expH || bh < expH * 0.72 || bh > expH * 1.28) continue;
+          }
           const holderConf = (cls === 0 && dHolder) ? (s0 * dHolder[q]) : 0.0;
           const uniform = (cls === 0 && colorData) ? this._extractUniformLab(colorData, colorW, colorH, [x1, y1, x2, y2], effW, effH) : null;
           if (isLow) {
@@ -5786,7 +5848,7 @@ export class WebGPUBackend {
             highPlayers.push({
               x: c.wx, y: c.wy, height_m: c.cls === 1 ? 1.84 : 1.98, aspect: bw / bh,
               role: c.cls === 1 ? 'referee' : 'player',
-              team: c.cls === 1 ? -1 : 0,
+              team: -1,
               holderConf: c.holderConf || 0.0,
               isBallHolder: false,
               bbox: [r.sx + c.x1, r.sy + c.y1, r.sx + c.x2, r.sy + c.y2],
@@ -5820,7 +5882,7 @@ export class WebGPUBackend {
         }
         // Unified 3D Constant-Velocity Kalman + ByteTrack 2-Stage Rescue (keeps 2D & 3D 1-to-1 synced!)
         const trackedPlayers = this._updateOmniPlayerKalman(
-          highPlayers, filteredLowCands, cal, spec, effW, effH, r, Boolean(colorData), performance.now()
+          highPlayers, filteredLowCands, cal, spec, effW, effH, r, Boolean(colorData), playerTimeMs
         );
         players.push(...trackedPlayers);
       }
@@ -5874,6 +5936,7 @@ export class WebGPUBackend {
       n_conf: nConf,
       n_inliers: cal.n_inliers,
       n_hoop_inliers: cal.n_hoop_inliers,
+      reprojectionErrorPx: cal.ok && !cal.held ? cal.medErr : undefined,
       videoW: origW, videoH: origH, floorW: effW, floorH: effH,
       roi: { sx: r.sx, sy: r.sy, sw: r.sw, sh: r.sh },
       hasCustomRoi: Boolean(this.cropRoi),
@@ -5891,7 +5954,7 @@ export class WebGPUBackend {
     return fullRes;
   }
 
-  async processFrame(sourceEl, league = 'nba', runPlayers = true, courtEveryN = 3, runBall = true) {
+  async processFrame(sourceEl, league = 'nba', runPlayers = true, courtEveryN = 3, runBall = true, mediaTime) {
     const origW = sourceEl.videoWidth || sourceEl.naturalWidth || sourceEl.width;
     const origH = sourceEl.videoHeight || sourceEl.naturalHeight || sourceEl.height;
     if (!origW || !origH || !this.courtSession) return null;
@@ -5900,7 +5963,7 @@ export class WebGPUBackend {
 
     // Unified single-pass / Motion-Ball interleaved Sim2Rim-Omni streaming path (640x384 Court + Players + Refs + Ball!)
     if (this.isOmniMode) {
-      return this._runOmniFrame(sourceEl, origW, origH, league, runPlayers, roiPx, stride, runBall);
+      return this._runOmniFrame(sourceEl, origW, origH, league, runPlayers, roiPx, stride, runBall, mediaTime);
     }
     const idx = this.frameCounter++;
     const doBoth = (stride <= 1) || !runPlayers || !this.yoloSession || !this.lastCourtRes || !this.lastCourtRes.cal.ok;
@@ -5955,6 +6018,7 @@ export class WebGPUBackend {
       n_conf: courtRes.nConf,
       n_inliers: cal.n_inliers,
       n_hoop_inliers: cal.n_hoop_inliers,
+      reprojectionErrorPx: runCourtNow && cal.ok && !cal.held ? cal.medErr : undefined,
       videoW: origW,
       videoH: origH,
       floorW: courtRes.effW || roiPx.sw,

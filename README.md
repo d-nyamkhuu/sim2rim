@@ -4,6 +4,19 @@ Sim2Rim simulates five-on-five basketball, records the play at 120 Hz and genera
 
 A single recording drives every view. You can inspect a possession before rendering, sample it at different frame rates, or compare an action from several angles with consistent player IDs and ball positions.
 
+## Analyze footage in Baseline
+
+Open [Baseline on GitHub Pages](https://d-nyamkhuu.github.io/sim2rim/) in a WebGPU-capable
+browser. Choose a local video, local image, or browser tab. The browser reads and
+analyzes the source locally. The hosted viewer uses Sim2Rim-Omni models with built-in
+ball tracking. See the [DINOv3 license](https://d-nyamkhuu.github.io/sim2rim/models/DINOv3-LICENSE.md)
+for the model terms.
+
+Start the local viewer with `python -m tools.court_kp.viewer.serve` and open
+[localhost:8765](http://localhost:8765/) in a WebGPU-capable browser. Use `--models-dir`
+to point to an existing WebGPU model directory if it differs from
+`out/court_kp_edge/web_models`.
+
 ## Inspect a shot without Blender
 
 From a source checkout, install the locked production dependencies with uv. Python 3.11 or newer is supported. The checkout selects 3.13. These shell examples use a POSIX environment.

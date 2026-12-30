@@ -1,0 +1,22 @@
+{
+  "court_models": [
+    {
+      "url": "./models/omni_v8_640_full_fp16.onnx",
+      "w": 640,
+      "h": 384,
+      "label": "Sim2Rim-Omni v8 640×384 FP16",
+      "is_omni": true,
+      "ball_step_url": "./models/omni_v8_640_ball_step_fp16.onnx"
+    },
+    {
+      "url": "./models/omni_v2_640_full_fp32.onnx",
+      "w": 640,
+      "h": 384,
+      "label": "Sim2Rim-Omni 640×384 FP32",
+      "is_omni": true,
+      "ball_step_url": "./models/omni_v2_640_ball_step_fp32.onnx"
+    }
+  ],
+  "yolo_models": [],
+  "ball_models": []
+}

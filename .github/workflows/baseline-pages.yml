@@ -1,0 +1,57 @@
+name: Deploy Baseline to Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/baseline-pages.yml
+      - tools/court_kp/viewer/**
+  workflow_dispatch:
+
+concurrency:
+  group: baseline-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Assemble static viewer
+        run: |
+          mkdir -p _site/api _site/models
+          cp tools/court_kp/viewer/{index.html,studio.css,studio.js,court_view.js,court_overlay.js,diagnostics.js,court_specs.js,webgpu_backend.js,ball3d_lifter.js} _site/
+          cp tools/court_kp/viewer/pages-models.json _site/api/models
+      - name: Download WebGPU models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download baseline-models-v1 --dir _site/models \
+            --pattern '*.onnx' --pattern 'DINOv3-LICENSE.md'
+          test -s _site/models/DINOv3-LICENSE.md
+          jq -er '.court_models[] | .url, .ball_step_url' _site/api/models > /tmp/baseline-assets
+          while IFS= read -r asset; do
+            test -s "_site/$asset"
+          done < /tmp/baseline-assets
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
